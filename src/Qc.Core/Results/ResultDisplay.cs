@@ -77,6 +77,31 @@ public static class ResultDisplay
     };
 
     /// <summary>The results by group, then suite, each in the order they first ran; ungrouped results last.</summary>
+    /// <summary>
+    /// The sections with only the results worth a look: passed and skipped results are left out (skipped carry no
+    /// signal), except those with the key <paramref name="keep"/>. Suites and groups left empty are dropped; each group
+    /// keeps the counts of all its results.
+    /// </summary>
+    public static IReadOnlyList<ResultSection> WithoutPassed(IReadOnlyList<ResultSection> sections, string? keep = null) =>
+        sections
+            .Select(section => section with
+            {
+                Suites = section.Suites
+                    .Select(suite => suite with { Results = suite.Results.Where(r => Shown(r, keep)).ToList() })
+                    .Where(suite => suite.Results.Count > 0)
+                    .ToList(),
+            })
+            .Where(section => section.Suites.Count > 0)
+            .ToList();
+
+    /// <summary>How many passed and skipped results <see cref="WithoutPassed"/> leaves out.</summary>
+    public static (int Passed, int Skipped) Hidden(IReadOnlyList<ResultEntry> results, string? keep = null) =>
+        (results.Count(r => r.Status == QcStatus.Passed && !Shown(r, keep)),
+         results.Count(r => r.Status == QcStatus.Skipped && !Shown(r, keep)));
+
+    private static bool Shown(ResultEntry result, string? keep) =>
+        result.Status is not (QcStatus.Passed or QcStatus.Skipped) || (keep is not null && result.Key == keep);
+
     public static IReadOnlyList<ResultSection> Sections(IReadOnlyList<ResultEntry> results) =>
         results
             .GroupBy(r => string.IsNullOrEmpty(r.Group) ? NoGroup : r.Group, StringComparer.Ordinal)

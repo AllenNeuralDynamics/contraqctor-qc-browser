@@ -383,3 +383,11 @@ html:not([style*="--blazor-load-percentage"]) .boot-bar > span { animation: boot
 .agent-settings h2 { font: 600 14px var(--mono); }
 .agent-settings .actions { display: flex; gap: .5rem; margin-top: .6rem; }
 .agent-settings .btn.primary { background: var(--purple); border-color: var(--purple); color: #fff; }
+
+/* session page: hide passed */
+.result-filter { display: flex; flex-wrap: wrap; align-items: baseline; gap: .3rem 1rem; margin: .9rem 0 .7rem; font-size: 13px; }
+.result-filter .check { display: inline-flex; align-items: center; gap: .35rem; cursor: pointer; }
+.result-filter .check input { margin: 0; accent-color: #000; }
+.result-filter .hint { margin: 0; }
+.result-filter .hidden-count { font: 12px var(--mono); color: var(--muted); }
+.all-passed { display: flex; align-items: center; gap: .8rem; margin: .6rem 0; padding: .5rem .75rem; background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--s-passed); border-radius: var(--radius); font-size: 13px; }

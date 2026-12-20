@@ -30,6 +30,42 @@ public class ResultDisplayTests
         Assert.Equal(new Summary { Passed = 2, Error = 1 }, sections[0].Summary);
     }
 
+    [Fact]
+    public void HidingPassedLeavesOutPassedAndSkippedResultsAndEmptySuitesButKeepsGroupCounts()
+    {
+        var file = Parse("""
+            {"group": "Behavior", "suite": "a.EventsQc", "test": "t1", "status": "passed", "key": "k1"},
+            {"group": "Cameras", "suite": "a.CameraQc", "test": "t2", "status": "failed", "key": "k2"},
+            {"group": "Behavior", "suite": "a.SessionQc", "test": "t3", "status": "passed", "key": "k3"},
+            {"group": "Behavior", "suite": "a.EventsQc", "test": "t4", "status": "warning", "key": "k4"},
+            {"group": null, "suite": "a.Other", "test": "t5", "status": "skipped", "key": "k5"}
+            """);
+        var sections = ResultDisplay.Sections(file.Results);
+
+        var shown = ResultDisplay.WithoutPassed(sections);
+
+        Assert.Equal(["Behavior", "Cameras"], shown.Select(s => s.Group));
+        Assert.Equal(["a.EventsQc"], shown[0].Suites.Select(s => s.Suite));
+        Assert.Equal(["t4"], shown[0].Suites[0].Results.Select(r => r.Test));
+        Assert.Equal(new Summary { Passed = 2, Warning = 1 }, shown[0].Summary);
+        Assert.Equal((2, 1), ResultDisplay.Hidden(file.Results));
+    }
+
+    [Fact]
+    public void HidingPassedStillShowsTheResultAskedForByKey()
+    {
+        var file = Parse("""
+            {"group": "Behavior", "suite": "a.EventsQc", "test": "t1", "status": "passed", "key": "k1"},
+            {"group": "Behavior", "suite": "a.EventsQc", "test": "t2", "status": "passed", "key": "k2"}
+            """);
+
+        var shown = ResultDisplay.WithoutPassed(ResultDisplay.Sections(file.Results), keep: "k2");
+
+        Assert.Equal(["t2"], shown.Single().Suites.Single().Results.Select(r => r.Test));
+        Assert.Equal((1, 0), ResultDisplay.Hidden(file.Results, keep: "k2"));
+        Assert.Empty(ResultDisplay.WithoutPassed(ResultDisplay.Sections(file.Results)));
+    }
+
     [Theory]
     [InlineData(QcStatus.Failed, true)]
     [InlineData(QcStatus.Error, true)]

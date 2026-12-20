@@ -8,6 +8,7 @@
 @inject Qc.Data.DataRootOptions Data
 @inject Qc.App.Services.AppState State
 @inject IJSRuntime JS
+@inject NavigationManager Navigation
 
 <PageTitle>contraqctor QC/@SessionId</PageTitle>
 
@@ -63,7 +64,32 @@
         {
             <p class="empty">These results hold no checks.</p>
         }
-        @foreach (var section in sections)
+        else
+        {
+            var (hiddenPassed, hiddenSkipped) = HidePassed ? ResultDisplay.Hidden(file.Results, Key) : (0, 0);
+            <div class="result-filter">
+                <label class="check">
+                    <input type="checkbox" class="hide-passed" checked="@HidePassed" @onchange="e => SetHidePassed(e.Value is true)"
+                           aria-describedby="hide-passed-hint" />
+                    Hide passed
+                </label>
+                <span id="hide-passed-hint" class="hint">also hides skipped results, which carry no signal</span>
+                @if (hiddenPassed + hiddenSkipped > 0)
+                {
+                    <span class="hidden-count">@HiddenText(hiddenPassed, hiddenSkipped)</span>
+                }
+            </div>
+            @if (HidePassed && ShownSections.Count == 0)
+            {
+                <p class="all-passed">
+                    @(file.Results.All(r => r.Status == QcStatus.Passed)
+                        ? $"All {file.Results.Count} checks passed."
+                        : $"No failed, error or warning results: {HiddenText(hiddenPassed, hiddenSkipped)}.")
+                    <button type="button" class="btn show-passed" @onclick="() => SetHidePassed(false)">show them</button>
+                </p>
+            }
+        }
+        @foreach (var section in ShownSections)
         {
             <section class="group">
                 <h2><span class="name">@section.Group</span> <span class="g-counts">@GroupCounts(section.Summary)</span></h2>
@@ -115,18 +141,39 @@
     /// <summary>The result key to open, highlight and scroll to, if any.</summary>
     [SupplyParameterFromQuery(Name = "key")] public string? Key { get; set; }
 
+    /// <summary><c>show</c> shows passed and skipped results; by default they are hidden.</summary>
+    [SupplyParameterFromQuery(Name = "passed")] public string? Passed { get; set; }
+
+    private bool HidePassed => Passed != "show";
+
+    // the sections as shown: without passed and skipped results (but the ?key= one) while they are hidden
+    private IReadOnlyList<ResultSection> ShownSections => HidePassed ? ResultDisplay.WithoutPassed(sections, Key) : sections;
+
+    private void SetHidePassed(bool hide) =>
+        Navigation.NavigateTo(Navigation.GetUriWithQueryParameter("passed", hide ? null : "show"), new NavigationOptions { ReplaceHistoryEntry = true });
+
+    private static string HiddenText(int passed, int skipped) => (passed, skipped) switch
+    {
+        (> 0, > 0) => $"{passed} passed and {skipped} skipped hidden",
+        (> 0, _) => $"{passed} passed hidden",
+        _ => $"{skipped} skipped hidden",
+    };
+
     private string? loaded;
     private SessionColumn? column;
     private ResultsFile? file;
     private IReadOnlyList<ResultSection> sections = [];
     private string? error;
     private bool reveal;
+    private string? revealed;
 
     protected override async Task OnParametersSetAsync()
     {
         if (loaded == SessionId)
         {
-            reveal = Key is not null;
+            // a new ?key= scrolls to its result; toggling hide passed does not scroll again
+            reveal = Key is not null && Key != revealed;
+            revealed = Key;
             return;
         }
         // the session this load is for: when the page moves to another session while it waits, `loaded`
@@ -147,6 +194,7 @@
             if (loaded != id) return;
             (column, file, sections) = (found, results, ResultDisplay.Sections(results.Results));
             reveal = Key is not null;
+            revealed = Key;
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {

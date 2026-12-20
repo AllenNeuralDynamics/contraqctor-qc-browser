@@ -9,7 +9,8 @@ const PLOT = 'EventsQc.test_event_plot @ events';
 const REGISTER = 'EventsQc.test_register_errors @ events';
 const CAMERA = 'CameraQc.test_frame_rate @ cameras[*]';
 const RESULTS_JSON = `**/fixtures/results/${SESSION}/contraqctor_qc/results.json`;
-const SESSION_READY = '.session-page .result, .session-page .msg.error';
+const SESSION_READY = '.session-page .result, .session-page .all-passed, .session-page .msg.error';
+const ALL = 'passed=show&';
 const TEST_READY = '.test-page .charts, .test-page .empty:not(.loading), .test-page .msg.error';
 
 const sessionUrl = (id, extra = '') => `session/${encodeURIComponent(id)}?${extra}${ROOT}`;
@@ -31,7 +32,7 @@ describe('session page', () => {
   after(async () => { await browser.close(); });
 
   it('shows the header, the results by group and suite, and an image for the PNG', async () => {
-    const { page, context, problems } = await openApp(browser, sessionUrl(SESSION), { wait: SESSION_READY });
+    const { page, context, problems } = await openApp(browser, sessionUrl(SESSION, ALL), { wait: SESSION_READY });
     assert.equal(await page.textContent('h1'), SESSION);
     const header = await page.innerText('.session-head');
     assert.match(header, /100002/);
@@ -59,7 +60,7 @@ describe('session page', () => {
   });
 
   it('shows the metrics with their unit and range, and tables as HTML tables', async () => {
-    const { page, context } = await openApp(browser, sessionUrl(SESSION), { wait: SESSION_READY });
+    const { page, context } = await openApp(browser, sessionUrl(SESSION, ALL), { wait: SESSION_READY });
     const metrics = await page.$$eval(`.result[data-key="${RATE}"] table.metrics tbody tr`, rows =>
       rows.map(r => [...r.cells].map(c => c.textContent.trim())));
     assert.deepEqual(metrics[0], ['rate_hz', '30', 'Hz', '25', '35']);
@@ -85,7 +86,7 @@ describe('session page', () => {
     const page = await context.newPage();
     await page.route('**/Behavior.test_event_plot.asset.png', r => r.fulfill({ status: 404, body: '' }));
     const { appUrl } = await import('../helpers.mjs');
-    await page.goto(appUrl() + sessionUrl(SESSION, `key=${encodeURIComponent(PLOT)}&`));
+    await page.goto(appUrl() + sessionUrl(SESSION, `key=${encodeURIComponent(PLOT)}&${ALL}`));
     const error = page.locator(`.result[data-key="${PLOT}"] .artifact-error`);
     await error.waitFor({ timeout: 90000 });
     assert.match(await error.innerText(), /assets\/Behavior\.test_event_plot\.asset\.png/);
@@ -166,7 +167,64 @@ describe('session page', () => {
     const { page, context } = await openApp(browser, sessionUrl(SESSION), { wait: SESSION_READY });
     const meta = await page.$$eval('.metadata > details > summary', els => els.map(e => e.textContent.trim()));
     assert.deepEqual(meta, ['session', 'rig']);
-    assert.match(await page.textContent(".metadata"), /Synthetic Operator/);
+    assert.match(await page.textContent(".metadata"), /Bo Sample/);
+    await context.close();
+  });
+
+  it('hides passed and skipped results by default and counts them', async () => {
+    const { page, context, problems } = await openApp(browser, sessionUrl(SESSION), { wait: SESSION_READY });
+    assert.equal(await page.isChecked('input.hide-passed'), true);
+    assert.match(await page.innerText('.result-filter'), /Hide passed/);
+    assert.match(await page.innerText('#hide-passed-hint'), /skipped/);
+    const statuses = await page.$$eval('.result', els => els.map(e => [...e.classList].find(c => c.startsWith('s-'))));
+    assert.ok(statuses.length > 0);
+    assert.ok(statuses.every(s => ['s-failed', 's-error', 's-warning'].includes(s)), statuses.join());
+    assert.match(await page.innerText('.hidden-count'), /^6 passed (and \d+ skipped )?hidden$/);
+    assert.deepEqual(problems, []);
+    await context.close();
+  });
+
+  it('showing passed results puts passed=show in the address, so a link shows everything', async () => {
+    const { page, context } = await openApp(browser, sessionUrl(SESSION), { wait: SESSION_READY });
+    const before = (await page.$$('.result')).length;
+    await page.uncheck('input.hide-passed');
+    await page.waitForFunction(n => document.querySelectorAll('.result').length > n, before);
+    assert.match(page.url(), /[?&]passed=show(&|$)/);
+    assert.ok(await page.$(`.result[data-key="${RATE}"]`));
+
+    await page.reload();
+    await page.waitForSelector(`.result[data-key="${RATE}"]`, { timeout: 90000 });
+    assert.equal(await page.isChecked('input.hide-passed'), false);
+    await page.check('input.hide-passed');
+    await page.waitForFunction(() => !/passed=show/.test(location.search));
+    assert.equal((await page.$$(`.result[data-key="${RATE}"]`)).length, 0);
+    await context.close();
+  });
+
+  it('a ?key= pointing at a passed result shows it while passed results are hidden', async () => {
+    const { page, context } = await openApp(browser, sessionUrl(SESSION, `key=${encodeURIComponent(RATE)}&`), { wait: SESSION_READY });
+    assert.equal(await page.isChecked('input.hide-passed'), true);
+    await page.waitForSelector(`.result.hl[data-key="${RATE}"]`);
+    assert.equal((await page.$$(`.result[data-key="${PLOT}"]`)).length, 0);
+    await context.close();
+  });
+
+  it('when every result passed, says so in one line with a button to show them', async () => {
+    const context = await browser.newContext({ timezoneId: 'UTC' });
+    const page = await context.newPage();
+    let total = 0;
+    await patchResults(page, results => {
+      for (const r of results.results) { r.status = 'passed'; r.error = null; }
+      total = results.results.length;
+    });
+    const { appUrl } = await import('../helpers.mjs');
+    await page.goto(appUrl() + sessionUrl(SESSION));
+    await page.waitForSelector('.all-passed', { timeout: 90000 });
+    assert.match(await page.innerText('.all-passed'), new RegExp(`^All ${total} checks passed\\.`));
+    assert.equal((await page.$$('.result')).length, 0);
+    await page.click('.all-passed button.show-passed');
+    await page.waitForSelector('.result');
+    assert.match(page.url(), /passed=show/);
     await context.close();
   });
 
