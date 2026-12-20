@@ -100,9 +100,6 @@ td.reason.queued, td.reason.retry { color: var(--warning); }
 
 /* Notifications */
 .chan { display: flex; gap: 10px; align-items: baseline; font-size: 13px; margin-bottom: 8px; flex-wrap: wrap; }
-.toggle { display: flex; gap: 12px; align-items: baseline; padding: 7px 0; border-bottom: 1px solid var(--rule); font-size: 13.5px; }
-.toggle input { margin: 0; accent-color: var(--ink); }
-.toggle .m { color: var(--muted); font-size: 12.5px; margin-left: auto; text-align: right; }
 
 /* Run detail */
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 24px; font-size: 13.5px; margin: 16px 0 0; }

@@ -148,6 +148,7 @@ class Snapshots:
         self.loader = loader
         self.on_load = on_load
         self._snapshots: dict[str, Snapshot] = {}
+        self._good: dict[str, Snapshot] = {}
         self._loading: dict[str, threading.Thread] = {}
         self._lock = threading.Lock()
 
@@ -169,6 +170,8 @@ class Snapshots:
             snapshot = self.loader(platform)
             with self._lock:
                 self._snapshots[platform_id] = snapshot
+                if snapshot.error is None:
+                    self._good[platform_id] = snapshot
             if self.on_load is not None:
                 self.on_load(platform, snapshot)
         except Exception as error:
@@ -207,6 +210,11 @@ class Snapshots:
             self.refresh(platform_id).join()
         with self._lock:
             return self._snapshots.get(platform_id)
+
+    def last_good(self, platform_id: str) -> Snapshot | None:
+        """The newest snapshot that loaded without an error (kept while later loads fail), or None."""
+        with self._lock:
+            return self._good.get(platform_id)
 
     def loading(self, platform_id: str) -> bool:
         with self._lock:

@@ -1,11 +1,14 @@
-"""Sends the notification of an event when its toggle is on, and records the outcome of the last attempt."""
+"""Sends a platform's messages (the daily report and its test) and records the outcome of the last attempt.
+
+There are no per-event notifications: everything worth telling is in the daily report (:mod:`.report`).
+"""
 
 import json
 import logging
 
 from qc_runner.platforms import Platform
 from qc_runner.service.notify import Message, Notifier, NotifyError, notifier_for
-from qc_runner.service.store import EVENTS, Store, now
+from qc_runner.service.store import Store, now
 
 logger = logging.getLogger(__name__)
 
@@ -27,29 +30,19 @@ class Events:
         try:
             notifier.send(message)
         except (NotifyError, NotImplementedError) as error:
-            logger.warning("Could not send the %s notification of %s: %s", event, platform_id, error)
-            self._record(platform_id, event, str(error))
+            reason = notifier.scrub(str(error))
+            logger.warning("Could not send the %s message of %s: %s", event, platform_id, reason)
+            self._record(platform_id, event, reason)
             return False
         except Exception as error:
             # An unexpected error's text could hold the channel's secret: log and keep its type only.
             reason = f"Could not send ({type(error).__name__})."
-            logger.warning("Could not send the %s notification of %s: %s", event, platform_id, reason)
+            logger.warning("Could not send the %s message of %s: %s", event, platform_id, reason)
             self._record(platform_id, event, reason)
             return False
-        logger.info("Sent the %s notification of %s.", event, platform_id)
+        logger.info("Sent the %s message of %s.", event, platform_id)
         self._record(platform_id, event, None)
         return True
-
-    def emit(self, platform_id: str, event: str, message: Message) -> bool:
-        """Sends the message of an event if the event is on and the channel configured; returns whether it was sent."""
-        if event not in EVENTS:
-            raise ValueError(f"unknown event {event!r}")
-        if not self.store.toggles(platform_id).get(event):
-            return False
-        if not self.notifier(platform_id).configured:
-            logger.info("Not sending the %s notification of %s: no channel configured.", event, platform_id)
-            return False
-        return self.send(platform_id, message, event)
 
     def _record(self, platform_id: str, event: str, error: str | None) -> None:
         self.store.set_setting(

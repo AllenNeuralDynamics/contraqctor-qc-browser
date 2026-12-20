@@ -1,4 +1,6 @@
-"""Notifications: a small :class:`Notifier` interface, Microsoft Teams through a Workflows webhook, and the cards.
+"""Messages: a small :class:`Notifier` interface, Microsoft Teams through a Workflows webhook, and the card layout.
+
+The only messages are the daily report (:mod:`qc_runner.service.report`) and its "Send a test".
 
 The Teams channel is a Workflows flow, "Post to a channel when a webhook request is received", whose URL is read from
 the environment variable the platform config names. The URL is a secret: it is never logged, shown or stored, and it
@@ -6,7 +8,6 @@ is scrubbed from any error message.
 """
 
 import abc
-import datetime
 import json
 import logging
 import os
@@ -20,7 +21,7 @@ from qc_runner.platforms import Platform
 logger = logging.getLogger(__name__)
 
 MAX_IDS = 50
-"""Most session ids listed in a card; the rest are counted."""
+"""Most session ids listed in a card's id list; the rest are counted."""
 
 
 class NotifyError(RuntimeError):
@@ -50,9 +51,14 @@ class Notifier(abc.ABC):
             NotifyError: If it could not be sent.
         """
 
+    def scrub(self, text: str) -> str:
+        """``text`` without the channel's secrets (for error messages that are logged or stored)."""
+        return text
+
 
 class Message:
-    """A channel-neutral message: a title, an optional tone, lines of text, facts, session ids and a link."""
+    """A channel-neutral message: a title, an optional tone, lines of text, facts, labelled lists of session ids
+    and links."""
 
     def __init__(
         self,
@@ -60,15 +66,15 @@ class Message:
         lines: Iterable[str] = (),
         *,
         facts: dict[str, str] | None = None,
-        ids: Iterable[str] = (),
-        link: tuple[str, str] | None = None,
+        id_groups: dict[str, list[str]] | None = None,
+        links: Iterable[tuple[str, str]] = (),
         tone: str = "default",
     ):
         self.title = title
         self.lines = list(lines)
         self.facts = dict(facts or {})
-        self.ids = list(ids)
-        self.link = link
+        self.id_groups = {label: list(ids) for label, ids in (id_groups or {}).items() if ids}
+        self.links = list(links)
         self.tone = tone
 
 
@@ -81,11 +87,11 @@ def adaptive_card(message: Message) -> dict[str, Any]:
     body += [{"type": "TextBlock", "text": line, "wrap": True, "spacing": "Small"} for line in message.lines]
     if message.facts:
         body.append({"type": "FactSet", "facts": [{"title": k, "value": v} for k, v in message.facts.items()]})
-    if message.ids:
-        shown = message.ids[:MAX_IDS]
-        text = " ".join(shown)
-        if len(message.ids) > MAX_IDS:
-            text += f" (and {len(message.ids) - MAX_IDS} more)"
+    for label, ids in message.id_groups.items():
+        text = " ".join(ids[:MAX_IDS])
+        if len(ids) > MAX_IDS:
+            text += f" (and {len(ids) - MAX_IDS} more)"
+        body.append({"type": "TextBlock", "text": label, "wrap": True, "weight": "Bolder", "spacing": "Medium"})
         body.append({"type": "TextBlock", "text": text, "wrap": True, "fontType": "Monospace", "size": "Small"})
     card: dict[str, Any] = {
         "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
@@ -93,8 +99,8 @@ def adaptive_card(message: Message) -> dict[str, Any]:
         "version": "1.4",
         "body": body,
     }
-    if message.link is not None:
-        card["actions"] = [{"type": "Action.OpenUrl", "title": message.link[0], "url": message.link[1]}]
+    if message.links:
+        card["actions"] = [{"type": "Action.OpenUrl", "title": title, "url": url} for title, url in message.links]
     return {
         "type": "message",
         "attachments": [
@@ -124,7 +130,7 @@ class TeamsNotifier(Notifier):
     def missing(self) -> str:
         return f"set {self.url_env} to the Workflows webhook URL" if self.url_env else "no webhook_env in the config"
 
-    def _scrub(self, text: str) -> str:
+    def scrub(self, text: str) -> str:
         url = self._url
         return text.replace(url, "<webhook URL>") if url else text
 
@@ -142,9 +148,9 @@ class TeamsNotifier(Notifier):
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 status = response.status
         except urllib.error.HTTPError as error:
-            raise NotifyError(f"Teams answered HTTP {error.code} {self._scrub(str(error.reason))}") from None
+            raise NotifyError(f"Teams answered HTTP {error.code} {self.scrub(str(error.reason))}") from None
         except urllib.error.URLError as error:
-            raise NotifyError(f"Could not reach Teams: {self._scrub(str(error.reason))}") from None
+            raise NotifyError(f"Could not reach Teams: {self.scrub(str(error.reason))}") from None
         except ValueError:
             raise NotifyError(f"The webhook URL in {self.url_env} is not a valid URL.") from None
         except Exception as error:
@@ -183,65 +189,12 @@ def notifier_for(platform: Platform) -> Notifier:
     raise ValueError(f"Unknown notification channel {channel!r} for platform {platform.id}")
 
 
-# The messages of each event.
-
-
-def _when(value: datetime.datetime | None) -> str:
-    return value.astimezone().strftime("%d %b %H:%M") if value else "-"
+# The test message.
 
 
 def test_message(platform: Platform) -> Message:
     return Message(
         f"Test message from the {platform.name} QC runner",
-        ["If you can read this, the runner's notifications reach this channel."],
+        ["If you can read this, the runner's daily report reaches this channel."],
         tone="good",
-    )
-
-
-def runner_errors_message(platform: Platform, run: Any, link: str | None) -> Message:
-    return Message(
-        f"{platform.name}: run {run.id} ended with {run.runner_errors} runner errors",
-        ["The runner could not process these sessions; Retry failed on the status page runs them again."],
-        facts={
-            "Started": _when(run.started),
-            "Sessions processed": str(run.sessions_processed),
-            "Problems": str(run.problems),
-        },
-        ids=run.failing_ids,
-        link=("Open the run", link) if link else None,
-        tone="attention",
-    )
-
-
-def could_not_start_message(platform: Platform, run: Any, reason: str, link: str | None) -> Message:
-    facts = {"Started": _when(run.started), "Trigger": run.trigger}
-    if run.exit_code is not None:
-        facts["Exit code"] = str(run.exit_code)
-    return Message(
-        f"{platform.name}: run {run.id} could not start or was stopped",
-        [reason],
-        facts=facts,
-        ids=run.failing_ids,
-        link=("Open the run", link) if link else None,
-        tone="attention",
-    )
-
-
-def unsupported_version_message(platform: Platform, versions: dict[str, int], link: str | None) -> Message:
-    return Message(
-        f"{platform.name}: sessions arrived with a version this runner can't read",
-        ["They are left out of the backlog and of the nightly run (qc-runner run --include-unsupported runs them)."],
-        facts={version: f"{count} sessions" for version, count in sorted(versions.items())},
-        link=("Open the status page", link) if link else None,
-        tone="warning",
-    )
-
-
-def daily_summary_message(platform: Platform, by_rig: dict[str, int], since: datetime.datetime) -> Message:
-    total = sum(by_rig.values())
-    lines = [f"{total} sessions QC'd since {_when(since)} have failed or error results."] if total else []
-    return Message(
-        f"{platform.name}: daily summary of new problems",
-        lines or ["No new problems since the last run."],
-        facts={rig: str(count) for rig, count in by_rig.items()},
     )

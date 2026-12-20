@@ -1,5 +1,5 @@
-"""The web service: a status page per platform, run detail pages, the Run now / Retry failed buttons, the versions and
-notification settings, and a JSON API with the same data.
+"""The web service: a status page per platform, run detail pages, the Run now / Retry failed / Pause buttons, the
+versions, the daily report's channel with its "Send a test", and a JSON API with the same data.
 
 There is no login: it is for the internal network only. Every POST checks that it comes from the same origin and
 carries the form token of the page.
@@ -23,22 +23,23 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from qc_runner.config import Config, enabled_platforms
-from qc_runner.platforms import Platform, config_path, load_platforms
-from qc_runner.service import notify, views
+from qc_runner.platforms import ConfigError, Platform, config_path, load_platforms
+from qc_runner.service import views
 from qc_runner.service.events import Events
 from qc_runner.service.notify import Notifier
 from qc_runner.service.pins import Pins, runner_pins
-from qc_runner.service.runs import Busy, NothingToRetry, RunManager, Scheduler, left_running_note, lock_holder
-from qc_runner.service.stats import (
-    Snapshot,
-    Snapshots,
-    backlog,
-    load_snapshot,
-    older_runner,
-    unsupported_versions,
-    version_buckets,
+from qc_runner.service.report import VERSIONS_BASELINE, Reporter, known_versions
+from qc_runner.service.runs import (
+    Busy,
+    NothingToRetry,
+    Paused,
+    RunManager,
+    Scheduler,
+    left_running_note,
+    lock_holder,
 )
-from qc_runner.service.store import EVENTS, MANUAL, RETRY, RUNNING, STOPPED, Store, now
+from qc_runner.service.stats import Snapshot, Snapshots, backlog, load_snapshot, older_runner, version_buckets
+from qc_runner.service.store import MANUAL, RETRY, RUNNING, STOPPED, Store, now
 
 logger = logging.getLogger(__name__)
 
@@ -54,9 +55,11 @@ NOTES = {
     "nothing-to-retry": "The last run left nothing to retry.",
     "not-started": "The run did not start; see Recent runs.",
     "queued": "Queued for the next run.",
-    "saved": "Notification settings saved.",
-    "test-sent": "Test message sent.",
-    "test-failed": "The test message could not be sent; see the channel line.",
+    "test-sent": "Test report sent.",
+    "test-failed": "The test report could not be sent; see the channel line.",
+    "test-no-data": "The test report could not be made: the sessions could not be read yet.",
+    "paused": "Paused: no run starts until it is resumed. The daily report is still sent.",
+    "resumed": "Resumed: the nightly run starts at its time again.",
 }
 
 
@@ -79,6 +82,21 @@ class Settings:
     browser_url: str = DEFAULT_BROWSER_URL
     allowed_hosts: tuple[str, ...] = ()
     """Host names the service answers to, besides 127.0.0.1, localhost, ::1 and the ``public_url`` host."""
+    report_time: str = "08:00"
+    """When the daily report is sent (HH:MM in ``timezone``)."""
+
+    def check(self) -> None:
+        """Raises :class:`ConfigError` if the public URL does not reach the app: its path must be the base path
+        (the links of the daily report are built from it)."""
+        if not self.public_url:
+            return
+        path = urlsplit(self.public_url).path.rstrip("/")
+        if path != self.base_path:
+            raise ConfigError(
+                f"QC_RUNNER_PUBLIC_URL (or --public-url) must end with the base path {self.base_path or '/'!r} "
+                f"(QC_RUNNER_BASE_PATH), as the proxy does not strip it; its path is {path or '/'!r}. "
+                f"For example {self.public_url.rstrip('/').removesuffix(path)}{self.base_path}"
+            )
 
     def trusted_hosts(self) -> set[str]:
         hosts = {"127.0.0.1", "localhost", "::1", *(host.lower() for host in self.allowed_hosts)}
@@ -122,7 +140,6 @@ class Service:
         self.manager = RunManager(
             self.store,
             self.platforms,
-            self.events,
             self.snapshots,
             data_dir=Path(settings.data_dir),
             platforms_path=self.platforms_path,
@@ -130,11 +147,21 @@ class Service:
             max_runtime_hours=settings.config.max_runtime_hours if settings.config is not None else None,
             worker_memory_gb=settings.config.worker_memory_gb if settings.config is not None else None,
             lock_check=lock_check,
-            link=self.link,
             **extra,
         )
-        self.scheduler = Scheduler(self.manager, self.platforms, tz=self.clock.tz)
         self.pins_of = pins
+        self.reporter = Reporter(
+            self.store,
+            self.platforms,
+            self.events,
+            self.snapshots,
+            report_time=settings.report_time,
+            tz=self.clock.tz,
+            pins=self.pins,
+            link=self.link,
+            viewer_url=lambda platform: platform.viewer_url or settings.browser_url,
+        )
+        self.scheduler = Scheduler(self.manager, self.platforms, tz=self.clock.tz, reporter=self.reporter)
         token = self.store.setting("*", "csrf")
         if token is None:
             token = secrets.token_urlsafe(32)
@@ -157,7 +184,8 @@ class Service:
         return f"{base}/p/{platform_id}/runs/{run_id}" if run_id is not None else f"{base}/p/{platform_id}"
 
     def _on_snapshot(self, platform: Platform, snapshot: Snapshot) -> None:
-        """After each load: drop the re-run queue entries that were re-run, and notify new unsupported versions."""
+        """After each load: drop the re-run queue entries that were re-run, and record the versions first seen as
+        known (the daily report lists the versions that arrive later)."""
         if snapshot.error is not None:
             return
         queued = self.store.queued(platform.id)
@@ -170,27 +198,11 @@ class Service:
         ]
         if rerun:
             self.store.dequeue(platform.id, rerun)
-        if not platform.rules:
-            return
-        versions = unsupported_versions(platform, snapshot)
-        if self.store.setting(platform.id, "versions.seeded") != "1":
-            # The versions seen the first time are the baseline: only the ones that arrive later are news.
-            self.store.add_notified_versions(platform.id, versions)
-            self.store.set_setting(platform.id, "versions.seeded", "1")
-            return
-        new = {
-            version: count
-            for version, count in versions.items()
-            if version not in self.store.notified_versions(platform.id)
-        }
-        # A version counts as notified only once a message about it was sent: while the event is off, the channel
-        # is not configured or Teams fails, it is tried again at the next load.
-        if new and self.events.emit(
-            platform.id,
-            "unsupported_version",
-            notify.unsupported_version_message(platform, new, self.link(platform.id)),
-        ):
-            self.store.add_notified_versions(platform.id, new)
+        if self.store.setting(platform.id, VERSIONS_BASELINE) != "1":
+            # The versions seen the first time are the baseline: only the ones that arrive later are news. A version
+            # counts as reported once a daily report listing it was sent.
+            self.store.add_notified_versions(platform.id, known_versions(snapshot))
+            self.store.set_setting(platform.id, VERSIONS_BASELINE, "1")
 
     # The data of the pages and of the API.
 
@@ -234,6 +246,7 @@ class Service:
             "sub": views.sub_line(last, next_run, self.clock),
             "retry_ids": self.manager.retry_ids(platform.id),
             "pins": self.pins(platform),
+            "paused": self.store.paused(platform.id),
         }
 
     def versions(self, platform: Platform, snapshot: Snapshot) -> dict[str, Any]:
@@ -258,6 +271,7 @@ class Service:
             state, tone = f"last message failed: {last['error']}", "failed"
         else:
             state, tone = "connected", "ok"
+        today = self.reporter.local(now()).date()
         return {
             "kind": notifier.kind,
             "name": platform.notifications.name,
@@ -265,6 +279,8 @@ class Service:
             "state": state,
             "tone": tone,
             "last": last,
+            "report_time": self.settings.report_time,
+            "today": self.store.report(platform.id, today),
         }
 
 
@@ -289,6 +305,7 @@ def _same_origin(request: Request) -> bool:
 def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
     """Builds the app. ``overrides`` replace the service's parts in tests (see :class:`Service`)."""
     settings = settings or Settings()
+    settings.check()
     service = Service(settings, **overrides)
 
     @asynccontextmanager
@@ -332,7 +349,6 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
         base=base,
         browser_url=settings.browser_url,
         csrf_token=service.csrf_token,
-        events=EVENTS,
         dry_run=settings.dry_run,
     )
 
@@ -372,7 +388,6 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
             runs=service.store.runs(platform_id, RUNS_ON_PAGE),
             versions=service.versions(platform, snapshot) if snapshot is not None else None,
             channel=service.channel(platform),
-            toggles=service.store.toggles(platform_id),
             note=NOTES.get(note or ""),
         )
 
@@ -428,6 +443,8 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
         service.platform(platform_id)
         try:
             run = service.manager.start(platform_id, MANUAL)
+        except Paused:
+            raise HTTPException(409, "Paused") from None
         except Busy:
             return back(platform_id, "busy")
         return back(platform_id, "started" if run.status == "running" else "not-started")
@@ -438,6 +455,8 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
         service.platform(platform_id)
         try:
             run = service.manager.start(platform_id, RETRY)
+        except Paused:
+            raise HTTPException(409, "Paused") from None
         except Busy:
             return back(platform_id, "busy")
         except NothingToRetry:
@@ -455,24 +474,28 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
         service.store.queue(platform_id, older.session_ids)
         return back(platform_id, "queued")
 
-    @app.post("/p/{platform_id}/notifications", include_in_schema=False)
-    def save_notifications(
-        request: Request,
-        platform_id: str,
-        csrf: Annotated[str, Form()] = "",
-        events: Annotated[list[str] | None, Form()] = None,
-    ):
+    @app.post("/p/{platform_id}/pause", include_in_schema=False)
+    def pause(request: Request, platform_id: str, csrf: Annotated[str, Form()] = ""):
         check(request, csrf)
         service.platform(platform_id)
-        service.store.set_toggles(platform_id, [event for event in events or [] if event in EVENTS])
-        return back(platform_id, "saved")
+        service.store.set_paused(platform_id, True)
+        logger.info("Paused %s.", platform_id)
+        return back(platform_id, "paused")
 
-    @app.post("/p/{platform_id}/notifications/test", include_in_schema=False)
-    def test_notification(request: Request, platform_id: str, csrf: Annotated[str, Form()] = ""):
+    @app.post("/p/{platform_id}/resume", include_in_schema=False)
+    def resume(request: Request, platform_id: str, csrf: Annotated[str, Form()] = ""):
         check(request, csrf)
-        platform = service.platform(platform_id)
-        sent = service.events.send(platform_id, notify.test_message(platform), "test")
-        return back(platform_id, "test-sent" if sent else "test-failed")
+        service.platform(platform_id)
+        service.store.set_paused(platform_id, False)
+        logger.info("Resumed %s.", platform_id)
+        return back(platform_id, "resumed")
+
+    @app.post("/p/{platform_id}/report/test", include_in_schema=False)
+    def test_report(request: Request, platform_id: str, csrf: Annotated[str, Form()] = ""):
+        check(request, csrf)
+        service.platform(platform_id)
+        sent = service.reporter.send_test(platform_id, now())
+        return back(platform_id, "test-no-data" if sent is None else "test-sent" if sent else "test-failed")
 
     # JSON API.
 
@@ -516,6 +539,7 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
             "retry_ids": status["retry_ids"],
             "stats": _stats_json(status["stats"]),
             "pins": status["pins"].as_json(),
+            "paused_since": _time(status["paused"]),
         }
 
     @app.get("/api/p/{platform_id}/backlog")

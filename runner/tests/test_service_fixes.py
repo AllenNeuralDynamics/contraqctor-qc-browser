@@ -13,7 +13,6 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 from service_fakes import PINS, FakeNotifier, FakePopen, cached, day, platform, row, snapshot
-from test_service_app import App
 from test_service_runs import RUN_OUTPUT, Harness
 
 from qc_runner import child
@@ -63,13 +62,11 @@ def test_the_parser_reads_the_real_lock_message(tmp_path):
     assert parser.lock_held
 
 
-def test_a_pass_that_finds_the_lock_held_is_skipped_and_notified(tmp_path):
+def test_a_pass_that_finds_the_lock_held_is_skipped(tmp_path):
     lines = _real_lock_lines(tmp_path)
     harness = Harness(tmp_path, popen=FakePopen(lines, code=0))
     run = harness.start(MANUAL)
     assert run.status == SKIPPED and run.note == "Skipped: previous run still going"
-    [message] = harness.notifier.sent
-    assert "could not start or was stopped" in message.title
 
 
 def test_a_real_qc_runner_run_with_the_lock_held_is_skipped(tmp_path, monkeypatch):
@@ -103,11 +100,9 @@ def test_a_real_qc_runner_run_with_the_lock_held_is_skipped(tmp_path, monkeypatc
     vrf = platform(tmp_path, pipeline="writes", run_args=())
     assert RunLock(LocalStore(tmp_path / "out" / "cache"), datetime.timedelta(hours=6)).acquire()
     store = Store(tmp_path / "data" / "state.sqlite")
-    notifier = FakeNotifier()
     manager = RunManager(
         store,
         {vrf.id: vrf},
-        Events(store, {vrf.id: vrf}, {vrf.id: notifier}),
         Snapshots({vrf.id: vrf}, loader=lambda p: snapshot([])),
         data_dir=tmp_path / "data",
         platforms_path=config,
@@ -118,7 +113,6 @@ def test_a_real_qc_runner_run_with_the_lock_held_is_skipped(tmp_path, monkeypatc
     run = store.run(run.id)
     assert run.status == SKIPPED, run.log_tail
     assert "qc_runner.lock: Another pass holds the run lock" in run.log_tail
-    assert len(notifier.sent) == 1
 
 
 # 2. start() does the slow work outside its lock.
@@ -146,31 +140,6 @@ def test_progress_does_not_wait_for_the_lock_check(tmp_path):
     starter.join(10)
     harness.manager.wait(harness.store.last_run("vr-foraging").id, 10)
     assert len(harness.popen.calls) == 1
-
-
-def test_a_slow_notification_does_not_block_progress(tmp_path):
-    entered, release = threading.Event(), threading.Event()
-
-    class SlowNotifier(FakeNotifier):
-        def send(self, message):
-            entered.set()
-            release.wait(10)
-            super().send(message)
-
-    def broken(platform):
-        raise PermissionError("AccessDenied")
-
-    harness = Harness(tmp_path, lock_check=broken)
-    harness.events.notifiers["vr-foraging"] = SlowNotifier()
-    starter = threading.Thread(target=harness.manager.start, args=("vr-foraging", MANUAL))
-    starter.start()
-    assert entered.wait(5)
-    began = time.monotonic()
-    assert harness.manager.progress("vr-foraging") is None
-    assert time.monotonic() - began < 1
-    release.set()
-    starter.join(10)
-    assert harness.store.last_run("vr-foraging").status == FAILED
 
 
 # 3. A malformed webhook URL never reaches the logs.
@@ -280,23 +249,6 @@ def test_qc_runner_run_reads_a_retry_file(tmp_path, monkeypatch, capsys, caplog)
     assert "Cannot retry session(s) not in the session table: b." in caplog.text
     assert main([*args, "--retry-file", str(tmp_path / "missing"), "--dry-run"]) == 1
     assert "Could not read the --retry-file" in capsys.readouterr().err
-
-
-# 6. A version is marked notified only once a message about it was sent.
-
-
-def test_versions_are_marked_notified_only_after_a_send(tmp_path):
-    app = App(tmp_path)
-    app.notifier._configured = False
-    app.data["rows"] = [*app.data["rows"], row("s-ancient", "0.1.0", day(1))]
-    app.service.snapshots.load("vr-foraging", fresh=True)
-    assert app.notifier.sent == []
-    assert "0.1.0" not in app.service.store.notified_versions("vr-foraging")
-    app.notifier._configured = True
-    app.service.snapshots.load("vr-foraging", fresh=True)
-    [message] = app.notifier.sent
-    assert message.facts == {"0.1.0": "1 sessions"}
-    assert "0.1.0" in app.service.store.notified_versions("vr-foraging")
 
 
 # 7. The child does not get the webhook secret.

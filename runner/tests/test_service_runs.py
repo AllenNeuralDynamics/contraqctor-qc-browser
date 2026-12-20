@@ -7,10 +7,9 @@ import threading
 
 import pyarrow.parquet as pq
 import pytest
-from service_fakes import FakeNotifier, FakePopen, cli_output, day, platform, row, snapshot
+from service_fakes import FakePopen, cli_output, day, platform, row, snapshot
 
 from qc_runner.lock import LocalStore, RunLock
-from qc_runner.service.events import Events
 from qc_runner.service.runs import (
     SKIPPED_NOTE,
     Busy,
@@ -84,14 +83,11 @@ class Harness:
         self.platform = platform(tmp_path)
         self.platforms = {self.platform.id: self.platform}
         self.store = Store(tmp_path / "data" / "state.sqlite")
-        self.notifier = FakeNotifier()
-        self.events = Events(self.store, self.platforms, {self.platform.id: self.notifier})
         self.snapshots = Snapshots(self.platforms, loader=lambda p: snapshot(rows))
         self.popen = popen or FakePopen(RUN_OUTPUT)
         self.manager = RunManager(
             self.store,
             self.platforms,
-            self.events,
             self.snapshots,
             data_dir=tmp_path / "data",
             platforms_path=tmp_path / "platforms.yaml",
@@ -100,7 +96,6 @@ class Harness:
             python="python",
             popen=self.popen,
             lock_check=lock_check or (lambda p: None),
-            link=lambda p, r: f"http://runner.internal/p/{p}/runs/{r}",
         )
 
     def start(self, trigger):
@@ -132,8 +127,7 @@ def test_run_now_starts_qc_runner_run_with_the_platform_args(tmp_path):
     log = (tmp_path / "data" / "logs" / f"run-{run.id}.log").read_text(encoding="utf-8")
     assert log.startswith("python -m") and "(2 sessions to re-run, listed in the --retry-file)" in log
     assert "q1" not in log.splitlines()[0]
-    [message] = harness.notifier.sent
-    assert "1 runner errors" in message.title and message.ids == ["s3", "s4"]
+    assert run.failure_reasons == {"s3": "timed out", "s4": "runner error: could not process the session; left out."}
 
 
 def test_retry_runs_only_the_failing_sessions(tmp_path):
@@ -214,8 +208,6 @@ def test_the_scheduler_skips_the_nightly_run_while_the_lock_is_held(tmp_path):
     assert harness.popen.calls == []
     assert scheduler.due("vr-foraging") == datetime.datetime(2026, 12, 21, 2, 0, tzinfo=datetime.UTC)
     assert scheduler.tick() == []
-    [message] = harness.notifier.sent
-    assert "could not start" in message.title
 
 
 def test_the_scheduler_starts_the_nightly_run_when_the_lock_is_free(tmp_path):
@@ -238,7 +230,6 @@ def test_a_lock_that_cannot_be_read_is_a_failed_run(tmp_path):
     run = harness.manager.start("vr-foraging", MANUAL)
     assert run.status == FAILED and "AccessDenied" in run.note
     assert harness.popen.calls == []
-    assert len(harness.notifier.sent) == 1
 
 
 def test_exit_1_and_a_held_lock_from_the_subprocess(tmp_path):
@@ -250,9 +241,6 @@ def test_exit_1_and_a_held_lock_from_the_subprocess(tmp_path):
     held = cli_output("Another pass holds the run lock (host h, pid 1, started x, heartbeat y); exiting.")
     harness.popen.lines, harness.popen.code = held, 0
     assert harness.start(MANUAL).status == SKIPPED
-    assert [m.title.split(": ")[1] for m in harness.notifier.sent] == ["run 1 could not start or was stopped"] + [
-        "run 2 could not start or was stopped"
-    ]
 
 
 def test_a_subprocess_that_cannot_start_is_a_failed_run(tmp_path):
@@ -265,22 +253,12 @@ def test_a_subprocess_that_cannot_start_is_a_failed_run(tmp_path):
     assert harness.manager.active("vr-foraging") is None
 
 
-def test_the_daily_summary_follows_a_nightly_run(tmp_path):
-    harness = Harness(
-        tmp_path, popen=FakePopen(cli_output("0 sessions pending (1 in the table, 1 already processed); processing 0."))
-    )
-    harness.store.set_toggles("vr-foraging", ["daily_summary"])
-    harness.start(NIGHTLY)
-    [message] = harness.notifier.sent
-    assert "daily summary" in message.title
-
-
 def test_service_command_passes_workers(tmp_path):
     import dataclasses
 
     harness = Harness(tmp_path)
     manager = RunManager(
-        harness.store, harness.platforms, harness.events, harness.snapshots, data_dir=tmp_path / "d",
+        harness.store, harness.platforms, harness.snapshots, data_dir=tmp_path / "d",
         worker_memory_gb=1.25,
     )  # fmt: skip
     command = manager.command(dataclasses.replace(harness.platform, workers=2))
@@ -298,6 +276,7 @@ def test_log_parser_lists_a_session_stopped_for_memory_for_retry():
     ):
         parser.feed(line)
     assert parser.runner_errors == ["s1"] and parser.failing == ["s1"]
+    assert parser.reasons == {"s1": "runner error: stopped at 1.25 GB; its error results are not cached."}
 
 
 def test_log_parser_reads_an_unsupported_line_with_measurements():
@@ -406,5 +385,5 @@ def test_session_processes_are_killed_even_if_the_killed_run_does_not_end(monkey
 
 def test_the_real_python_is_the_default(tmp_path):
     harness = Harness(tmp_path)
-    manager = RunManager(harness.store, harness.platforms, harness.events, harness.snapshots, data_dir=tmp_path / "d")
+    manager = RunManager(harness.store, harness.platforms, harness.snapshots, data_dir=tmp_path / "d")
     assert manager.command(harness.platform)[:4] == [sys.executable, "-m", "qc_runner.cli", "run"]

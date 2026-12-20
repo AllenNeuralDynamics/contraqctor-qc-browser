@@ -1,1 +1,2 @@
-"""The runner service: status pages, Run now and Retry, version reports and notifications around ``qc-runner run``."""
+"""The runner service: status pages, Run now, Retry and Pause, version reports and a daily Teams report around
+``qc-runner run``."""

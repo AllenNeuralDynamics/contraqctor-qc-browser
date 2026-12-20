@@ -4,6 +4,7 @@
 {% block main %}
 {% set stats = status.stats %}
 {% set running = status.progress is not none %}
+{% set paused = status.paused is not none %}
 <div class="head">
   <div class="t">
     <h1>{{ platform.name }}</h1>
@@ -16,6 +17,7 @@
       {{ status.sub }}
       {% if status.pins.runner_commit %} Runner image <span class="mono">{{ status.pins.runner_commit }}</span>.{% endif %}
     </div>
+    {% if paused %}<p class="note paused" role="status">Paused since {{ clock.when(status.paused) }}: no run starts until it is resumed. The daily report is still sent.</p>{% endif %}
     {% if note %}<p class="note" role="status">{{ note }}</p>{% endif %}
   </div>
   <div class="actions">
@@ -23,12 +25,16 @@
     <div class="btns">
       <form method="post" action="{{ base }}/p/{{ platform.id }}/retry">
         <input type="hidden" name="csrf" value="{{ csrf_token }}">
-        <button class="btn" type="submit" {% if running or not retry_count %}disabled{% endif %}
-          title="{% if running %}A run is going{% elif not retry_count %}The last run left nothing to retry{% else %}Run the {{ retry_count }} sessions the last run could not process{% endif %}">Retry failed ({{ retry_count }})</button>
+        <button class="btn" type="submit" {% if running or paused or not retry_count %}disabled{% endif %}
+          title="{% if paused %}Paused{% elif running %}A run is going{% elif not retry_count %}The last run left nothing to retry{% else %}Run the {{ retry_count }} sessions the last run could not process{% endif %}">Retry failed ({{ retry_count }})</button>
       </form>
       <form method="post" action="{{ base }}/p/{{ platform.id }}/run">
         <input type="hidden" name="csrf" value="{{ csrf_token }}">
-        <button class="btn p" type="submit" {% if running %}disabled{% endif %}>Run now</button>
+        <button class="btn p" type="submit" {% if running or paused %}disabled{% endif %}>Run now</button>
+      </form>
+      <form method="post" action="{{ base }}/p/{{ platform.id }}/{{ 'resume' if paused else 'pause' }}">
+        <input type="hidden" name="csrf" value="{{ csrf_token }}">
+        <button class="btn" type="submit" title="{% if paused %}Let the nightly run start again{% else %}Stop starting runs (a run going is not stopped); the daily report is still sent{% endif %}">{{ "Resume" if paused else "Pause" }}</button>
       </form>
     </div>
     {% if running %}<span class="why">Disabled while a run is going. <a href="{{ base }}/p/{{ platform.id }}/runs/{{ status.progress.run_id }}">Follow it</a></span>{% endif %}
@@ -142,21 +148,27 @@
   {% endif %}
 </section>
 
-<section aria-labelledby="notify-h">
-  <h2 id="notify-h">Notifications</h2>
+<section aria-labelledby="report-h">
+  <h2 id="report-h">Daily report</h2>
+  <p class="lead">One message a day at {{ channel.report_time }}: what was QC'd, failures, runner errors, sessions missing after 24 h, the backlog and new versions.</p>
   <div class="chan">
     <span>{{ "Teams" if channel.kind == "teams" else channel.kind | capitalize }} channel {% if channel.name %}<span class="mono">{{ channel.name }}</span>{% endif %}</span>
     <span class="{{ channel.tone }}">{{ channel.state }}</span>
     {% if channel.configured %}
-    <form class="inline" method="post" action="{{ base }}/p/{{ platform.id }}/notifications/test"><input type="hidden" name="csrf" value="{{ csrf_token }}"><button class="link-btn" type="submit">Send a test message</button></form>
+    <form class="inline" method="post" action="{{ base }}/p/{{ platform.id }}/report/test"><input type="hidden" name="csrf" value="{{ csrf_token }}"><button class="link-btn" type="submit">Send a test</button></form>
     {% endif %}
   </div>
-  <form id="toggles" method="post" action="{{ base }}/p/{{ platform.id }}/notifications">
-    <input type="hidden" name="csrf" value="{{ csrf_token }}">
-    {% for key, (label, detail, _) in events.items() %}
-    <label class="toggle"><input type="checkbox" name="events" value="{{ key }}" {% if toggles[key] %}checked{% endif %}> {{ label }} <span class="m">{{ detail }}</span></label>
-    {% endfor %}
-    <noscript><p><button class="btn" type="submit">Save</button></p></noscript>
-  </form>
+  {% set today = channel.today %}
+  <p class="lead after">
+    {%- if today is not none and today.sent_at is not none -%}
+      Today's report was sent at {{ clock.when(today.sent_at) }}.
+    {%- elif today is not none and today.attempts -%}
+      Today's report could not be sent{% if today.error %} ({{ today.error }}){% endif %}.{% if today.attempts < 2 %} It is tried again an hour later.{% endif %}
+    {%- elif channel.configured -%}
+      Today's report is not sent yet.
+    {%- else -%}
+      No report is sent while the channel is not connected.
+    {%- endif -%}
+  </p>
 </section>
 {% endblock %}

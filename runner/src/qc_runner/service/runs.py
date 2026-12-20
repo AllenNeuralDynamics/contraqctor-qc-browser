@@ -2,7 +2,8 @@
 pass cannot take it down. Its output is parsed for progress and saved as the run's log.
 
 A run is not started while the platform's S3 run lock is held by a live pass (its heartbeat newer than
-``LOCK_STALE_AFTER``) or while this service already runs one: it is recorded as skipped instead.
+``LOCK_STALE_AFTER``) or while this service already runs one: it is recorded as skipped instead. Nothing is sent about
+a run: its outcome reaches Teams in the next daily report (:mod:`.report`). A paused platform starts no run.
 """
 
 import collections
@@ -27,9 +28,7 @@ import pyarrow.parquet as pq
 from qc_runner.discover import REQUIRED_COLUMNS
 from qc_runner.lock import LOCK_FILE, store_for
 from qc_runner.platforms import Platform
-from qc_runner.service import notify
-from qc_runner.service.events import Events
-from qc_runner.service.stats import Snapshots, problems_by_rig
+from qc_runner.service.stats import Snapshots
 from qc_runner.service.store import FAILED, FINISHED, NIGHTLY, RETRY, RUNNING, SKIPPED, Run, Store, now
 
 logger = logging.getLogger(__name__)
@@ -41,6 +40,8 @@ TAIL_LINES = 400
 PROGRESS_EVERY = 2.0
 """Seconds between progress writes to the state file while a run goes."""
 SKIPPED_NOTE = "Skipped: previous run still going"
+REASON_CHARS = 200
+"""Most characters of a runner error's text kept as the session's failure reason."""
 TERM_GRACE = 15.0
 """Seconds a run is given to stop after SIGTERM (it kills its sessions and releases the lock) before it is killed."""
 
@@ -51,6 +52,10 @@ class Busy(RuntimeError):
 
 class NothingToRetry(RuntimeError):
     """The last run left no session to retry."""
+
+
+class Paused(RuntimeError):
+    """The platform is paused: no run starts until it is resumed."""
 
 
 def lock_holder(platform: Platform, stale_after: datetime.timedelta = LOCK_STALE_AFTER) -> dict[str, Any] | None:
@@ -110,7 +115,7 @@ _MESSAGE = re.compile(r" (?:INFO|WARNING|ERROR|CRITICAL|DEBUG) qc_runner(?:\.[\w
 _PENDING = re.compile(r"^(\d+) sessions pending \(.*\); processing (\d+)\.$")
 _DRY_PENDING = re.compile(r"^(\d+) sessions pending; listing (\d+)\.$")
 _SESSION = re.compile(r"^(\S+) (passed|failed|warning|error) passed=")
-_RUNNER_ERROR = re.compile(r"^(\S+) runner-error:")
+_RUNNER_ERROR = re.compile(r"^(\S+) runner-error: ?(.*?)(?: seconds=\S+ peak_rss_mb=\d+)?$")
 _UNSUPPORTED = re.compile(r"^unsupported: (\S+) (\S+)(?: seconds=\S+ peak_rss_mb=\d+)?$")
 _TIMED_OUT = re.compile(r"^Sessions that timed out \(cached as errors\): (.*)\.$")
 _LOCK_HELD = re.compile(r"^Another pass (holds|took) the run lock")
@@ -132,6 +137,8 @@ class LogParser:
     lock_held: bool = False
     last_error: str | None = None
     dry_run_listed: int = 0
+    reasons: dict[str, str] = field(default_factory=dict)
+    """Why each failing session failed: ``"runner error: <text>"`` or ``"timed out"``."""
 
     def feed(self, line: str) -> None:
         line = line.rstrip("\r\n")
@@ -150,11 +157,15 @@ class LogParser:
         elif found := _RUNNER_ERROR.match(message):
             self.done += 1
             self.runner_errors.append(found.group(1))
+            text = found.group(2).strip()
+            self.reasons[found.group(1)] = f"runner error: {text[:REASON_CHARS]}" if text else "runner error"
         elif found := _UNSUPPORTED.match(message):
             self.done += 1
             self.unsupported[found.group(1)] = found.group(2)
         elif found := _TIMED_OUT.match(message):
             self.timed_out = found.group(1).split()
+            for session_id in self.timed_out:
+                self.reasons.setdefault(session_id, "timed out")
         elif _LOCK_HELD.match(message):
             self.lock_held = True
 
@@ -195,7 +206,6 @@ class RunManager:
     Args:
         store: The state file.
         platforms: The platforms by id.
-        events: Sends the notifications.
         snapshots: The session table and cache snapshots (expired after each run).
         data_dir: Where run logs and retry tables are written.
         platforms_path: The platforms config, passed to ``qc-runner run --platforms``.
@@ -206,14 +216,12 @@ class RunManager:
             ``run_args`` give one; None to leave it to ``qc-runner run``'s default.
         popen: Starts the subprocess (``subprocess.Popen``; tests pass a fake).
         lock_check: Returns the holder of a platform's run lock, or None (:func:`lock_holder`).
-        link: Builds the URL of a run's page for the notifications, or None.
     """
 
     def __init__(
         self,
         store: Store,
         platforms: dict[str, Platform],
-        events: Events,
         snapshots: Snapshots,
         *,
         data_dir: Path,
@@ -224,11 +232,9 @@ class RunManager:
         python: str = sys.executable,
         popen: Callable[..., Any] = subprocess.Popen,
         lock_check: Callable[[Platform], dict[str, Any] | None] = lock_holder,
-        link: Callable[[str, int | None], str | None] = lambda platform, run: None,
     ):
         self.store = store
         self.platforms = platforms
-        self.events = events
         self.snapshots = snapshots
         self.data_dir = Path(data_dir)
         self.platforms_path = platforms_path
@@ -238,7 +244,6 @@ class RunManager:
         self.python = python
         self.popen = popen
         self.lock_check = lock_check
-        self.link = link
         self._active: dict[str, _Active] = {}
         self._threads: dict[int, threading.Thread] = {}
         self._lock = threading.Lock()
@@ -301,15 +306,18 @@ class RunManager:
         """Starts a run, or records why it did not start.
 
         A nightly run while one is going, or any run while the S3 lock is held, is recorded as skipped; a run whose
-        lock cannot be read is recorded as failed. Both are notified.
+        lock cannot be read is recorded as failed.
 
         Raises:
+            Paused: For any run while the platform is paused.
             Busy: For a manual or retry run while this service runs one for the platform.
             NothingToRetry: For a retry run when the last run left nothing to retry.
         """
         platform = self.platforms[platform_id]
-        # Only the check-and-set is under the lock; the lock read (S3) and the notifications (Teams) are not, so
-        # progress() and active() never wait on them. The reserved slot (run_id None) keeps a second start out.
+        if self.store.paused(platform_id) is not None:
+            raise Paused("The platform is paused.")
+        # Only the check-and-set is under the lock; the lock read (S3) is not, so progress() and active() never wait
+        # on it. The reserved slot (run_id None) keeps a second start out.
         with self._lock:
             busy = platform_id in self._active
             if not busy:
@@ -358,11 +366,6 @@ class RunManager:
     def _not_started(self, platform: Platform, trigger: str, status: str, note: str) -> Run:
         run = self.store.create_run(platform.id, trigger, status=status, ended=now(), note=note, dry_run=self.dry_run)
         logger.warning("Run %d of %s did not start: %s", run.id, platform.id, note)
-        self.events.emit(
-            platform.id,
-            "could_not_start",
-            notify.could_not_start_message(platform, run, note, self.link(platform.id, run.id)),
-        )
         return run
 
     def _retry_file(self, run_id: int, ids: Sequence[str]) -> str | None:
@@ -519,6 +522,7 @@ class RunManager:
             problems=parser.problems,
             runner_errors=len(parser.runner_errors),
             failing_ids=parser.failing,
+            failure_reasons={session: parser.reasons.get(session, "runner error") for session in parser.failing},
             log_tail="\n".join(tail),
         )
         with self._lock:
@@ -527,36 +531,15 @@ class RunManager:
         finished = self.store.run(run.id)
         assert finished is not None and finished.status != RUNNING
         logger.info("Run %d of %s ended: %s (exit code %s).", run.id, platform.id, status, code)
-        self._notify(platform, finished)
-
-    def _notify(self, platform: Platform, run: Run) -> None:
-        link = self.link(platform.id, run.id)
-        if run.status in (FAILED, SKIPPED):
-            reason = run.note or "The run did not complete."
-            self.events.emit(
-                platform.id, "could_not_start", notify.could_not_start_message(platform, run, reason, link)
-            )
-        elif run.runner_errors:
-            self.events.emit(platform.id, "runner_errors", notify.runner_errors_message(platform, run, link))
-        if (
-            run.status == FINISHED
-            and run.trigger == NIGHTLY
-            and not run.dry_run
-            and self.store.toggles(platform.id).get("daily_summary")
-        ):
-            snapshot = self.snapshots.load(platform.id, fresh=True)
-            if snapshot is not None and snapshot.error is None:
-                by_rig = problems_by_rig(snapshot, run.started)
-                self.events.emit(
-                    platform.id, "daily_summary", notify.daily_summary_message(platform, by_rig, run.started)
-                )
 
 
 class Scheduler:
-    """Starts each platform's nightly run at its ``schedule`` (HH:MM, in ``tz``, the local time zone by default).
+    """Starts each platform's nightly run at its ``schedule`` (HH:MM, in ``tz``, the local time zone by default), and
+    has the ``reporter`` send the daily reports.
 
     A thread calls :meth:`tick` every ``interval`` seconds; a run due since the last tick is started (or recorded as
-    skipped). Missed nights while the service was down are not caught up: the next run is the next HH:MM.
+    skipped), unless the platform is paused. Missed nights while the service was down are not caught up: the next run
+    is the next HH:MM.
     """
 
     def __init__(
@@ -567,9 +550,11 @@ class Scheduler:
         tz: datetime.tzinfo | None = None,
         interval: float = 20.0,
         clock: Callable[[], datetime.datetime] | None = None,
+        reporter: Any = None,
     ):
         self.manager = manager
         self.platforms = platforms
+        self.reporter = reporter
         self.tz = tz
         self.interval = interval
         self.clock = clock or (lambda: datetime.datetime.now(self.tz).astimezone(self.tz))
@@ -598,10 +583,18 @@ class Scheduler:
             if due is None or at < due:
                 continue
             self._due[platform_id] = self.next_run(platform, at)
+            if self.manager.store.paused(platform_id) is not None:
+                logger.info("Not starting the nightly run of %s: it is paused.", platform_id)
+                continue
             try:
                 started.append(self.manager.start(platform_id, NIGHTLY))
             except Exception:
                 logger.exception("Could not start the nightly run of %s.", platform_id)
+        if self.reporter is not None:
+            try:
+                self.reporter.tick(at)
+            except Exception:
+                logger.exception("Could not send the daily reports.")
         return started
 
     def start(self) -> None:

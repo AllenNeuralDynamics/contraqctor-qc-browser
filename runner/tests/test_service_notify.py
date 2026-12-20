@@ -6,13 +6,13 @@ import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
-from service_fakes import day, platform
+from service_fakes import platform
 
 from qc_runner.platforms import Notifications
 from qc_runner.service import notify
 from qc_runner.service.events import Events
 from qc_runner.service.notify import EmailNotifier, Message, NotifyError, TeamsNotifier, adaptive_card
-from qc_runner.service.store import Run, Store
+from qc_runner.service.store import Store
 
 SECRET_PATH = "/workflows/0123secret-signature/triggers/manual/paths/invoke"
 ENV = "TEST_TEAMS_WEBHOOK"
@@ -80,36 +80,29 @@ def test_a_test_card_is_posted_as_an_adaptive_card(webhook, tmp_path, caplog):
     assert webhook.url not in caplog.text and "secret" not in caplog.text
 
 
-def _run(**fields) -> Run:
-    base = {"id": 7, "platform": "vr-foraging", "trigger": "nightly", "status": "finished", "started": day(1)}
-    return Run(**{**base, **fields})
-
-
-def test_event_cards(webhook, tmp_path):
-    vrf = platform(tmp_path)
-    teams = TeamsNotifier(ENV)
+def test_a_card_with_id_lists_and_links(webhook):
     ids = [f"s{index}" for index in range(60)]
-    run = _run(runner_errors=60, failing_ids=ids, sessions_processed=400, problems=90)
-    teams.send(notify.runner_errors_message(vrf, run, "http://runner.internal/p/vr-foraging/runs/7"))
-    teams.send(notify.could_not_start_message(vrf, _run(status="failed", exit_code=1), "Lock held.", None))
-    teams.send(notify.unsupported_version_message(vrf, {"0.1.0": 3}, None))
-    teams.send(notify.daily_summary_message(vrf, {"4C": 2, "5A": 1}, day(1)))
-    errors, stopped, versions, summary = (_content(post) for post in webhook.posts)
-
-    assert errors["body"][0]["text"] == "VR Foraging: run 7 ended with 60 runner errors"
-    assert errors["body"][0]["color"] == "Attention"
-    facts = {fact["title"]: fact["value"] for fact in errors["body"][2]["facts"]}
-    assert facts["Sessions processed"] == "400" and facts["Problems"] == "90"
-    assert errors["body"][3]["text"].startswith("s0 s1 ") and errors["body"][3]["text"].endswith("(and 10 more)")
-    assert errors["actions"] == [
-        {"type": "Action.OpenUrl", "title": "Open the run", "url": "http://runner.internal/p/vr-foraging/runs/7"}
+    message = Message(
+        "VR Foraging: daily QC report",
+        ["A line."],
+        facts={"QC'd": "400", "Runner errors": "60"},
+        id_groups={"Runner errors": ids, "Empty": []},
+        links=[("Open the status page", "http://runner.internal/p/vr-foraging"), ("Open the viewer", "http://v/")],
+        tone="attention",
+    )
+    TeamsNotifier(ENV).send(message)
+    card = _content(webhook.posts[0])
+    assert card["body"][0]["text"] == "VR Foraging: daily QC report" and card["body"][0]["color"] == "Attention"
+    assert card["body"][1]["text"] == "A line."
+    facts = {fact["title"]: fact["value"] for fact in card["body"][2]["facts"]}
+    assert facts == {"QC'd": "400", "Runner errors": "60"}
+    assert card["body"][3]["text"] == "Runner errors" and card["body"][3]["weight"] == "Bolder"
+    assert card["body"][4]["text"].startswith("s0 s1 ") and card["body"][4]["text"].endswith("(and 10 more)")
+    assert len(card["body"]) == 5  # an empty id list is left out
+    assert card["actions"] == [
+        {"type": "Action.OpenUrl", "title": "Open the status page", "url": "http://runner.internal/p/vr-foraging"},
+        {"type": "Action.OpenUrl", "title": "Open the viewer", "url": "http://v/"},
     ]
-    assert stopped["body"][1]["text"] == "Lock held."
-    assert {"title": "Exit code", "value": "1"} in stopped["body"][2]["facts"]
-    assert "actions" not in stopped
-    assert versions["body"][2]["facts"] == [{"title": "0.1.0", "value": "3 sessions"}]
-    assert summary["body"][1]["text"].startswith("3 sessions QC'd since")
-    assert summary["body"][2]["facts"] == [{"title": "4C", "value": "2"}, {"title": "5A", "value": "1"}]
 
 
 def test_a_failed_post_never_reveals_the_url(webhook, tmp_path, caplog):
@@ -149,24 +142,12 @@ def test_email_is_a_stub():
         email.send(Message("x"))
 
 
-def test_events_respect_the_toggles(webhook, tmp_path):
+def test_events_only_send_and_record(tmp_path):
     store = Store(tmp_path / "state.sqlite")
     vrf = platform(tmp_path, notifications=Notifications("teams", "#qc", ENV))
     events = Events(store, {vrf.id: vrf})
-    assert store.toggles(vrf.id) == {
-        "runner_errors": True,
-        "could_not_start": True,
-        "unsupported_version": True,
-        "daily_summary": False,
-    }
-    assert events.emit(vrf.id, "daily_summary", Message("summary")) is False
-    assert events.emit(vrf.id, "runner_errors", Message("errors")) is True
-    store.set_toggles(vrf.id, ["daily_summary"])
-    assert events.emit(vrf.id, "runner_errors", Message("errors")) is False
-    assert events.emit(vrf.id, "daily_summary", Message("summary")) is True
-    assert [_content(post)["body"][0]["text"] for post in webhook.posts] == ["errors", "summary"]
-    with pytest.raises(ValueError):
-        events.emit(vrf.id, "nope", Message("x"))
+    assert not hasattr(events, "emit")
+    assert not hasattr(store, "toggles")
 
 
 def test_adaptive_card_without_extras():

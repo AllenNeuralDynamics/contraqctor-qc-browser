@@ -1,4 +1,4 @@
-// Platform switcher, auto-saving notification toggles, and progress polling while a run goes.
+// Platform switcher, and progress polling while a run goes.
 (function () {
   "use strict";
 
@@ -7,13 +7,6 @@
   if (select) {
     select.addEventListener("change", function () {
       window.location.href = base + "/p/" + encodeURIComponent(select.value);
-    });
-  }
-
-  var toggles = document.getElementById("toggles");
-  if (toggles) {
-    toggles.addEventListener("change", function () {
-      toggles.submit();
     });
   }
 

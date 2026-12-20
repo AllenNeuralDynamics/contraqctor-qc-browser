@@ -34,7 +34,8 @@ def _parser() -> argparse.ArgumentParser:
         "--stats-ttl", type=float, default=5.0, metavar="MINUTES", help="how long backlog and version stats are kept"
     )
     parser.add_argument(
-        "--public-url", help="base URL of this service, for the links in notifications (default: $QC_RUNNER_PUBLIC_URL)"
+        "--public-url",
+        help="URL of this service with its base path, for the daily report links (default: $QC_RUNNER_PUBLIC_URL)",
     )
     parser.add_argument("--browser-url", help="URL of the QC browser, linked from the header")
     parser.add_argument(
@@ -81,6 +82,7 @@ def main(argv: list[str] | None = None) -> int:
         base_path=config.base_path,
         browser_url=args.browser_url or DEFAULT_BROWSER_URL,
         allowed_hosts=tuple(args.allowed_host),
+        report_time=config.report_time,
     )
     try:
         app = create_app(settings)

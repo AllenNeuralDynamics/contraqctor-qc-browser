@@ -89,7 +89,9 @@ def test_the_status_page_renders(app):
     assert "No (before 1.0)" in html
     assert "1 session was QC'd by an older runner" in html
     assert "Queue them for re-run" in html
-    assert "A run ends with runner errors" in html and "Daily summary of new problems" in html
+    assert "Daily report" in html and "One message a day at 08:00" in html
+    assert "Send a test</button>" in html and "Pause</button>" in html
+    assert 'name="events"' not in html and "/notifications" not in html
     assert 'data-watch=""' in html
     assert "#vr-foraging-qc" in html and "nothing sent yet" in html
 
@@ -182,8 +184,9 @@ def test_buttons_are_disabled_while_a_run_goes(tmp_path):
         "/p/vr-foraging/run",
         "/p/vr-foraging/retry",
         "/p/vr-foraging/requeue",
-        "/p/vr-foraging/notifications",
-        "/p/vr-foraging/notifications/test",
+        "/p/vr-foraging/pause",
+        "/p/vr-foraging/resume",
+        "/p/vr-foraging/report/test",
     ],
 )
 def test_posts_without_same_origin_and_token_are_refused(app, headers, token, path):
@@ -191,29 +194,37 @@ def test_posts_without_same_origin_and_token_are_refused(app, headers, token, pa
     response = app.client.post(path, data={"csrf": token}, headers=headers)
     assert response.status_code == 403
     assert app.popen.calls == [] and app.notifier.sent == []
+    assert app.service.store.paused("vr-foraging") is None
 
 
 def test_a_same_origin_referer_is_accepted(app):
-    response = app.post(
-        "/p/vr-foraging/notifications", {"events": ["daily_summary"]}, {"Referer": "http://testserver/p/x"}
-    )
+    response = app.post("/p/vr-foraging/pause", headers={"Referer": "http://testserver/p/x"})
     assert response.status_code == 303
 
 
-def test_notification_toggles_and_test_message(app):
-    response = app.post("/p/vr-foraging/notifications", {"events": ["runner_errors", "daily_summary", "bogus"]})
-    assert response.headers["location"] == "/p/vr-foraging?note=saved"
-    assert app.service.store.toggles("vr-foraging") == {
-        "runner_errors": True,
-        "could_not_start": False,
-        "unsupported_version": False,
-        "daily_summary": True,
-    }
+def test_the_notification_routes_are_gone_and_a_test_report_is_sent(app):
+    assert app.post("/p/vr-foraging/notifications", {"events": ["daily_summary"]}).status_code == 404
+    assert app.post("/p/vr-foraging/notifications/test").status_code == 404
+    assert app.post("/p/vr-foraging/report/test").headers["location"] == "/p/vr-foraging?note=test-sent"
+    [message] = app.notifier.sent
+    assert message.title.startswith("Test: VR Foraging: daily QC report")
+    html = app.client.get("/p/vr-foraging?note=test-sent").text
+    assert "Test report sent." in html and ">connected</span>" in html
+    assert "Today's report is not sent yet." in html
+
+
+def test_pause_and_resume(app):
+    assert app.post("/p/vr-foraging/pause").headers["location"] == "/p/vr-foraging?note=paused"
     html = app.client.get("/p/vr-foraging").text
-    assert 'value="daily_summary" checked' in html and 'value="could_not_start" >' in html
-    assert app.post("/p/vr-foraging/notifications/test").headers["location"] == "/p/vr-foraging?note=test-sent"
-    assert app.notifier.sent[0].title == "Test message from the VR Foraging QC runner"
-    assert ">connected</span>" in app.client.get("/p/vr-foraging").text
+    assert "Paused since" in html and "Resume</button>" in html
+    assert '<button class="btn p" type="submit" disabled>Run now</button>' in html
+    assert app.client.get("/api/p/vr-foraging/status").json()["paused_since"] is not None
+    assert app.post("/p/vr-foraging/retry").status_code == 409
+    assert app.post("/p/vr-foraging/resume").headers["location"] == "/p/vr-foraging?note=resumed"
+    assert app.service.store.paused("vr-foraging") is None
+    assert "Pause</button>" in app.client.get("/p/vr-foraging").text
+    _, run = app.run_and_wait()
+    assert run.status == "finished"
 
 
 def test_queue_older_runner_sessions_for_re_run(app):
@@ -229,16 +240,6 @@ def test_queue_older_runner_sessions_for_re_run(app):
     app.data["cache"] = [cached("s-done"), cached("s-old-runner", "0.6.1", created=datetime.datetime.now(datetime.UTC))]
     app.service.snapshots.load("vr-foraging", fresh=True)
     assert app.service.store.queued("vr-foraging") == {}
-
-
-def test_new_unsupported_versions_are_notified_once(app):
-    assert app.notifier.sent == []  # the versions seen first are the baseline
-    app.data["rows"] = _rows() + [row("s-ancient", "0.1.0", day(1)), row("s-ancient-2", "0.1.0", day(1))]
-    app.service.snapshots.load("vr-foraging", fresh=True)
-    [message] = app.notifier.sent
-    assert "can't read" in message.title and message.facts == {"0.1.0": "2 sessions"}
-    app.service.snapshots.load("vr-foraging", fresh=True)
-    assert len(app.notifier.sent) == 1
 
 
 def test_the_backlog_page_pages(tmp_path):
@@ -275,6 +276,7 @@ def test_api_shapes(app):
     status = app.client.get("/api/p/vr-foraging/status").json()
     assert set(status) == {
         "platform", "verdict", "running", "last_run", "next_run", "backlog", "retry_ids", "stats", "pins",
+        "paused_since",
     }  # fmt: skip
     assert status["platform"] == {"id": "vr-foraging", "name": "VR Foraging"}
     assert status["verdict"] == "3 sessions waiting. The last run finished with 1 runner error."
@@ -282,6 +284,7 @@ def test_api_shapes(app):
     assert status["backlog"] == {"sessions": 3}
     assert set(status["stats"]) == {"ready", "loading", "updated", "error"}
     assert status["pins"]["contraqctor_commit"] == "bef36c5"
+    assert status["paused_since"] is None
     assert datetime.datetime.fromisoformat(status["next_run"]).hour == 2
 
     backlog = app.client.get("/api/p/vr-foraging/backlog?per_page=2").json()
@@ -369,3 +372,42 @@ def test_base_path_links(tmp_path, base):
         assert client.get(f"{base}/").status_code == 307
         assert client.get("/", headers={"Host": "evil.example"}).status_code == 400
         assert client.get(f"{base}/p/{pid}").headers["X-Frame-Options"] == "DENY"
+
+
+@pytest.mark.parametrize(
+    ("public_url", "base", "ok"),
+    [
+        ("https://host/qc-runner", "/qc-runner", True),
+        ("https://host/qc-runner/", "/qc-runner", True),
+        ("https://host", "", True),
+        ("https://host/", "", True),
+        (None, "/qc-runner", True),
+        ("https://host", "/qc-runner", False),
+        ("https://host/other", "/qc-runner", False),
+        ("https://host/qc-runner", "", False),
+    ],
+)
+def test_the_public_url_must_end_with_the_base_path(tmp_path, public_url, base, ok):
+    from qc_runner.platforms import ConfigError
+
+    platform_ = platform(tmp_path)
+    settings = Settings(data_dir=tmp_path / "data", scheduler=False, public_url=public_url, base_path=base)
+
+    def build():
+        return create_app(
+            settings,
+            platforms={platform_.id: platform_},
+            loader=lambda p: snapshot([]),
+            popen=FakePopen(),
+            lock_check=lambda p: None,
+            notifiers={platform_.id: FakeNotifier()},
+            pins=lambda p: PINS,
+        )
+
+    if ok:
+        service = build().state.service
+        if public_url:
+            assert service.link(platform_.id) == f"https://host{base}/p/{platform_.id}"
+    else:
+        with pytest.raises(ConfigError, match="QC_RUNNER_PUBLIC_URL .* must end with the base path"):
+            build()

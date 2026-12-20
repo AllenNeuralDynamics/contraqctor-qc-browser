@@ -1,5 +1,5 @@
-"""The service's state, in one SQLite file: runs, notification settings, the versions already notified, and the
-sessions queued for a re-run."""
+"""The service's state, in one SQLite file: runs, settings, the versions already reported, the sessions queued for a
+re-run, the daily reports and which platforms are paused."""
 
 import datetime
 import json
@@ -16,13 +16,8 @@ UTC = datetime.UTC
 NIGHTLY, MANUAL, RETRY = "nightly", "manual", "retry"
 RUNNING, FINISHED, SKIPPED, FAILED, STOPPED = "running", "finished", "skipped", "failed", "stopped"
 
-EVENTS = {
-    "runner_errors": ("A run ends with runner errors", "with the session ids to retry", True),
-    "could_not_start": ("A run could not start or was stopped", "lock held, S3 or credentials failing", True),
-    "unsupported_version": ("Sessions arrive with a version this runner can't read", "once per new version", True),
-    "daily_summary": ("Daily summary of new problems", "sessions with failures, by rig", False),
-}
-"""Notification events: key -> (label, detail, enabled by default)."""
+REPORTS_KEPT = datetime.timedelta(days=90)
+"""How long daily reports are kept."""
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -44,7 +39,8 @@ CREATE TABLE IF NOT EXISTS runs (
     retry_ids TEXT NOT NULL DEFAULT '[]',
     note TEXT,
     log_tail TEXT NOT NULL DEFAULT '',
-    pid INTEGER
+    pid INTEGER,
+    failure_reasons TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS runs_platform ON runs (platform, id);
 CREATE TABLE IF NOT EXISTS settings (
@@ -65,9 +61,26 @@ CREATE TABLE IF NOT EXISTS queued (
     queued TEXT NOT NULL,
     PRIMARY KEY (platform, session_id)
 );
+CREATE TABLE IF NOT EXISTS reports (
+    platform TEXT NOT NULL,
+    day TEXT NOT NULL,
+    report TEXT,
+    sent_at TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_attempt TEXT,
+    error TEXT,
+    PRIMARY KEY (platform, day)
+);
+CREATE TABLE IF NOT EXISTS paused (
+    platform TEXT PRIMARY KEY,
+    since TEXT NOT NULL
+);
 """
 
 _JSON_LISTS = ("failing_ids", "retry_ids")
+_JSON_DICTS = ("failure_reasons",)
+_ADDED_COLUMNS = {"failure_reasons": "TEXT NOT NULL DEFAULT '{}'"}
+"""Columns of ``runs`` added after the first release, added to an older state file when it is opened."""
 
 
 def now() -> datetime.datetime:
@@ -103,12 +116,16 @@ class Run:
     note: str | None = None
     log_tail: str = ""
     pid: int | None = None
+    failure_reasons: dict[str, str] = field(default_factory=dict)
+    """Why each session the run could not process failed: ``"runner error: <text>"`` or ``"timed out"``."""
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> "Run":
         data = dict(row)
         for name in _JSON_LISTS:
             data[name] = json.loads(data[name] or "[]")
+        for name in _JSON_DICTS:
+            data[name] = json.loads(data[name] or "{}")
         data["started"] = _time(data["started"])
         data["ended"] = _time(data["ended"])
         data["dry_run"] = bool(data["dry_run"])
@@ -145,6 +162,10 @@ class Store:
         self._write = threading.Lock()
         with self._connect() as db:
             db.executescript(_SCHEMA)
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(runs)")}
+            for name, definition in _ADDED_COLUMNS.items():
+                if name not in columns:
+                    db.execute(f"ALTER TABLE runs ADD COLUMN {name} {definition}")
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -179,6 +200,8 @@ class Store:
         for name, value in fields.items():
             if name in _JSON_LISTS:
                 value = json.dumps(list(value))
+            elif name in _JSON_DICTS:
+                value = json.dumps(dict(value))
             elif isinstance(value, datetime.datetime):
                 value = _text(value)
             elif isinstance(value, bool):
@@ -210,6 +233,16 @@ class Store:
             row = db.execute(query + " ORDER BY id DESC LIMIT 1", (platform,)).fetchone()
         return None if row is None else Run.from_row(row)
 
+    def runs_ended_since(self, platform: str, since: datetime.datetime) -> list[Run]:
+        """The real (not dry) runs of a platform that ended at or after ``since``, oldest first."""
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT * FROM runs WHERE platform = ? AND dry_run = 0 AND ended IS NOT NULL ORDER BY id",
+                (platform,),
+            ).fetchall()
+        runs = [Run.from_row(row) for row in rows]
+        return [run for run in runs if run.ended is not None and run.ended >= since]
+
     def runs_with_status(self, status: str) -> list[Run]:
         with self._connect() as db:
             rows = db.execute("SELECT * FROM runs WHERE status = ? ORDER BY id", (status,)).fetchall()
@@ -230,18 +263,7 @@ class Store:
                 (platform, key, value),
             )
 
-    def toggles(self, platform: str) -> dict[str, bool]:
-        return {
-            event: self.setting(platform, f"notify.{event}", "1" if default else "0") == "1"
-            for event, (_, _, default) in EVENTS.items()
-        }
-
-    def set_toggles(self, platform: str, enabled: Iterable[str]) -> None:
-        enabled = set(enabled)
-        for event in EVENTS:
-            self.set_setting(platform, f"notify.{event}", "1" if event in enabled else "0")
-
-    # Versions already notified.
+    # Versions already reported.
 
     def notified_versions(self, platform: str) -> set[str]:
         with self._connect() as db:
@@ -279,3 +301,103 @@ class Store:
                 "DELETE FROM queued WHERE platform = ? AND session_id = ?",
                 [(platform, session_id) for session_id in session_ids],
             )
+
+    # Daily reports.
+
+    def save_report(
+        self,
+        platform: str,
+        day: datetime.date,
+        report_json: str | None,
+        sent_at: datetime.datetime | None = None,
+        *,
+        attempt_at: datetime.datetime | None = None,
+        error: str | None = None,
+    ) -> None:
+        """Stores the report of a day (its figures as JSON), and whether and when it was sent.
+
+        ``attempt_at`` counts a send attempt made then (``error`` is its scrubbed failure, None when it was sent). A
+        given ``report_json`` or ``sent_at`` replaces the stored one; None keeps it. Reports older than
+        ``REPORTS_KEPT`` are pruned.
+        """
+        attempted = attempt_at is not None
+        with self._write, self._connect() as db:
+            db.execute(
+                "INSERT INTO reports (platform, day, report, sent_at, attempts, last_attempt, error) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT (platform, day) DO UPDATE SET "
+                "report = COALESCE(excluded.report, report), sent_at = COALESCE(excluded.sent_at, sent_at), "
+                "attempts = attempts + excluded.attempts, "
+                "last_attempt = COALESCE(excluded.last_attempt, last_attempt), "
+                "error = CASE WHEN excluded.attempts > 0 THEN excluded.error ELSE error END",
+                (
+                    platform,
+                    day.isoformat(),
+                    report_json,
+                    _text(sent_at),
+                    int(attempted),
+                    _text(attempt_at),
+                    error if attempted else None,
+                ),
+            )
+            db.execute(
+                "DELETE FROM reports WHERE platform = ? AND day < ?",
+                (platform, (day - REPORTS_KEPT).isoformat()),
+            )
+
+    def report(self, platform: str, day: datetime.date) -> "StoredReport | None":
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT * FROM reports WHERE platform = ? AND day = ?", (platform, day.isoformat())
+            ).fetchone()
+        return None if row is None else StoredReport.from_row(row)
+
+    def previous_report(self, platform: str, before_day: datetime.date) -> "StoredReport | None":
+        """The newest stored report (with figures) of a day before ``before_day``."""
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT * FROM reports WHERE platform = ? AND day < ? AND report IS NOT NULL ORDER BY day DESC LIMIT 1",
+                (platform, before_day.isoformat()),
+            ).fetchone()
+        return None if row is None else StoredReport.from_row(row)
+
+    # Pause.
+
+    def paused(self, platform: str) -> datetime.datetime | None:
+        """When the platform was paused, or None when it is not."""
+        with self._connect() as db:
+            row = db.execute("SELECT since FROM paused WHERE platform = ?", (platform,)).fetchone()
+        return None if row is None else _time(row["since"])
+
+    def set_paused(self, platform: str, paused: bool) -> None:
+        """Pauses (keeping the first pause time) or resumes a platform."""
+        with self._write, self._connect() as db:
+            if paused:
+                db.execute("INSERT OR IGNORE INTO paused (platform, since) VALUES (?, ?)", (platform, _text(now())))
+            else:
+                db.execute("DELETE FROM paused WHERE platform = ?", (platform,))
+
+
+@dataclass
+class StoredReport:
+    """A daily report as stored: its figures (``DailyReport.as_json()``), and its sending."""
+
+    platform: str
+    day: datetime.date
+    report: dict[str, Any] | None
+    sent_at: datetime.datetime | None
+    attempts: int
+    last_attempt: datetime.datetime | None
+    error: str | None
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> "StoredReport":
+        return cls(
+            platform=row["platform"],
+            day=datetime.date.fromisoformat(row["day"]),
+            report=json.loads(row["report"]) if row["report"] else None,
+            sent_at=_time(row["sent_at"]),
+            attempts=row["attempts"],
+            last_attempt=_time(row["last_attempt"]),
+            error=row["error"],
+        )

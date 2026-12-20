@@ -1,0 +1,449 @@
+"""The daily report: once a day, per platform, one Teams message with everything worth telling.
+
+It replaces the per-event notifications. At or after the report time (``QC_RUNNER_REPORT_TIME``, in the service's time
+zone) the :class:`Reporter` builds the platform's report from the cache and the last discovery, sends it if the
+platform has a webhook, and stores its figures with the time it was sent, so a restart never sends it twice. A report
+missed while the service was down is sent when it starts the same day; past days are never sent. A failed send is
+logged (without the webhook URL) and tried once more an hour later at the earliest.
+"""
+
+import dataclasses
+import datetime
+import json
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+from urllib.parse import quote, urlencode, urlsplit
+
+from packaging.version import InvalidVersion, Version
+
+from qc_runner.platforms import Platform
+from qc_runner.service.events import Events
+from qc_runner.service.notify import Message
+from qc_runner.service.pins import Pins
+from qc_runner.service.stats import Snapshot, Snapshots, backlog, problems_by_rig
+from qc_runner.service.store import Store
+
+logger = logging.getLogger(__name__)
+
+UTC = datetime.UTC
+REPORT_EVENT = "daily report"
+MISSING_AFTER = datetime.timedelta(hours=24)
+"""A discovered session acquired longer ago than this with no QC is reported missing."""
+RETRY_AFTER = datetime.timedelta(hours=1)
+"""How long after a failed send the report is tried again (once)."""
+MAX_ATTEMPTS = 2
+VIEWER_IDS = 20
+"""Most failing sessions put in the viewer link as ``session`` filters; with more, the link gives the date range."""
+REASON_RUNS = 200
+"""How many recent runs are searched for why a missing session failed."""
+VERSIONS_BASELINE = "versions.baseline"
+"""Setting set once the versions first seen were recorded as known (only later ones are new)."""
+
+IN_QUEUE, PAUSED, TIMED_OUT = "in the queue", "paused", "timed out"
+
+
+def _time(value: datetime.datetime | None) -> str | None:
+    return value.isoformat() if value is not None else None
+
+
+def _parse(value: str | None) -> datetime.datetime | None:
+    return datetime.datetime.fromisoformat(value) if value else None
+
+
+@dataclass
+class Missing:
+    """A session found by discovery more than a day ago that has no QC, and why."""
+
+    session_id: str
+    acquired: datetime.datetime
+    reason: str
+    """``"runner error: <text>"``, ``"timed out"``, ``"in the queue"`` or ``"paused"``."""
+
+    def as_json(self) -> dict[str, Any]:
+        return {"session_id": self.session_id, "acquired": _time(self.acquired), "reason": self.reason}
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> "Missing":
+        return cls(data["session_id"], _parse(data["acquired"]), data["reason"])
+
+
+@dataclass
+class DailyReport:
+    platform: str
+    day: datetime.date
+    generated: datetime.datetime
+    qc_since_previous: int
+    failed_by_rig: dict[str, int]
+    failed_ids: list[str]
+    """Sessions QC'd since the previous report with a failed or error result, newest first."""
+    runner_error_ids: list[str]
+    """Sessions the runs since the previous report could not process (and not QC'd since)."""
+    missing: list[Missing]
+    backlog: int
+    backlog_change: int | None
+    """Change of the backlog since the previous report; None without one."""
+    new_versions: dict[str, bool]
+    """Acquisition versions seen for the first time: version to whether the runner reads it."""
+    pins: dict[str, str]
+    paused_since: datetime.datetime | None
+    discovery_as_of: datetime.datetime
+    since: datetime.datetime | None = None
+    """The start of the period reported: the previous report's time, else a day before ``generated``."""
+    platform_name: str = ""
+
+    def as_json(self) -> dict[str, Any]:
+        return {
+            "platform": self.platform,
+            "platform_name": self.platform_name,
+            "day": self.day.isoformat(),
+            "generated": _time(self.generated),
+            "since": _time(self.since),
+            "qc_since_previous": self.qc_since_previous,
+            "failed_by_rig": dict(self.failed_by_rig),
+            "failed_ids": list(self.failed_ids),
+            "runner_error_ids": list(self.runner_error_ids),
+            "missing": [item.as_json() for item in self.missing],
+            "backlog": self.backlog,
+            "backlog_change": self.backlog_change,
+            "new_versions": dict(self.new_versions),
+            "pins": dict(self.pins),
+            "paused_since": _time(self.paused_since),
+            "discovery_as_of": _time(self.discovery_as_of),
+        }
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> "DailyReport":
+        return cls(
+            platform=data["platform"],
+            platform_name=data.get("platform_name", ""),
+            day=datetime.date.fromisoformat(data["day"]),
+            generated=_parse(data["generated"]),
+            since=_parse(data.get("since")),
+            qc_since_previous=data["qc_since_previous"],
+            failed_by_rig=dict(data["failed_by_rig"]),
+            failed_ids=list(data["failed_ids"]),
+            runner_error_ids=list(data["runner_error_ids"]),
+            missing=[Missing.from_json(item) for item in data["missing"]],
+            backlog=data["backlog"],
+            backlog_change=data["backlog_change"],
+            new_versions=dict(data["new_versions"]),
+            pins=dict(data["pins"]),
+            paused_since=_parse(data["paused_since"]),
+            discovery_as_of=_parse(data["discovery_as_of"]),
+        )
+
+
+def _aware(value: datetime.datetime) -> datetime.datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+def _version_key(version: str) -> tuple[int, Any]:
+    try:
+        return (1, Version(version))
+    except InvalidVersion:
+        return (0, version)
+
+
+def known_versions(snapshot: Snapshot) -> set[str]:
+    """Every acquisition version of the snapshot's sessions."""
+    return {version for version in snapshot.session_versions().values() if version}
+
+
+def failure_reasons(store: Store, platform_id: str) -> dict[str, str]:
+    """The latest failure reason of each session the recent runs could not process."""
+    reasons: dict[str, str] = {}
+    for run in store.runs(platform_id, REASON_RUNS):  # newest first: the first reason found is the latest
+        if run.dry_run:
+            continue
+        for session_id, reason in (run.failure_reasons or dict.fromkeys(run.failing_ids, "runner error")).items():
+            reasons.setdefault(session_id, reason)
+    return reasons
+
+
+def build_report(
+    platform: Platform,
+    snapshot: Snapshot,
+    store: Store,
+    *,
+    now: datetime.datetime,
+    previous: DailyReport | None,
+    pins: Pins | None = None,
+) -> DailyReport:
+    """The report of ``platform`` at ``now`` (an aware time in the service's zone, whose date is the report's day).
+
+    The period reported starts at the ``previous`` report (a day before ``now`` without one).
+    """
+    since = previous.generated if previous is not None else now - MISSING_AFTER
+    recent = [
+        cached
+        for cached in snapshot.cache.values()
+        if cached.created is not None and since <= _aware(cached.created) <= now
+    ]
+    recent.sort(key=lambda cached: (_aware(cached.created), cached.session_id), reverse=True)
+    failed = [cached.session_id for cached in recent if cached.failed or cached.error]
+
+    runner_errors: dict[str, None] = {}
+    for run in store.runs_ended_since(platform.id, since):
+        reasons = run.failure_reasons or dict.fromkeys(run.failing_ids, "runner error")
+        for session_id, reason in reasons.items():
+            cached = snapshot.cache.get(session_id)
+            done_since = cached is not None and cached.created is not None and _aware(cached.created) > run.ended
+            if reason.startswith("runner error") and not done_since:
+                runner_errors[session_id] = None
+
+    paused_since = store.paused(platform.id)
+    reasons = failure_reasons(store, platform.id)
+    cutoff = now - MISSING_AFTER
+    missing: dict[str, Missing] = {}
+    for row in snapshot.rows:
+        if (
+            row.date is None
+            or _aware(row.date) >= cutoff
+            or row.session_id in snapshot.cache
+            or row.session_id in snapshot.unsupported
+            or (row.version is not None and not platform.is_supported(row.version))
+            or row.session_id in missing
+        ):
+            continue
+        reason = reasons.get(row.session_id) or (PAUSED if paused_since is not None else IN_QUEUE)
+        missing[row.session_id] = Missing(row.session_id, _aware(row.date), reason)
+
+    waiting = len(backlog(platform, snapshot, queued=store.queued(platform.id)))
+    if store.setting(platform.id, VERSIONS_BASELINE) == "1":
+        new = sorted(known_versions(snapshot) - store.notified_versions(platform.id), key=_version_key)
+        new_versions = {version: platform.is_supported(version) for version in new}
+    else:
+        new_versions = {}
+
+    return DailyReport(
+        platform=platform.id,
+        platform_name=platform.name,
+        day=now.date(),
+        generated=now,
+        since=since,
+        qc_since_previous=len(recent),
+        failed_by_rig=problems_by_rig(dataclasses.replace(snapshot, cache={c.session_id: c for c in recent}), since),
+        failed_ids=failed,
+        runner_error_ids=list(runner_errors),
+        missing=sorted(missing.values(), key=lambda item: (-item.acquired.timestamp(), item.session_id)),
+        backlog=waiting,
+        backlog_change=waiting - previous.backlog if previous is not None else None,
+        new_versions=new_versions,
+        pins={name: str(value) for name, value in (pins.as_json() if pins else {}).items() if value},
+        paused_since=paused_since,
+        discovery_as_of=snapshot.loaded,
+    )
+
+
+def data_root(output: str) -> str | None:
+    """The viewer's ``root`` for a platform output: its http(s) address (an ``s3://`` one through the bucket's
+    public endpoint), or None for a local folder."""
+    parts = urlsplit(output)
+    if parts.scheme == "s3" and parts.netloc:
+        key = parts.path.strip("/")
+        return f"https://{parts.netloc}.s3.amazonaws.com/{key}/" if key else f"https://{parts.netloc}.s3.amazonaws.com/"
+    if parts.scheme in ("http", "https") and parts.netloc:
+        return output.rstrip("/") + "/"
+    return None
+
+
+def viewer_link(platform: Platform, report: DailyReport, viewer_url: str | None) -> str | None:
+    """The viewer showing the report's failing sessions: one ``session`` filter each when there are at most
+    ``VIEWER_IDS``, else the report's days (failing rows only). Its ``root`` is the platform's output."""
+    if not viewer_url:
+        return None
+    pairs: list[tuple[str, str]] = []
+    root = data_root(platform.output)
+    if root is not None:
+        pairs.append(("root", root))
+    if 0 < len(report.failed_ids) <= VIEWER_IDS:
+        pairs += [("session", session_id) for session_id in report.failed_ids]
+    else:
+        start = (report.since or report.generated - MISSING_AFTER).astimezone(report.generated.tzinfo)
+        pairs += [("from", start.date().isoformat()), ("to", report.day.isoformat())]
+        if report.failed_ids:
+            pairs.append(("failing", "1"))
+    query = urlencode(pairs, quote_via=lambda text, *args: quote(text, safe=""))
+    return f"{viewer_url}{'&' if '?' in viewer_url else '?'}{query}"
+
+
+def _plural(count: int, noun: str) -> str:
+    return f"{count:,} {noun}{'' if count == 1 else 's'}"
+
+
+def report_message(report: DailyReport, link: str | None, viewer_link: str | None) -> Message:
+    """The Teams card of a report."""
+    zone = report.generated.tzinfo
+
+    def when(value: datetime.datetime | None) -> str:
+        return value.astimezone(zone).strftime("%a %d %b %H:%M") if value is not None else "-"
+
+    name = report.platform_name or report.platform
+    lines = []
+    if report.paused_since is not None:
+        lines.append(f"Paused since {when(report.paused_since)}: no run starts until it is resumed.")
+    failed = len(report.failed_ids)
+    lines.append(
+        f"{_plural(report.qc_since_previous, 'session')} QC'd since {when(report.since)}"
+        + (f", {failed:,} with failed checks or errors." if failed else ", none with failed checks or errors.")
+    )
+    if report.runner_error_ids:
+        lines.append(
+            f"{_plural(len(report.runner_error_ids), 'session')} could not be processed (runner errors); "
+            "Retry failed on the status page runs them again."
+        )
+    stuck = [item for item in report.missing if item.reason not in (IN_QUEUE, PAUSED)]
+    if report.missing:
+        counts: dict[str, int] = {}
+        for item in report.missing:
+            kind = "runner error" if item.reason.startswith("runner error") else item.reason
+            counts[kind] = counts.get(kind, 0) + 1
+        detail = ", ".join(f"{count:,} {kind}" for kind, count in sorted(counts.items()))
+        lines.append(f"{_plural(len(report.missing), 'session')} acquired over 24 h ago have no QC ({detail}).")
+    if report.new_versions:
+        listed = ", ".join(
+            f"{version} ({'read by this runner' if supported else 'not read by this runner'})"
+            for version, supported in report.new_versions.items()
+        )
+        lines.append(f"New acquisition versions: {listed}.")
+    lines.append(f"Sessions as found at {when(report.discovery_as_of)}.")
+
+    facts = {"QC'd": f"{report.qc_since_previous:,}", "Failed checks or errors": f"{failed:,}"}
+    facts.update({f"Failed on {rig}": f"{count:,}" for rig, count in report.failed_by_rig.items()})
+    facts["Runner errors"] = f"{len(report.runner_error_ids):,}"
+    facts["Missing after 24 h"] = f"{len(report.missing):,}"
+    change = f" ({report.backlog_change:+,} since the last report)" if report.backlog_change is not None else ""
+    facts["Backlog"] = f"{report.backlog:,}{change}"
+    pins = report.pins
+    if pins.get("pipeline_package") or pins.get("pipeline_version"):
+        facts["Pipeline"] = " ".join(filter(None, [pins.get("pipeline_package"), pins.get("pipeline_version")]))
+    if pins.get("contraqctor_version"):
+        facts["contraqctor"] = pins["contraqctor_version"]
+    if pins.get("contract_name"):
+        facts["Contract"] = " ".join(filter(None, [pins.get("contract_name"), pins.get("contract_version")]))
+    if pins.get("runner_commit"):
+        facts["Runner"] = pins["runner_commit"]
+
+    links = []
+    if link:
+        links.append(("Open the status page", link))
+    if viewer_link:
+        links.append(("Open the failing sessions in the viewer" if failed else "Open the viewer", viewer_link))
+    if report.runner_error_ids or stuck:
+        tone = "attention"
+    elif failed or report.paused_since is not None or not all(report.new_versions.values()):
+        tone = "warning"
+    else:
+        tone = "good"
+    return Message(
+        f"{name}: daily QC report, {report.day:%a %d %b %Y}",
+        lines,
+        facts=facts,
+        id_groups={
+            "Failed checks or errors": report.failed_ids,
+            "Runner errors": report.runner_error_ids,
+            "Missing (runner error or timed out)": [item.session_id for item in stuck],
+        },
+        links=links,
+        tone=tone,
+    )
+
+
+def _report_time(value: str) -> datetime.time:
+    hours, minutes = (int(part) for part in value.split(":"))
+    return datetime.time(hours, minutes)
+
+
+@dataclass
+class Reporter:
+    """Sends each platform's daily report once, at or after ``report_time`` (HH:MM in ``tz``, local by default).
+
+    The scheduler calls :meth:`tick`. A platform with no webhook gets its report's figures stored, nothing sent.
+    """
+
+    store: Store
+    platforms: dict[str, Platform]
+    events: Events
+    snapshots: Snapshots
+    report_time: str = "08:00"
+    tz: datetime.tzinfo | None = None
+    pins: Callable[[Platform], Pins] = field(default=lambda platform: Pins())
+    link: Callable[[str], str | None] = field(default=lambda platform_id: None)
+    viewer_url: Callable[[Platform], str | None] = field(default=lambda platform: platform.viewer_url)
+
+    def local(self, at: datetime.datetime) -> datetime.datetime:
+        return at.astimezone(self.tz) if self.tz is not None else at.astimezone()
+
+    def build(self, platform_id: str, at: datetime.datetime) -> DailyReport | None:
+        """The report of a platform at ``at``, or None when its sessions could never be read."""
+        platform = self.platforms[platform_id]
+        snapshot = self.snapshots.load(platform_id)
+        if snapshot is None or snapshot.error is not None:
+            snapshot = self.snapshots.last_good(platform_id)
+        if snapshot is None:
+            return None
+        local = self.local(at)
+        stored = self.store.previous_report(platform_id, local.date())
+        previous = DailyReport.from_json(stored.report) if stored is not None and stored.report else None
+        return build_report(platform, snapshot, self.store, now=local, previous=previous, pins=self.pins(platform))
+
+    def message(self, report: DailyReport) -> Message:
+        platform = self.platforms[report.platform]
+        return report_message(report, self.link(platform.id), viewer_link(platform, report, self.viewer_url(platform)))
+
+    def tick(self, at: datetime.datetime) -> list[str]:
+        """Sends the reports due at ``at``; returns the platforms whose report was sent."""
+        sent = []
+        for platform_id in self.platforms:
+            try:
+                if self._tick(platform_id, at):
+                    sent.append(platform_id)
+            except Exception:
+                logger.exception("Could not make the daily report of %s.", platform_id)
+        return sent
+
+    def _tick(self, platform_id: str, at: datetime.datetime) -> bool:
+        local = self.local(at)
+        today = local.date()
+        if local.time() < _report_time(self.report_time):
+            return False
+        stored = self.store.report(platform_id, today)
+        if stored is not None and stored.sent_at is not None:
+            return False
+        if not self.events.notifier(platform_id).configured:
+            if stored is None or stored.report is None:  # keep the day's figures for the next report's changes
+                report = self.build(platform_id, at)
+                if report is not None:
+                    self.store.save_report(platform_id, today, json.dumps(report.as_json()))
+            return False
+        if stored is not None and (
+            stored.attempts >= MAX_ATTEMPTS
+            or (stored.attempts and stored.last_attempt is not None and at - stored.last_attempt < RETRY_AFTER)
+        ):
+            return False
+        report = self.build(platform_id, at)
+        if report is None:
+            error = "The sessions could not be read."
+            logger.warning("Could not make the daily report of %s: %s", platform_id, error)
+            self.store.save_report(platform_id, today, None, attempt_at=at, error=error)
+            return False
+        sent = self.events.send(platform_id, self.message(report), REPORT_EVENT)
+        error = None if sent else ((self.events.last(platform_id) or {}).get("error") or "Could not send.")
+        self.store.save_report(
+            platform_id, today, json.dumps(report.as_json()), at if sent else None, attempt_at=at, error=error
+        )
+        if sent:
+            self.store.add_notified_versions(platform_id, report.new_versions)
+        return sent
+
+    def send_test(self, platform_id: str, at: datetime.datetime) -> bool | None:
+        """Sends today's report as a test, without marking the day as sent; None when it cannot be made."""
+        report = self.build(platform_id, at)
+        if report is None:
+            return None
+        message = self.message(report)
+        message.title = f"Test: {message.title}"
+        message.lines.insert(0, f"A test of the daily report; the real one is sent each day at {self.report_time}.")
+        return self.events.send(platform_id, message, "test")
