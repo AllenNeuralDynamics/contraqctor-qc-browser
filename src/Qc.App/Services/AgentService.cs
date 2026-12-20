@@ -65,8 +65,8 @@ public sealed class AgentService(AppState state, CacheClient cache, ResultsClien
 
     public static string ModelLabel(string model) => model switch
     {
-        AgentOptions.Haiku => "haiku 5.5",
-        _ => "sonnet 5.5",
+        AgentOptions.Haiku => "Haiku 5.5",
+        _ => "Sonnet 5.5",
     };
 
     public async Task InitializeAsync()

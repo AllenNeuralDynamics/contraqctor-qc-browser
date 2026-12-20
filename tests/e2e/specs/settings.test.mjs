@@ -17,7 +17,7 @@ describe('settings menu', () => {
     await page.waitForFunction(sel => document.activeElement === document.querySelector(sel), BOX);
     assert.equal(await page.inputValue(BOX), 'session:');
     assert.deepEqual(await groups(page), ['Session']);
-    assert.equal(await page.textContent('#find-session'), 'find session · ctrl k');
+    assert.match(await page.innerText('#find-session'), /^Find a session\s+Ctrl K$/);
     await context.close();
   });
 
@@ -32,11 +32,13 @@ describe('settings menu', () => {
 
   it('opens agent settings and the data source, which reloads the cache', async () => {
     const { page, context, problems } = await openApp(browser, ROOT);
+    // the data root is not in the header until the data source is opened
+    assert.equal(await page.locator('.data-root').count(), 0);
     await page.click('.settings-btn');
     assert.equal(await page.getAttribute('.settings-btn', 'aria-expanded'), 'true');
     assert.deepEqual(
       await page.$$eval('#settings-menu [role=menuitem] b', els => els.map(e => e.textContent)),
-      ['agent settings', 'data source']);
+      ['Chat settings', 'Data source']);
     await page.click('#settings-agent');
     await page.waitForSelector('.agent .agent-settings');
     assert.equal(await page.locator('#settings-menu').count(), 0);
@@ -44,6 +46,8 @@ describe('settings menu', () => {
     await page.click('.settings-btn');
     await page.click('#settings-data');
     await page.waitForSelector('#data-source');
+    // the data root lives here, not in the header
+    assert.match(await page.textContent('#data-source .data-root'), /fixtures\/results\/$/);
     assert.match(await page.textContent('#data-source .manifest-uri'), /fixtures\/results\/cache\/manifest\.json$/);
     assert.match(await page.textContent('#data-source .updated'), /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
     let reads = 0;

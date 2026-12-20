@@ -2,7 +2,7 @@
 @inject Qc.App.Services.AgentService Agent
 
 <div class="agent-settings">
-    <h2>chat settings</h2>
+    <h2>Chat settings</h2>
     <p class="hint">
         The chat runs in this browser with <b>your own</b> Anthropic API key. The key is kept for this tab only,
         unless you ask to remember it, and sent only to <code>api.anthropic.com</code>, never to this site or anywhere else.
@@ -12,7 +12,7 @@
     <label class="field">
         <span>Anthropic API key</span>
         <input type="password" autocomplete="off" spellcheck="false"
-               placeholder="@(Agent.ApiKey is null ? "sk-ant-…" : "a key is saved: type to replace it")"
+               placeholder="@(Agent.ApiKey is null ? "sk-ant-…" : "A key is saved: type to replace it")"
                @bind="key" @bind:event="oninput" />
     </label>
 
@@ -23,7 +23,7 @@
     </label>
 
     <fieldset class="models">
-        <legend>model</legend>
+        <legend>Model</legend>
         @foreach (var m in AgentOptions.AllowedModels)
         {
             var id = m;
@@ -36,17 +36,17 @@
     </fieldset>
 
     <div class="actions">
-        <button class="btn primary" @onclick="SaveAsync">save</button>
+        <button class="btn primary" @onclick="SaveAsync">Save</button>
         @if (Agent.ApiKey is not null)
         {
-            <button class="btn" @onclick="ForgetAsync">forget key</button>
+            <button class="btn" @onclick="ForgetAsync">Forget the key</button>
         }
         @if (OnClose.HasDelegate && Agent.CanRun)
         {
-            <button class="btn" @onclick="OnClose">close</button>
+            <button class="link-btn" @onclick="OnClose">Close</button>
         }
     </div>
-    @if (saved) { <p class="hint ok">saved</p> }
+    @if (saved) { <p class="hint ok">Saved</p> }
 </div>
 
 @code {
@@ -61,8 +61,8 @@
 
     private static string Note(string id) => id switch
     {
-        AgentOptions.Sonnet => "default: capable and quick",
-        _ => "fastest and cheapest",
+        AgentOptions.Sonnet => "The default: capable and quick",
+        _ => "The fastest and cheapest",
     };
 
     private async Task SaveAsync()

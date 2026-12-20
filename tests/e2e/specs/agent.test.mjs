@@ -36,7 +36,7 @@ describe('the chat', () => {
   // the run is over: every tool card has finished and the send button is back
   const settled = (tools, timeout = 60000) => app.page.waitForFunction(n => {
     const cards = [...document.querySelectorAll('.agent details.tool')];
-    return cards.length >= n && cards.every(c => !/running…/.test(c.textContent)) && document.querySelector('.agent .btn.send');
+    return cards.length >= n && cards.every(c => !/Running…/.test(c.textContent)) && document.querySelector('.agent .btn.send');
   }, tools, { timeout });
   const resultOf = async index => {
     const tool = app.page.locator('.agent details.tool').nth(index);
@@ -58,8 +58,8 @@ describe('the chat', () => {
     assert.match(await app.page.textContent('.agent > footer'), /Add your Anthropic API key/);
     const labels = await app.page.$$eval('.agent-settings .models label', ls => ls.map(l => l.textContent.replace(/\s+/g, ' ').trim()));
     assert.equal(labels.length, 2);
-    assert.match(labels[0], /sonnet 5\.5/);
-    assert.match(labels[1], /haiku 5\.5/);
+    assert.match(labels[0], /Sonnet 5\.5/);
+    assert.match(labels[1], /Haiku 5\.5/);
     assert.doesNotMatch(await app.page.textContent('.agent-settings'), /opus/i);
     assert.match(await app.page.textContent('.agent-settings'), /only to api\.anthropic\.com/);
   });
@@ -72,7 +72,7 @@ describe('the chat', () => {
     await app.page.waitForSelector('.agent-settings');
     assert.equal(await app.page.isChecked('.agent-settings label:has-text("sonnet") input[type=radio]'), true);
     await saveKey();
-    assert.match(await app.page.textContent('.agent > header .model'), /sonnet 5\.5/);
+    assert.match(await app.page.textContent('.agent > header .model'), /Sonnet 5\.5/);
   });
 
   it('keeps the key in sessionStorage by default, the model in localStorage, and forgets the key', async () => {
@@ -86,7 +86,7 @@ describe('the chat', () => {
     assert.equal(s.sessionKey, KEY);
     assert.equal(s.key, null, 'not in localStorage unless remembered');
     assert.equal(s.model, 'claude-haiku-5-5');
-    assert.match(await app.page.textContent('.agent > header .model'), /haiku 5\.5/);
+    assert.match(await app.page.textContent('.agent > header .model'), /Haiku 5\.5/);
 
     // a reload in the same tab keeps it
     await app.page.reload();
@@ -95,7 +95,7 @@ describe('the chat', () => {
     await app.page.waitForSelector('.agent textarea');
 
     await app.page.click('.agent .ibtn[aria-label="chat settings"]');
-    await app.page.click('.agent-settings button:text("forget key")');
+    await app.page.click('.agent-settings button:text("Forget the key")');
     s = await storage();
     assert.equal(s.sessionKey, null);
     assert.equal(s.key, null);
@@ -121,7 +121,7 @@ describe('the chat', () => {
 
     await app.page.click('.agent .ibtn[aria-label="chat settings"]');
     await app.page.evaluate(() => sessionStorage.setItem('contraqctor-qc.agent.key', 'stale'));
-    await app.page.click('.agent-settings button:text("forget key")');
+    await app.page.click('.agent-settings button:text("Forget the key")');
     s = await storage();
     assert.equal(s.key, null);
     assert.equal(s.sessionKey, null);
@@ -143,11 +143,11 @@ describe('the chat', () => {
     assert.match(await app.page.locator('.agent .msg.assistant').last().innerHTML(), /There are <strong>3<\/strong> sessions on 2 rigs\./);
     const tool = app.page.locator('.agent details.tool');
     assert.equal(await tool.count(), 1);
-    assert.match(await tool.locator('summary').textContent(), /query_cache[\s\S]*done/);
+    assert.match(await tool.locator('summary').textContent(), /query_cache[\s\S]*Done/);
     const detail = await resultOf(0);
     assert.match(detail, /"rows":\[\{"n":3,"rigs":2\}\]/);
     assert.match(detail, /"saved_as":"r1"/);
-    assert.match(await app.page.textContent('.agent .usage'), /2 steps · 250 in · 42 out · 280 cached/);
+    assert.match(await app.page.textContent('.agent .usage'), /2 steps, 250 tokens in, 42 out, 280 cached/);
 
     // what was sent
     assert.equal(api.calls.length, 2);
@@ -209,7 +209,7 @@ describe('the chat', () => {
     await ask('only rig-a');
     await settled(1);
     await waitForColumns(app.page, 2);
-    assert.deepEqual(await columns(app.page), ['rig-a 01-06', 'rig-a 01-05']);
+    assert.deepEqual(await columns(app.page), ['01-06 100002', '01-05 100001']);
     assert.match(app.page.url(), /[?&]rig=rig-a(&|$)/);
     assert.match(app.page.url(), /root=/, 'the data root is kept');
     // the panel stays open with the conversation

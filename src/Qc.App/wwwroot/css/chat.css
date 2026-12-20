@@ -1,0 +1,60 @@
+/* the chat: a panel on the right, messages without bubbles, the input at the bottom */
+@media (min-width: 1200px) { main.with-agent { margin-right: 440px; max-width: none; } }
+/* the header's buttons (find a session, settings) stay clear of the open chat */
+@media (min-width: 1200px) { header.top:has(~ main.with-agent) { padding-right: calc(440px + 24px); } }
+.agent { position: fixed; top: 0; right: 0; bottom: 0; width: 430px; max-width: 100vw; z-index: 28; display: flex; flex-direction: column; background: var(--paper); border-left: 1px solid var(--rule); box-shadow: -8px 0 24px rgba(20, 29, 40, .08); }
+.agent > header { display: flex; align-items: center; gap: 12px; padding: 12px 18px; border-bottom: 1px solid var(--rule); }
+.agent > header b { font-weight: 600; }
+.agent > header .model { font-size: 12px; color: var(--muted); }
+.agent > header .grow { flex: 1; }
+.agent .ibtn { background: none; border: 0; padding: 0; color: var(--muted); font-size: var(--t-small); }
+.agent .ibtn:hover:not(:disabled), .agent .ibtn[aria-expanded="true"] { color: var(--ink); }
+.agent .ibtn:disabled { color: var(--faint); cursor: default; }
+.agent .ibtn.close { font-size: 18px; line-height: 1; }
+
+.agent .turns { flex: 1; overflow: auto; padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
+.agent .intro p { margin: 0 0 12px; color: var(--muted); }
+.agent .example { display: block; width: 100%; text-align: left; margin: 0; padding: 7px 0; background: none; border: 0; border-top: 1px solid var(--rule); color: var(--link); }
+.agent .example:hover { text-decoration: underline; }
+.agent .msg { margin: 0; font-size: var(--t-body); overflow-wrap: anywhere; }
+.agent .msg.user { font-weight: 500; padding-top: 10px; border-top: 1px solid var(--rule); }
+.agent .msg.user:first-of-type { border-top: 0; padding-top: 0; }
+.agent .msg.assistant { color: var(--ink); }
+.agent .msg p { margin: 0 0 8px; }
+.agent .msg p:last-child { margin: 0; }
+.agent .msg ul { margin: 4px 0; padding-left: 1.2rem; }
+.agent .msg code { font: 12.5px var(--mono); }
+.agent .msg pre { background: var(--code); color: #e6e8e5; padding: 8px 10px; border-radius: var(--radius); overflow: auto; }
+.agent .msg pre code { color: inherit; }
+.agent .working { color: var(--muted); }
+.agent details.tool { font-size: 12.5px; color: var(--muted); }
+.agent details.tool summary { display: flex; gap: 8px; align-items: baseline; list-style: none; }
+.agent details.tool summary::-webkit-details-marker { display: none; }
+.agent details.tool summary::before { content: "▸"; font-size: 10px; }
+.agent details.tool[open] summary::before { content: "▾"; }
+.agent details.tool .tname { font-family: var(--mono); color: var(--ink); }
+.agent details.tool .targs { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
+.agent details.tool.failed .tstate { color: var(--failed); }
+.agent .tdetail { padding: 4px 0 4px 16px; }
+.agent .tdetail .label { font-size: 12px; color: var(--muted); margin-top: 6px; }
+.agent .tdetail pre { margin: 2px 0 0; max-height: 180px; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12px/1.45 var(--mono); color: var(--ink); background: #fff; border: 1px solid var(--rule); border-radius: var(--radius); padding: 6px 8px; }
+.agent .usage, .agent .note { font-size: 12px; color: var(--muted); }
+.agent .error { color: var(--failed); font-size: var(--t-small); }
+.agent .error .link-btn { margin-left: 8px; }
+.agent > footer { padding: 12px 18px 16px; border-top: 1px solid var(--rule); display: flex; gap: 10px; align-items: flex-end; }
+.agent > footer textarea { flex: 1; resize: none; font: var(--t-body)/1.45 var(--sans); padding: 8px 10px; }
+.agent > footer .hint { margin: 0; }
+.agent .btn.stop { color: var(--failed); }
+
+/* chat settings: plain fields */
+.agent-settings { padding: 16px 18px; border-bottom: 1px solid var(--rule); font-size: var(--t-small); }
+.agent-settings h2 { font-size: var(--t-body); margin: 0 0 6px; }
+.agent-settings .field { display: block; margin: 12px 0; }
+.agent-settings .field span { display: block; color: var(--muted); margin-bottom: 4px; }
+.agent-settings input[type="password"] { width: 100%; font-family: var(--mono); }
+.agent-settings .check { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; margin: 6px 0; }
+.agent-settings .dim { flex-basis: 100%; padding-left: 21px; color: var(--muted); font-size: 12px; }
+.agent-settings .models { border: 0; margin: 12px 0; padding: 0; }
+.agent-settings .models legend { color: var(--muted); padding: 0; margin-bottom: 4px; }
+.agent-settings .hint.ok { color: var(--ink); }
+.agent-settings .actions { display: flex; align-items: baseline; gap: 14px; margin-top: 12px; }
