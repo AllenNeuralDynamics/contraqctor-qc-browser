@@ -1,0 +1,34 @@
+name: runner
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "runner/**"
+      - ".github/workflows/runner.yml"
+  pull_request:
+    paths:
+      - "runner/**"
+      - ".github/workflows/runner.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: lint and unit tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: runner
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: runner/uv.lock
+      - run: uv sync --locked
+      - run: uv run ruff check
+      - run: uv run ruff format --check
+      - run: uv run pytest

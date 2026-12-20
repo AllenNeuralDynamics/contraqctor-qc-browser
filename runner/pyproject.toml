@@ -1,0 +1,39 @@
+[project]
+name = "contraqctor-qc-runner"
+version = "0.1.0"
+description = "Runs contraqctor QC pipelines on raw sessions and publishes the results for the QC browser"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = [
+    "contraqctor[cache] @ git+https://github.com/AllenNeuralDynamics/contraqctor@ffbb644aec3f6888d6c50c9c407b114695ca40a4",
+    "aind-behavior-vr-foraging[data] @ git+https://github.com/AllenNeuralDynamics/Aind.Behavior.VrForaging@abc571f3ce93235dd5ccf01894878133b21410ab#subdirectory=src/packages/aind_behavior_vr_foraging",
+    "universal-pathlib",
+    "s3fs",
+    "pyarrow",
+]
+
+[project.scripts]
+qc-runner = "qc_runner.cli:main"
+
+[dependency-groups]
+dev = ["pytest", "ruff"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/qc_runner"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

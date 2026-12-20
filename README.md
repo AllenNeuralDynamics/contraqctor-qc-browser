@@ -44,3 +44,18 @@ uv run tests/fixtures/make-fixtures.py   # rebuild the fixtures
 
 Every push to `main` publishes the app to GitHub Pages
 (<https://allenneuraldynamics.github.io/contraqctor-qc-browser/>) through `.github/workflows/pages.yml`.
+
+## Runner
+
+A Python 3.12 project managed with [uv](https://docs.astral.sh/uv/) (`runner/`). QC pipelines are found through the
+`contraqctor.qc_pipelines` entry point group; VrForaging's `aind-behavior-vr-foraging[data]` registers `vr_foraging`.
+
+```
+cd runner
+uv sync
+uv run pytest
+uv run qc-runner pipelines                    # list the installed pipelines
+uv run qc-runner run --pipeline vr_foraging
+```
+
+`.github/workflows/runner.yml` lints and tests it on every change under `runner/`.
