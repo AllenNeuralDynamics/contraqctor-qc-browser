@@ -33,11 +33,11 @@ public class CacheSqlTests
             + "CREATE OR REPLACE VIEW results AS SELECT * EXCLUDE (filename) FROM read_parquet(["
             + "'https://data.example.org/qc/cache/results/a.parquet'"
             + "], filename = true) WHERE run_id IN (SELECT run_id FROM sessions)"
-            + " QUALIFY dense_rank() OVER (PARTITION BY run_id ORDER BY filename) = 1;\n"
+            + " QUALIFY dense_rank() OVER (PARTITION BY session_id, run_id ORDER BY filename) = 1;\n"
             + "CREATE OR REPLACE VIEW metrics AS SELECT * EXCLUDE (filename) FROM read_parquet(["
             + "'https://data.example.org/qc/cache/metrics/a.parquet'"
             + "], filename = true) WHERE run_id IN (SELECT run_id FROM sessions)"
-            + " QUALIFY dense_rank() OVER (PARTITION BY run_id ORDER BY filename) = 1;",
+            + " QUALIFY dense_rank() OVER (PARTITION BY session_id, run_id ORDER BY filename) = 1;",
             sql);
     }
 
@@ -167,6 +167,24 @@ public class CacheSqlTests
             "SELECT session_id, \"key\", stream_path, instance, status, message FROM results"
             + " WHERE session_id IN ('a', 'b''c') ORDER BY session_id, \"key\", instance",
             CacheSql.ResultsFor(["a", "b'c"]));
+    }
+
+    [Fact]
+    public void ResultsForOneKeyFiltersOnTheKey()
+    {
+        Assert.Equal(
+            "SELECT session_id, \"key\", stream_path, instance, status, message FROM results"
+            + " WHERE \"key\" = 'RigQc.test_it''s' AND session_id IN ('a') ORDER BY session_id, \"key\", instance",
+            CacheSql.ResultsFor(["a"], "RigQc.test_it's"));
+    }
+
+    [Fact]
+    public void ResultsAndMetricsPartitionTheirDedupeBySessionSoSessionFiltersArePushedDown()
+    {
+        var sql = CacheSql.LatestViews(ManifestWith(["sessions/a.parquet"], ["results/a.parquet"], ["metrics/a.parquet"]), CacheRoot);
+
+        Assert.Equal(2, sql.Split("OVER (PARTITION BY session_id, run_id ORDER BY filename)").Length - 1);
+        Assert.DoesNotContain("PARTITION BY run_id", sql);
     }
 
     [Fact]

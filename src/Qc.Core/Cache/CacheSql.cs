@@ -57,6 +57,10 @@ public static class CacheSql
     /// of a run listed in several parts (the same folder appended twice) only the rows of the first
     /// part by name, so nothing is counted twice. A table without parts is an empty view with the
     /// table's columns. Retired parts are not in <see cref="Manifest.Tables"/> and are never read.
+    /// The window is partitioned by <c>session_id</c> as well as <c>run_id</c> (a run id starts with its
+    /// session id, so the partitions are the same): DuckDB pushes a filter on a partition column below the
+    /// window, so a query for a few sessions reads only the row groups that can hold them instead of the
+    /// whole table.
     /// </remarks>
     /// <param name="cacheRoot">Address of the cache folder (holding <c>manifest.json</c>), ending in <c>/</c>.</param>
     /// <exception cref="InvalidDataException">A part path is not a relative path inside the cache.</exception>
@@ -80,7 +84,7 @@ public static class CacheSql
                 ? EmptyTable(table)
                 : $"SELECT * EXCLUDE (filename) FROM read_parquet([{Parts(table)}], filename = true)"
                   + " WHERE run_id IN (SELECT run_id FROM sessions)"
-                  + " QUALIFY dense_rank() OVER (PARTITION BY run_id ORDER BY filename) = 1");
+                  + " QUALIFY dense_rank() OVER (PARTITION BY session_id, run_id ORDER BY filename) = 1");
             sql.Append(table == "metrics" ? ";" : ";\n");
         }
 
@@ -118,11 +122,12 @@ public static class CacheSql
 
     /// <summary>
     /// The results of the sessions, with the columns <c>session_id</c>, <c>key</c>, <c>stream_path</c>,
-    /// <c>instance</c>, <c>status</c> and <c>message</c>.
+    /// <c>instance</c>, <c>status</c> and <c>message</c>; only those of the result <paramref name="key"/>
+    /// when it is given.
     /// </summary>
-    public static string ResultsFor(IReadOnlyList<string> sessionIds) =>
+    public static string ResultsFor(IReadOnlyList<string> sessionIds, string? key = null) =>
         "SELECT session_id, \"key\", stream_path, instance, status, message FROM results"
-        + $" WHERE {InSessions(sessionIds)} ORDER BY session_id, \"key\", instance";
+        + $" WHERE {(key is null ? "" : $"\"key\" = {Literal(key)} AND ")}{InSessions(sessionIds)} ORDER BY session_id, \"key\", instance";
 
     /// <summary>
     /// The metrics of the result <paramref name="key"/> in the sessions, with the columns
