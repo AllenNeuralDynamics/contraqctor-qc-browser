@@ -100,6 +100,7 @@ _PENDING = re.compile(r"^(\d+) sessions pending \(.*\); processing (\d+)\.$")
 _DRY_PENDING = re.compile(r"^(\d+) sessions pending; listing (\d+)\.$")
 _SESSION = re.compile(r"^(\S+) (passed|failed|warning|error) passed=")
 _RUNNER_ERROR = re.compile(r"^(\S+) runner-error:")
+_UNSUPPORTED = re.compile(r"^unsupported: (\S+) (\S+)$")
 _TIMED_OUT = re.compile(r"^Sessions that timed out \(cached as errors\): (.*)\.$")
 _LOCK_HELD = re.compile(r"^Another pass (holds|took) the run lock")
 _ERROR_LINE = re.compile(r" (?:ERROR|CRITICAL) ")
@@ -115,6 +116,8 @@ class LogParser:
     statuses: collections.Counter = field(default_factory=collections.Counter)
     runner_errors: list[str] = field(default_factory=list)
     timed_out: list[str] = field(default_factory=list)
+    unsupported: dict[str, str] = field(default_factory=dict)
+    """Sessions whose inferred version is unsupported (not run, not cached, not a problem): id to version."""
     lock_held: bool = False
     last_error: str | None = None
     dry_run_listed: int = 0
@@ -136,6 +139,9 @@ class LogParser:
         elif found := _RUNNER_ERROR.match(message):
             self.done += 1
             self.runner_errors.append(found.group(1))
+        elif found := _UNSUPPORTED.match(message):
+            self.done += 1
+            self.unsupported[found.group(1)] = found.group(2)
         elif found := _TIMED_OUT.match(message):
             self.timed_out = found.group(1).split()
         elif _LOCK_HELD.match(message):

@@ -109,13 +109,12 @@ class Platform:
         rule = self.rule_for(version)
         return rule is None or rule.supported
 
-    def query_function(self) -> Callable[[str, str | None], list[SessionRow]]:
+    def query_function(self) -> Callable[["Platform"], list[SessionRow]]:
         return load_object(self.query)
 
-    def read_sessions(self, session_table: str | None = None, *, with_version: bool = True) -> list[SessionRow]:
-        """Reads the session table through the platform's query hook."""
-        query = self.query_function()
-        return query(session_table or self.session_table, self.version_column if with_version else None)
+    def read_sessions(self) -> list[SessionRow]:
+        """Finds the platform's sessions through its query hook, called as ``query(platform)``."""
+        return self.query_function()(self)
 
 
 def release_of(version: str | None) -> str | None:

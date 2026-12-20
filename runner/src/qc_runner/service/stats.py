@@ -1,8 +1,8 @@
 """What the status page shows about the sessions: the backlog, the sessions by acquired version, and the sessions QC'd
 by an older runner.
 
-Reading the session table and the cache over HTTP takes tens of seconds, so both are read into a :class:`Snapshot`
-that :class:`Snapshots` keeps for a few minutes and refreshes in the background.
+Finding the sessions (a metadata database query) and reading the cache over HTTP take tens of seconds, so both are read
+into a :class:`Snapshot` that :class:`Snapshots` keeps for a few minutes and refreshes in the background.
 """
 
 import datetime
@@ -19,6 +19,7 @@ from packaging.version import InvalidVersion, Version
 
 from qc_runner.discover import SessionRow, _as_path, _newest_per_session, local_session_path
 from qc_runner.platforms import UNKNOWN, Platform, filter_supported, minor_of
+from qc_runner.unsupported import read_unsupported, with_unsupported
 
 logger = logging.getLogger(__name__)
 
@@ -90,55 +91,42 @@ def _created(row: CachedSession) -> float:
 
 @dataclass
 class Snapshot:
-    """The session table and the cache of a platform, as read at ``loaded``."""
+    """The sessions found for a platform and its cache, as read at ``loaded``."""
 
     rows: list[SessionRow]
+    """The sessions found by the platform's query, with the versions of the unsupported sidecar filled in."""
     cache: dict[str, CachedSession]
     loaded: datetime.datetime
     error: str | None = None
-    versions: dict[str, str | None] | None = None
-    """The version of every session in the table, including the rows the runner cannot process (no raw location);
-    None when only ``rows`` are known."""
+    unsupported: dict[str, str] = field(default_factory=dict)
+    """The sessions whose inferred version is unsupported (``runner-unsupported.json``), session_id to version."""
     stale: bool = False
 
     def session_versions(self) -> dict[str, str | None]:
-        if self.versions is not None:
-            return self.versions
-        return {row.session_id: row.version for row in self.rows}
-
-
-def read_versions(session_table: str, version_column: str) -> dict[str, str | None]:
-    """The version column of every row of the table, by session_id; reads only those two columns (with range
-    requests over HTTP)."""
-    with _as_path(session_table).open("rb") as file:
-        table = pq.read_table(file, columns=["session_id", version_column])
-    versions: dict[str, str | None] = {}
-    for session_id, version in zip(table["session_id"].to_pylist(), table[version_column].to_pylist(), strict=True):
-        if session_id:
-            versions[str(session_id)] = str(version).strip() if version is not None and str(version).strip() else None
-    return versions
+        """The version of every session found (an inferred unsupported one where the metadata has none)."""
+        return {row.session_id: row.version or self.unsupported.get(row.session_id) for row in self.rows}
 
 
 def load_snapshot(platform: Platform) -> Snapshot:
-    """Reads the platform's session table (through its query hook) and its cache; a failure is kept as ``error``."""
+    """Finds the platform's sessions (through its query hook) and reads its cache and its unsupported sidecar; a
+    failure is kept as ``error`` (an unreadable sidecar is only logged)."""
     loaded = datetime.datetime.now(UTC)
     try:
         rows = _newest_per_session(platform.read_sessions())
     except Exception as error:
-        logger.warning("Could not read the session table of %s: %s", platform.id, error)
-        return Snapshot([], {}, loaded, f"Could not read the session table: {error}")
+        logger.warning("Could not find the sessions of %s: %s", platform.id, error)
+        return Snapshot([], {}, loaded, f"Could not find the sessions: {error}")
     try:
         cache = read_cache_sessions(platform.cache)
     except Exception as error:
         logger.warning("Could not read the cache of %s: %s", platform.id, error)
         return Snapshot(rows, {}, loaded, f"Could not read the cache: {error}")
-    versions = None
-    if platform.version_column:
-        try:
-            versions = read_versions(platform.session_table, platform.version_column)
-        except Exception as error:
-            logger.warning("Could not count the versions of %s (using the processable rows): %s", platform.id, error)
-    return Snapshot(rows, cache, loaded, versions=versions)
+    try:
+        unsupported = read_unsupported(platform.cache)
+    except Exception as error:
+        logger.warning("Could not read the unsupported sessions of %s: %s", platform.id, error)
+        unsupported = {}
+    return Snapshot(with_unsupported(rows, unsupported), cache, loaded, unsupported=unsupported)
 
 
 class Snapshots:
@@ -269,7 +257,7 @@ def backlog(
     queued, failing = set(queued), set(failing)
     rows = _newest_per_session(snapshot.rows)
     pending = [row for row in rows if row.session_id not in snapshot.cache or row.session_id in queued]
-    if not include_unsupported and platform.version_column:
+    if not include_unsupported:
         pending, _ = filter_supported(platform, pending)
     if platform.mounts:
         pending = [row for row in pending if local_session_path(row.raw_s3_location, platform.mounts) is not None]
@@ -400,7 +388,7 @@ def older_runner(platform: Platform, snapshot: Snapshot, contraqctor_version: st
         current = None
     if current is None:
         return OlderRunner(ids, versions)
-    rows = filter_supported(platform, snapshot.rows)[0] if platform.version_column else snapshot.rows
+    rows = filter_supported(platform, snapshot.rows)[0]
     for row in sorted(rows, key=_newest_first, reverse=True):
         cached = snapshot.cache.get(row.session_id)
         if cached is None or not _older(cached.contraqctor_version, current):

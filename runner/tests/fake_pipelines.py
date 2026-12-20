@@ -48,3 +48,16 @@ def hangs_with_grandchild(session, output):
     script = f"import time\nwhile True:\n    open({ticks!r}, 'a').write('tick\\n')\n    time.sleep(0.1)\n"
     subprocess.Popen([sys.executable, "-c", script])
     time.sleep(600)
+
+
+def infers_0_5_0(session):
+    """A version inference that finds 0.5.0, which the packaged VR Foraging rules mark unsupported."""
+    return "0.5.0"
+
+
+def infers_1_3_6(session):
+    return "1.3.6"
+
+
+def infers_nothing(session):
+    return None

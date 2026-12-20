@@ -1,8 +1,9 @@
 #!/bin/bash
 # Entrypoint of the QC runner image: `docker run <image> <qc-runner arguments>`.
 #
-# For `run`, it fills in the default --pipeline, --session-table, --output and --mount that are not given (so
-# `docker run <image> run --dry-run --limit 3` works), and mounts s3://aind-open-data read-only at
+# For `run`, it fills in the default --pipeline, --output and --mount that are not given (so
+# `docker run <image> run --dry-run --limit 3` works; the sessions are found in the metadata database through the
+# platform's query, or read from a --session-table when one is given), and mounts s3://aind-open-data read-only at
 # /mnt/aind-open-data with Mountpoint, unless something is already mounted there (for example a bind mount of a
 # host-side mount). `run --help`/`-h` and other subcommands (`pipelines`) run as given, without a mount. qc-runner
 # rejects abbreviated options, so an option given as `--out` cannot be followed by the default `--output` here.
@@ -51,8 +52,6 @@ if [[ ${1:-} == run ]] && ! is_help "$@"; then
         return 1
     }
     has --pipeline || args+=(--pipeline vr_foraging)
-    has --session-table ||
-        args+=(--session-table https://aind-scratch-data.s3.amazonaws.com/vr-foraging/vr-foraging-dataset/session.parquet)
     has --output || args+=(--output s3://aind-scratch-data/vr-foraging/contraqctor-qc)
     has --mount || args+=(--mount "s3://aind-open-data/=$MOUNT_POINT")
     set -- "${args[@]}"

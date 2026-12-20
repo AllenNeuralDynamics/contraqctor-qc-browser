@@ -3,8 +3,9 @@
 Whatever the pipeline does (raise, exit, hang or write nothing), the session ends up with a results folder,
 ``<output>/<asset name>/`` holding ``results.json`` and ``assets/``: when the subprocess does not leave fresh results,
 the runner writes one holding a single ``error`` result (group ``"runner"``) with the reason and the tail of the
-subprocess's stderr. Only a failure to write or read that folder itself (for example the output bucket being
-unreachable) raises.
+subprocess's stderr. The one exception is a session whose inferred version the platform does not support (the child
+exits with code 3 and prints ``QC-RUNNER-UNSUPPORTED <version>``): nothing is written for it. Only a failure to write
+or read that folder itself (for example the output bucket being unreachable) raises.
 """
 
 import datetime
@@ -14,6 +15,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any
@@ -21,6 +23,7 @@ from typing import IO, Any
 from contraqctor.qc.base import Result, Status
 from contraqctor.qc.results import ResultsFile, read_results, write_results
 
+from qc_runner.child import UNSUPPORTED_MARKER, UNSUPPORTED_VERSION
 from qc_runner.discover import SessionRow, _as_path
 
 logger = logging.getLogger(__name__)
@@ -43,12 +46,16 @@ class QCProcessError(Exception):
 @dataclass
 class Processed:
     """A processed session: its row, the URL of its results folder (``<output>/<asset name>``), the results read
-    from it, and whether its QC process timed out."""
+    from it, and whether its QC process timed out.
+
+    For a session whose inferred version the platform does not support, ``unsupported_version`` is that version,
+    ``results`` is None and no results folder was written."""
 
     row: SessionRow
     location: str
-    results: ResultsFile
+    results: ResultsFile | None
     timed_out: bool = False
+    unsupported_version: str | None = None
 
 
 def _tail(stderr: IO[bytes]) -> str:
@@ -76,13 +83,40 @@ def _kill_tree(process: subprocess.Popen) -> None:
         process.kill()
 
 
-def _run_child(pipeline: str, session_path: Path, output: str, timeout_s: float) -> tuple[int | None, str]:
-    """Runs the child; returns its exit code (None when it timed out and was killed) and the tail of its stderr."""
-    command = [sys.executable, "-m", "qc_runner.child", pipeline, str(session_path), output]
+def _unsupported(stdout: IO[bytes]) -> str | None:
+    """The version of the child's ``QC-RUNNER-UNSUPPORTED <version>`` stdout line, if it printed one."""
+    stdout.seek(0)
+    for line in stdout.read().decode("utf-8", errors="ignore").splitlines():
+        marker, _, version = line.strip().partition(" ")
+        if marker == UNSUPPORTED_MARKER and version.strip():
+            return version.strip()
+    return None
+
+
+def _forward(stdout: IO[bytes]) -> None:
+    """Writes the child's captured stdout to the runner's own (the pass's log)."""
+    stdout.seek(0)
+    text = stdout.read().decode("utf-8", errors="replace")
+    if text:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+
+
+def _run_child(
+    pipeline: str, session_path: Path, output: str, timeout_s: float, child_args: Sequence[str] = ()
+) -> tuple[int | None, str, str | None]:
+    """Runs the child; returns its exit code (None when it timed out and was killed), the tail of its stderr, and the
+    version it reported as unsupported (only with exit code ``UNSUPPORTED_VERSION``)."""
+    command = [sys.executable, "-m", "qc_runner.child", *child_args, pipeline, str(session_path), output]
     env = {**os.environ, "MPLBACKEND": "Agg"}
-    with tempfile.TemporaryFile() as stderr:
+    with tempfile.TemporaryFile() as stderr, tempfile.TemporaryFile() as stdout:
         process = subprocess.Popen(
-            command, stdin=subprocess.DEVNULL, stderr=stderr, env=env, start_new_session=sys.platform != "win32"
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=stdout,
+            stderr=stderr,
+            env=env,
+            start_new_session=sys.platform != "win32",
         )
         try:
             code: int | None = process.wait(timeout=timeout_s)
@@ -96,7 +130,9 @@ def _run_child(pipeline: str, session_path: Path, output: str, timeout_s: float)
                     os.killpg(process.pid, signal.SIGKILL)
                 except (ProcessLookupError, PermissionError):
                     pass
-        return code, _tail(stderr)
+        unsupported = _unsupported(stdout) if code == UNSUPPORTED_VERSION else None
+        _forward(stdout)
+        return code, _tail(stderr), unsupported
 
 
 def _fresh_results(folder: Any, since: datetime.datetime) -> tuple[ResultsFile | None, str]:
@@ -126,7 +162,13 @@ def _write_error(output: Any, message: str, traceback: str) -> None:
 
 
 def process_session(
-    row: SessionRow, *, pipeline: str, session_path: Path, output_root: str, timeout_s: float
+    row: SessionRow,
+    *,
+    pipeline: str,
+    session_path: Path,
+    output_root: str,
+    timeout_s: float,
+    child_args: Sequence[str] = (),
 ) -> Processed:
     """Runs a pipeline's QC on one session in a subprocess and returns the results it leaves.
 
@@ -142,16 +184,21 @@ def process_session(
         session_path: Local folder of the raw session.
         output_root: Local path or URL (``s3://...``) the session's output folder is created under.
         timeout_s: Seconds the subprocess may run.
+        child_args: Options of ``qc_runner.child`` put before the positional arguments, for example
+            ``["--infer-version", "module:function", "--platform", "id"]``.
 
     Returns:
-        The session, the URL of its results folder (``<output_root>/<asset_name>``) and the results read back from it.
+        The session, the URL of its results folder (``<output_root>/<asset_name>``) and the results read back from it;
+        for a session whose inferred version is unsupported, that version, no results and no folder written.
 
     Raises:
         Exception: Only if the error results folder cannot be written or no results can be read back.
     """
     folder = _as_path(output_root) / row.asset_name
     started = datetime.datetime.now(datetime.UTC)
-    code, stderr = _run_child(pipeline, session_path, str(folder), timeout_s)
+    code, stderr, unsupported = _run_child(pipeline, session_path, str(folder), timeout_s, child_args)
+    if unsupported is not None:
+        return Processed(row=row, location=str(folder), results=None, unsupported_version=unsupported)
     message = None
     if code is None:
         message = f"The QC process timed out after {timeout_s:g} s."

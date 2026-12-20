@@ -9,14 +9,16 @@ platforms:
     name: VR Foraging
     # Discovery in the metadata DB: the sessions whose acquisition.acquisition_type is this.
     acquisition_type: AindVrForaging
+    # The metadata database (collection data_assets at api.allenneuraldynamics.org).
+    metadata_db: metadata_index_v2
     # The acquisition.data_streams[*].code[*] entry whose version is the acquisition version.
     version_code_name: aind-behavior-vr-foraging
-    # module:function called as function(session_path) -> version when the metadata has none.
-    version_inference: aind_behavior_vr_foraging.data_contract.versions:infer_version
-    # Discovery still reads the session table until qc_runner.discover:query_metadata_db replaces it.
-    session_table: https://aind-scratch-data.s3.amazonaws.com/vr-foraging/vr-foraging-dataset/session.parquet
-    # module:function called as query(session_table, version_column) -> list[SessionRow].
-    query: qc_runner.discover:read_session_table
+    # module:attribute called as function(session_path) -> version | None when the metadata has none (in the QC
+    # child, before the pipeline runs); a session whose inferred version is unsupported is recorded in
+    # <output>/cache/runner-unsupported.json and not run again. `versions` is the package's ContractVersions object.
+    version_inference: aind_behavior_vr_foraging.data_contract:versions.infer_version
+    # module:function called as query(platform) -> list[SessionRow].
+    query: qc_runner.discover:query_metadata_db
     pipeline: vr_foraging
     output: s3://aind-scratch-data/vr-foraging/contraqctor-qc
     mount: s3://aind-open-data/=/mnt/aind-open-data
@@ -24,7 +26,6 @@ platforms:
     run_args: []
     # The data contract the pipeline reads with: module:Class with a `version` attribute.
     contract: aind_behavior_vr_foraging.data_contract.v1:VrForagingDataset
-    version_column: dataset_version
     # First matching rule wins; the release part of the version is matched (1.0.0-rc6 is 1.0.0).
     supported_versions:
       - versions: ">=1.0"

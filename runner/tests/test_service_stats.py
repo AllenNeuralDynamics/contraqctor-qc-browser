@@ -3,9 +3,8 @@
 import datetime
 import threading
 import time
+from pathlib import Path
 
-import pyarrow as pa
-import pyarrow.parquet as pq
 from service_fakes import cached, day, platform, row, snapshot, write_cache
 
 from qc_runner.service.stats import (
@@ -14,10 +13,10 @@ from qc_runner.service.stats import (
     RUNNER_ERROR,
     Snapshots,
     backlog,
+    load_snapshot,
     older_runner,
     problems_by_rig,
     read_cache_sessions,
-    read_versions,
     unsupported_versions,
     version_buckets,
 )
@@ -182,21 +181,35 @@ def test_snapshots_are_kept_then_refreshed_in_the_background(tmp_path):
     assert calls == ["vr-foraging", "vr-foraging"]
 
 
-def test_versions_count_every_row_of_the_table(tmp_path):
-    rows = [
-        {"session_id": "a", "dataset_version": "1.3.2", "raw_s3_location": "s3://aind-open-data/a"},
-        {"session_id": "b", "dataset_version": "1.3.2", "raw_s3_location": None},  # the runner cannot process it
-        {"session_id": "c", "dataset_version": " ", "raw_s3_location": None},
-    ]
-    path = tmp_path / "t.parquet"
-    pq.write_table(pa.Table.from_pylist(rows), path)
-    versions = read_versions(str(path), "dataset_version")
-    assert versions == {"a": "1.3.2", "b": "1.3.2", "c": None}
+def test_the_snapshot_takes_versions_from_the_rows_and_the_unsupported_sidecar(tmp_path, monkeypatch):
+    from qc_runner.unsupported import add_unsupported
+
+    rows = [row("a", "1.3.2", day(1)), row("b", None, day(2)), row("c", None, day(3))]
     vrf = platform(tmp_path)
-    snap = snapshot([row("a", "1.3.2", day(1))], [cached("a")])
-    snap.versions = versions
+    monkeypatch.setattr(type(vrf), "read_sessions", lambda self: rows)
+    write_cache(Path(vrf.cache), [("a", day(4), "0.6.1")])
+    add_unsupported(vrf.cache, {"b": "0.5.2"})
+
+    snap = load_snapshot(vrf)
+
+    assert snap.error is None
+    assert snap.unsupported == {"b": "0.5.2"}
+    assert snap.session_versions() == {"a": "1.3.2", "b": "0.5.2", "c": None}
+    assert [item.session_id for item in backlog(vrf, snap)] == ["c"]
     buckets = version_buckets(vrf, snap)
-    assert [(b.name, b.sessions, b.qc_done) for b in buckets] == [("1.3", 2, 1), ("Unknown", 1, 0)]
+    assert [(b.name, b.sessions, b.qc_done) for b in buckets] == [("1.3", 1, 1), ("0.5", 1, 0), ("Unknown", 1, 0)]
+    assert unsupported_versions(vrf, snap) == {"0.5.2": 1}
+
+
+def test_a_failed_query_is_kept_as_the_snapshot_error(tmp_path, monkeypatch):
+    vrf = platform(tmp_path)
+
+    def failing(self):
+        raise RuntimeError("Could not query the metadata database")
+
+    monkeypatch.setattr(type(vrf), "read_sessions", failing)
+    snap = load_snapshot(vrf)
+    assert snap.rows == [] and "Could not query the metadata database" in snap.error
 
 
 def test_expire_keeps_the_load_time(tmp_path):

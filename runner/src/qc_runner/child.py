@@ -1,8 +1,14 @@
 """Runs one pipeline on one session; started by :func:`qc_runner.process.process_session` in its own process.
 
-Usage: ``python -m qc_runner.child <pipeline> <session folder> <output folder>``. The pipeline's entry point writes
-``results.json`` and ``assets/`` directly into ``<output folder>``. An output folder given as a URL (``s3://...``) is
-opened as a ``UPath``.
+Usage: ``python -m qc_runner.child [--infer-version MODULE:FUNCTION --platform ID [--platforms YAML]] <pipeline>
+<session folder> <output folder>``. The pipeline's entry point writes ``results.json`` and ``assets/`` directly into
+``<output folder>``. An output folder given as a URL (``s3://...``) is opened as a ``UPath``.
+
+With ``--infer-version``, the session's acquisition version is read first, by calling ``FUNCTION(session folder)``
+(``FUNCTION`` may be dotted, ``module:object.method``). If the platform ``ID`` of the registry (``--platforms``, else
+``$QC_RUNNER_PLATFORMS_FILE``, else the packaged one) does not support it, the child prints
+``QC-RUNNER-UNSUPPORTED <version>`` on stdout and exits with code 3 without running the pipeline or writing anything.
+A version that cannot be inferred (None, or the inference raising) is unknown, and the pipeline runs.
 
 Any exception from the entry point is left to propagate: Python prints its traceback to stderr and exits with code 1,
 and the parent turns that into an ``error`` result.
@@ -23,6 +29,14 @@ from qc_runner.pipelines import Pipeline, load_pipelines
 
 EXTRA_PIPELINES_ENV = "QC_RUNNER_EXTRA_PIPELINES"
 UNKNOWN_PIPELINE = 2
+UNSUPPORTED_VERSION = 3
+UNSUPPORTED_MARKER = "QC-RUNNER-UNSUPPORTED"
+"""The stdout line ``QC-RUNNER-UNSUPPORTED <version>`` of a child that exits with ``UNSUPPORTED_VERSION``."""
+_OPTIONS = ("--infer-version", "--platform", "--platforms")
+_USAGE = (
+    "usage: python -m qc_runner.child [--infer-version MODULE:FUNCTION --platform ID [--platforms YAML]] "
+    "<pipeline> <session folder> <output folder>"
+)
 
 
 def _extra_pipelines(spec: str) -> dict[str, Pipeline]:
@@ -56,16 +70,58 @@ def _output(location: str) -> Any:
     return Path(location)
 
 
+def _split(args: list[str]) -> tuple[dict[str, str], list[str]] | None:
+    """Splits the options (each with a value) from the positional arguments; None if an option has no value."""
+    options: dict[str, str] = {}
+    positional: list[str] = []
+    index = 0
+    while index < len(args):
+        if args[index] in _OPTIONS:
+            if index + 1 >= len(args):
+                return None
+            options[args[index]] = args[index + 1]
+            index += 2
+        else:
+            positional.append(args[index])
+            index += 1
+    return options, positional
+
+
+def _unsupported_version(session: Path, inference: str, platform_id: str, platforms_file: str | None) -> str | None:
+    """The inferred version of the session if the platform does not support it, else None."""
+    from qc_runner.platforms import load_object, load_platforms
+
+    platform = load_platforms(platforms_file)[platform_id]
+    try:
+        version = load_object(inference)(session)
+    except Exception as error:
+        print(f"Could not infer the version of {session} ({type(error).__name__}: {error}).", file=sys.stderr)
+        return None
+    if version is None or not str(version).strip():
+        return None
+    version = str(version).strip()
+    return None if platform.is_supported(version) else version
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = sys.argv[1:] if argv is None else argv
-    if len(args) != 3:
-        print("usage: python -m qc_runner.child <pipeline> <session folder> <output folder>", file=sys.stderr)
+    split = _split(sys.argv[1:] if argv is None else argv)
+    if split is None or len(split[1]) != 3:
+        print(_USAGE, file=sys.stderr)
         return UNKNOWN_PIPELINE
-    name, session, output = args
+    options, (name, session, output) = split
+    inference = options.get("--infer-version")
+    if inference and not options.get("--platform"):
+        print("--infer-version needs --platform (whose supported versions apply).", file=sys.stderr)
+        return UNKNOWN_PIPELINE
     available = pipelines()
     if name not in available:
         print(f"Unknown pipeline '{name}'. Available: {', '.join(sorted(available)) or 'none'}.", file=sys.stderr)
         return UNKNOWN_PIPELINE
+    if inference:
+        version = _unsupported_version(Path(session), inference, options["--platform"], options.get("--platforms"))
+        if version is not None:
+            print(f"{UNSUPPORTED_MARKER} {version}", flush=True)
+            return UNSUPPORTED_VERSION
     available[name](Path(session), _output(output))
     return 0
 

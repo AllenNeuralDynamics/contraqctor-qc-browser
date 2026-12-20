@@ -101,8 +101,12 @@
     <span>contraqctor <b>{{ pins.contraqctor_version }}{% if pins.contraqctor_commit %} ({{ pins.contraqctor_commit }}){% endif %}</b></span>
   </div>
   {% if versions %}
-    {% if platform.version_column %}
+    {% if platform.version_code_name or platform.version_column %}
+    {% if platform.version_code_name %}
+    <p class="lead">Sessions by the {{ platform.name }} version they were acquired with, from the metadata's <span class="mono">{{ platform.version_code_name }}</span> code version{% if platform.version_inference %}, or read from the session by the runner when the metadata has none and it is unsupported{% endif %}.</p>
+    {% else %}
     <p class="lead">Sessions by the {{ platform.name }} version they were acquired with, from the session table's <span class="mono">{{ platform.version_column }}</span>.</p>
+    {% endif %}
     <div class="scroll"><table>
       <thead><tr><th>Acquired with</th><th class="n">Sessions</th><th>QC'd</th><th>This runner can read it</th></tr></thead>
       <tbody>

@@ -1,9 +1,10 @@
 """Command line entry point: ``qc-runner``.
 
-``qc-runner run`` reads the session table, leaves out the sessions already in the cache at ``<output>/cache``, runs
-the pipeline on each remaining one (writing ``results.json`` and ``assets/`` directly into ``<output>/<asset name>/``,
-the cache row's ``location`` being ``<asset name>``), and appends the results to the cache every ``--batch-size``
-sessions and at the end, so an interrupted pass loses at most one batch of cache rows.
+``qc-runner run`` finds the platform's sessions (in the metadata database, or a session table), leaves out the
+sessions already in the cache at ``<output>/cache``, runs the pipeline on each remaining one (writing ``results.json``
+and ``assets/`` directly into ``<output>/<asset name>/``, the cache row's ``location`` being ``<asset name>``), and
+appends the results to the cache every ``--batch-size`` sessions and at the end, so an interrupted pass loses at most
+one batch of cache rows.
 If a cache append fails the pass stops, and the sessions of that batch (whose results folders were already written)
 are not in the cache, so the next pass runs them again. After each append, and at the end, the cache is compacted
 when a table has more than ``--compact-parts`` parts.
@@ -18,18 +19,23 @@ the sessions that timed out or hit runner errors are listed for ``--retry``.
 The platform of the pass is the entry of the platform registry (``--platforms``, else ``$QC_RUNNER_PLATFORMS_FILE``,
 else the packaged ``platforms.yaml``) named by ``--platform``, or the one whose pipeline is ``--pipeline``, with the
 deployment values of the environment applied (``QC_RUNNER_<PLATFORM>_OUTPUT`` and so on, see :mod:`qc_runner.config`).
-``--session-table`` and ``--output`` default to the platform's. Its ``supported_versions`` rules leave out the sessions
-acquired with a version the pipeline cannot read (read from the table's ``version_column``); ``--include-unsupported``
-keeps them. A pipeline with no platform runs every session.
+``--output`` defaults to the platform's. The sessions are found through the platform's ``query`` hook; with
+``--session-table`` that table is read instead (the service's retry runs pass one). Its ``supported_versions`` rules
+leave out the sessions acquired with a version the pipeline cannot read; ``--include-unsupported`` keeps them. A
+session with no known version is run; when the platform has a ``version_inference``, the QC child first infers its
+version from the session, and if that is unsupported it runs nothing (no results folder, no cache row): the pass
+logs ``unsupported: <session_id> <version>`` and records it in ``<output>/cache/runner-unsupported.json``, whose
+versions later passes apply before leaving out unsupported sessions. A pipeline with no platform runs every session.
 
 Exit codes: 0 when the pass ran (even if sessions failed QC or some sessions could not be processed, as long as at
 least one session was processed or none was pending) or another pass holds the lock; 1 for a runner failure (unknown
-pipeline, unreadable session table or cache, an output that cannot be written, a cache write that fails,
-``MAX_CONSECUTIVE_RUNNER_ERRORS`` runner errors in a row, or runner errors with no session processed in the whole
-pass); 2 when no pipelines are installed.
+pipeline, a failed metadata query, an unreadable session table, cache or unsupported sidecar, an output that cannot
+be written, a cache write that fails, ``MAX_CONSECUTIVE_RUNNER_ERRORS`` runner errors in a row, or runner errors with
+no session processed in the whole pass); 2 when no pipelines are installed.
 """
 
 import argparse
+import dataclasses
 import datetime
 import logging
 import sys
@@ -53,6 +59,7 @@ from qc_runner.lock import LockLost, RunLock, probe, store_for
 from qc_runner.pipelines import ENTRY_POINT_GROUP, Pipeline, find_pipelines
 from qc_runner.platforms import ConfigError, Platform, filter_supported, load_platforms, platform_for
 from qc_runner.process import Processed, process_session
+from qc_runner.unsupported import add_unsupported, read_unsupported, with_unsupported
 
 logger = logging.getLogger(__name__)
 
@@ -95,7 +102,9 @@ def _parser() -> argparse.ArgumentParser:
     commands.add_parser("pipelines", help="list the installed QC pipelines", allow_abbrev=False)
     run = commands.add_parser("run", help="run a pipeline's QC on the sessions that have none yet", allow_abbrev=False)
     run.add_argument("--pipeline", required=True, help="entry point name of the pipeline to run")
-    run.add_argument("--session-table", help="URL or path of the session table (Parquet; default: the platform's)")
+    run.add_argument(
+        "--session-table", help="URL or path of a session table (Parquet) to read instead of the platform's query"
+    )
     run.add_argument(
         "--output", help="output root (s3:// URL or path; default: the platform's); the cache is <output>/cache"
     )
@@ -175,7 +184,7 @@ def _select(name: str) -> Pipeline | int:
 
 
 def _status(processed: Processed) -> str:
-    """The worst status among a session's results."""
+    """The worst status among a session's results (which an unsupported session does not have)."""
     summary = processed.results.summary
     for status in ("error", "failed", "warning"):
         if getattr(summary, status):
@@ -231,7 +240,7 @@ def _platform(args: argparse.Namespace) -> Platform | None | int:
 
 def _supported(args: argparse.Namespace, platform: Platform | None, rows: list[SessionRow]) -> list[SessionRow]:
     """Leaves out the sessions with an unsupported version, unless ``--include-unsupported``."""
-    if platform is None or args.include_unsupported or not platform.version_column:
+    if platform is None or args.include_unsupported:
         return rows
     kept, left_out = filter_supported(platform, rows)
     if left_out:
@@ -308,8 +317,8 @@ def _run(args: argparse.Namespace) -> int:
     if platform is not None:
         logger.info("Platform %s (%s).", platform.id, platform.name)
         args.output = args.output or platform.output
-        args.session_table = args.session_table or platform.session_table
-    # A platform's query may need no session table (a metadata DB query); without a platform, the table is read.
+    # A platform finds its sessions through its query (a metadata DB query needs no table); without one, the table
+    # is read.
     needed = ("output", "session_table") if platform is None else ("output",)
     missing = ["--" + option.replace("_", "-") for option in needed if not getattr(args, option)]
     if missing:
@@ -319,8 +328,12 @@ def _run(args: argparse.Namespace) -> int:
     try:
         if platform is None:
             table = read_session_table(args.session_table)
+        elif args.session_table:
+            table = read_session_table(dataclasses.replace(platform, session_table=args.session_table))
         else:
-            table = platform.read_sessions(args.session_table, with_version=not args.include_unsupported)
+            table = platform.read_sessions()
+        if platform is not None:
+            table = with_unsupported(table, read_unsupported(cache))
     except RuntimeError as error:
         print(error, file=sys.stderr)
         return RUNNER_FAILED
@@ -350,7 +363,7 @@ def _run(args: argparse.Namespace) -> int:
         selected = _selection(args, table, cache, platform)
         if isinstance(selected, int):
             return selected
-        return _pass(args, selected, cache, lock)
+        return _pass(args, selected, cache, lock, platform)
     finally:
         try:
             lock.release()
@@ -373,23 +386,47 @@ def _refresh(lock: RunLock, cache: str) -> bool:
     return True
 
 
-def _pass(args: argparse.Namespace, selected: list[tuple[SessionRow, Path]], cache: str, lock: RunLock) -> int:
+def _child_args(args: argparse.Namespace, platform: Platform | None, row: SessionRow) -> list[str]:
+    """The child's version inference options, for a session of unknown version on a platform that infers versions."""
+    if platform is None or not platform.version_inference or row.version is not None or args.include_unsupported:
+        return []
+    options = ["--infer-version", platform.version_inference, "--platform", platform.id]
+    return options + (["--platforms", str(Path(args.platforms).resolve())] if args.platforms else [])
+
+
+def _record_unsupported(cache: str, found: dict[str, str]) -> None:
+    """Records the sessions found unsupported in the sidecar; a failure is logged (they are inferred again)."""
+    try:
+        add_unsupported(cache, found)
+    except Exception:
+        logger.exception("Could not record %d unsupported sessions in %s.", len(found), cache)
+
+
+def _pass(
+    args: argparse.Namespace,
+    selected: list[tuple[SessionRow, Path]],
+    cache: str,
+    lock: RunLock,
+    platform: Platform | None = None,
+) -> int:
     """Processes the selected sessions, appending (and compacting) every batch; returns the exit code."""
     deadline = None if args.max_runtime is None else _clock() + args.max_runtime * 3600
     statuses: Counter[str] = Counter()
     runner_errors: list[str] = []
     timed_out: list[str] = []
+    unsupported: dict[str, str] = {}
     consecutive_errors = 0
     stopped = None
     for start in range(0, len(selected), args.batch_size):
         batch: list[Processed] = []
+        found: dict[str, str] = {}
         for row, path in selected[start : start + args.batch_size]:
             if deadline is not None and _clock() >= deadline:
                 stopped = "max-runtime"
                 logger.warning(
                     "--max-runtime of %g h reached: starting no new session (%d not started).",
                     args.max_runtime,
-                    len(selected) - statuses.total() - len(runner_errors),
+                    len(selected) - statuses.total() - len(runner_errors) - len(unsupported),
                 )
                 break
             try:
@@ -399,6 +436,7 @@ def _pass(args: argparse.Namespace, selected: list[tuple[SessionRow, Path]], cac
                     session_path=path,
                     output_root=args.output,
                     timeout_s=args.session_timeout,
+                    child_args=_child_args(args, platform, row),
                 )
             except Exception:
                 logger.exception(
@@ -414,6 +452,13 @@ def _pass(args: argparse.Namespace, selected: list[tuple[SessionRow, Path]], cac
                     break
                 continue
             consecutive_errors = 0
+            if processed.unsupported_version is not None:
+                found[row.session_id] = processed.unsupported_version
+                logger.info("unsupported: %s %s", row.session_id, processed.unsupported_version)
+                if not _refresh(lock, cache):
+                    _record_unsupported(cache, found)
+                    return RUNNER_FAILED
+                continue
             if processed.timed_out:
                 timed_out.append(row.session_id)
             status = _status(processed)
@@ -422,6 +467,9 @@ def _pass(args: argparse.Namespace, selected: list[tuple[SessionRow, Path]], cac
             batch.append(processed)
             if not _refresh(lock, cache):
                 return RUNNER_FAILED
+        if found:
+            _record_unsupported(cache, found)
+            unsupported.update(found)
         if batch:
             try:
                 _append(cache, batch)
@@ -445,6 +493,12 @@ def _pass(args: argparse.Namespace, selected: list[tuple[SessionRow, Path]], cac
         return RUNNER_FAILED
     counts = ", ".join(f"{count} {status}" for status, count in sorted(statuses.items())) or "none"
     logger.info("%d sessions processed (%s); %d runner errors.", statuses.total(), counts, len(runner_errors))
+    if unsupported:
+        logger.info(
+            "%d sessions left out: their inferred version is unsupported (%s).",
+            len(unsupported),
+            ", ".join(sorted(set(unsupported.values()))),
+        )
     if timed_out:
         logger.warning("Sessions that timed out (cached as errors): %s.", " ".join(timed_out))
     if runner_errors:
@@ -453,7 +507,7 @@ def _pass(args: argparse.Namespace, selected: list[tuple[SessionRow, Path]], cac
         logger.warning("To run them again: --retry %s", " ".join(timed_out + runner_errors))
     if stopped == "runner-errors":
         return RUNNER_FAILED
-    if runner_errors and not statuses.total():
+    if runner_errors and not statuses.total() and not unsupported:
         logger.error("No session could be processed in the whole pass; the runner itself is failing.")
         return RUNNER_FAILED
     return 0

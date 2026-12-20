@@ -505,3 +505,90 @@ def test_a_lock_taken_over_mid_batch_stops_the_pass_without_appending(run, out, 
     assert run("--batch-size", "10") == 1
 
     assert not (out / "cache" / "manifest.json").exists()
+
+
+# Discovery from the metadata database (a fake client, synthetic records) and inferred unsupported versions.
+
+DB_SESSIONS = ("900001_2026-01-05_10-00-00", "900002_2026-01-06_10-00-00")
+
+
+class FakeDbClient:
+    def __init__(self, records, error=None):
+        self.records = records
+        self.error = error
+
+    def retrieve_docdb_records(self, filter_query=None, projection=None, paginate_batch_size=None, **kwargs):
+        if self.error is not None:
+            raise self.error
+        return list(self.records)
+
+
+def _db_record(name: str, version: str | None) -> dict:
+    code = [{"name": "aind-behavior-vr-foraging", "version": version}] if version else []
+    return {
+        "name": name,
+        "location": f"s3://aind-open-data/{name}",
+        "acquisition": {"acquisition_start_time": f"{name[7:17]}T10:00:00Z", "data_streams": [{"code": code}]},
+    }
+
+
+@pytest.fixture
+def db(tmp_path, monkeypatch):
+    """A platform found in the metadata DB: one session with a version, one whose inferred version is unsupported."""
+    from aind_data_access_api import document_db
+
+    records = [_db_record(DB_SESSIONS[0], "1.3.6"), _db_record(DB_SESSIONS[1], None)]
+    client = FakeDbClient(records)
+    monkeypatch.setattr(document_db, "MetadataDbClient", lambda **kwargs: client)
+    raw = tmp_path / "dbraw"
+    for name in DB_SESSIONS:
+        (raw / name).mkdir(parents=True)
+    config = tmp_path / "platforms.yaml"
+    config.write_text(
+        "platforms:\n"
+        "  - id: db\n    name: DB\n    pipeline: writes\n    output: o\n"
+        "    query: qc_runner.discover:query_metadata_db\n"
+        "    acquisition_type: AindVrForaging\n"
+        "    version_code_name: aind-behavior-vr-foraging\n"
+        "    version_inference: fake_pipelines:infers_0_5_0\n"
+        "    supported_versions:\n"
+        "      - {versions: '>=0.6', label: 'Yes', supported: true}\n"
+        "      - {versions: '<0.6', label: 'No', supported: false}\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "dbout"
+
+    def run_db(*extra: str) -> int:
+        args = ["run", "--pipeline", "writes", "--platforms", str(config), "--output", str(output)]
+        return main([*args, "--mount", f"s3://aind-open-data/={raw}", *extra])
+
+    return client, output, run_db
+
+
+def test_cli_records_unsupported_and_skips_next_pass(db, monkeypatch, caplog):
+    from qc_runner.unsupported import read_unsupported
+
+    _, output, run_db = db
+    with caplog.at_level(logging.INFO, logger="qc_runner"):
+        assert run_db() == 0
+    cache = output / "cache"
+    assert read_unsupported(str(cache)) == {DB_SESSIONS[1]: "0.5.0"}
+    assert processed_session_ids(cache) == {DB_SESSIONS[0]}
+    assert not (output / DB_SESSIONS[1]).exists()
+    messages = [record.getMessage() for record in caplog.records]
+    assert f"unsupported: {DB_SESSIONS[1]} 0.5.0" in messages
+    assert not any("runner-error" in message for message in messages)
+    assert any("0 runner errors" in message for message in messages)
+
+    started = []
+    monkeypatch.setattr(cli, "process_session", lambda row, **kwargs: started.append(row.session_id))
+    assert run_db() == 0
+    assert started == []
+
+
+def test_query_failure_raises(db, capsys):
+    client, output, run_db = db
+    client.error = ConnectionError("the metadata DB is unreachable")
+    assert run_db() == 1
+    assert "the metadata DB is unreachable" in capsys.readouterr().err
+    assert not output.exists()

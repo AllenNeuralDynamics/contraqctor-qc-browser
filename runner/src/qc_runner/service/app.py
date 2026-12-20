@@ -167,7 +167,7 @@ class Service:
         ]
         if rerun:
             self.store.dequeue(platform.id, rerun)
-        if not platform.version_column:
+        if not platform.rules:
             return
         versions = unsupported_versions(platform, snapshot)
         if self.store.setting(platform.id, "versions.seeded") != "1":
@@ -543,6 +543,7 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
         return {
             "pins": service.pins(platform).as_json(),
             "version_column": platform.version_column,
+            "version_code_name": platform.version_code_name or None,
             "buckets": [bucket.as_json() for bucket in versions["buckets"]],
             "older_runner": {**versions["older"].as_json(), "queued": versions["older_queued"]},
             "queued": versions["queued"],

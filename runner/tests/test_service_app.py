@@ -302,7 +302,8 @@ def test_api_shapes(app):
     assert app.client.get("/api/p/vr-foraging/runs/42").status_code == 404
 
     versions = app.client.get("/api/p/vr-foraging/versions").json()
-    assert versions["version_column"] == "dataset_version"
+    assert versions["version_column"] is None
+    assert versions["version_code_name"] == "aind-behavior-vr-foraging"
     assert [(b["name"], b["sessions"], b["qc_done"], b["label"]) for b in versions["buckets"]] == [
         ("1.4", 1, 0, "Yes"),
         ("1.2 to 1.3", 3, 2, "Yes"),

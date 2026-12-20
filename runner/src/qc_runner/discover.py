@@ -1,8 +1,12 @@
-"""Working out which sessions to process: those in the session table that have no QC in the cache yet.
+"""Working out which sessions to process: those found for a platform that have no QC in the cache yet.
+
+Sessions are found through the platform's ``query`` hook, called as ``query(platform) -> list[SessionRow]``:
+:func:`query_metadata_db` finds them in the AIND metadata database by acquisition type, :func:`read_session_table`
+reads a Parquet session table.
 
 Rows that cannot be processed (no ``session_id``, no ``raw_s3_location``, or a location that is not under a
-mounted bucket) are dropped with a logged reason; they never stop a pass. A session table or a cache manifest
-that cannot be read raises a :class:`RuntimeError`, before anything is written.
+mounted bucket) are dropped with a logged reason; they never stop a pass. A query that fails, a session table or a
+cache manifest that cannot be read raises a :class:`RuntimeError`, before anything is written.
 """
 
 import datetime
@@ -12,13 +16,26 @@ import posixpath
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 from contraqctor.qc.results import read_manifest
 
+if TYPE_CHECKING:
+    from qc_runner.platforms import Platform
+
 logger = logging.getLogger(__name__)
+
+METADATA_DB_HOST = "api.allenneuraldynamics.org"
+METADATA_DB_COLLECTION = "data_assets"
+METADATA_DB_BATCH_SIZE = 2000
+METADATA_DB_PROJECTION = {
+    "name": 1,
+    "location": 1,
+    "acquisition.acquisition_start_time": 1,
+    "acquisition.data_streams.code": 1,
+}
 
 REQUIRED_COLUMNS = ("session_id", "raw_s3_location", "data_contract_version", "date")
 
@@ -33,7 +50,8 @@ class SessionRow:
     data_contract_version: str | None
     date: datetime.datetime | None
     version: str | None = None
-    """The acquisition version from the platform's ``version_column``, when the table was read with one."""
+    """The acquisition version: from the metadata's code entries, or the table's ``version_column``; None when
+    unknown."""
 
 
 def _as_path(location: Any) -> Any:
@@ -114,10 +132,12 @@ def _row(record: dict[str, Any], version_column: str | None = None) -> SessionRo
     )
 
 
-def read_session_table(url: str, version_column: str | None = None) -> list[SessionRow]:
-    """Reads the session table from an ``https://`` or ``s3://`` URL or a local path.
+def read_session_table(source: "Platform | str", version_column: str | None = None) -> list[SessionRow]:
+    """Reads a session table from an ``https://`` or ``s3://`` URL or a local path.
 
-    With ``version_column``, that column is read too (it is then required) and kept as each row's ``version``.
+    ``source`` is the URL, or a platform, whose ``session_table`` and ``version_column`` are then used (the
+    ``query(platform)`` hook signature). With ``version_column``, that column is read too (it is then required) and
+    kept as each row's ``version``.
 
     Rows without a ``session_id`` or a ``raw_s3_location`` are dropped, each logged at INFO with its reason and their
     count in one WARNING. Of rows sharing a ``session_id``, only the one with the newest ``date`` is kept.
@@ -125,6 +145,12 @@ def read_session_table(url: str, version_column: str | None = None) -> list[Sess
     Raises:
         RuntimeError: If the table cannot be read or lacks a required column; the message names the URL and the cause.
     """
+    if isinstance(source, str | os.PathLike):
+        url = str(source)
+    else:
+        url, version_column = source.session_table, source.version_column
+        if not url:
+            raise RuntimeError(f"Platform {source.id} has no session_table to read.")
     try:
         data = _as_path(url).read_bytes()
         parquet = pq.ParquetFile(pa.BufferReader(data))
@@ -141,6 +167,96 @@ def read_session_table(url: str, version_column: str | None = None) -> list[Sess
     dropped = len(records) - len(rows)
     if dropped:
         logger.warning("Dropped %d of %d session table rows that cannot be processed.", dropped, len(records))
+    return _newest_per_session(rows)
+
+
+def _code_version(acquisition: Mapping[str, Any], code_name: str) -> str | None:
+    """The ``version`` of the first ``acquisition.data_streams[*].code[*]`` entry named exactly ``code_name``."""
+    if not code_name:
+        return None
+    for stream in acquisition.get("data_streams") or []:
+        if not isinstance(stream, Mapping):
+            continue
+        for code in stream.get("code") or []:
+            if isinstance(code, Mapping) and code.get("name") == code_name:
+                version = code.get("version")
+                if version is not None and str(version).strip():
+                    return str(version).strip()
+    return None
+
+
+def _db_row(record: Mapping[str, Any], code_name: str) -> SessionRow | None:
+    """Returns a session row for a metadata record, or None after logging which field it lacks."""
+    name = record.get("name")
+    if not name or not str(name).strip():
+        logger.info("Skipping a metadata record with no name (location %r).", record.get("location"))
+        return None
+    name = str(name).strip()
+    location = record.get("location")
+    if not location or not str(location).strip():
+        logger.info("Skipping session %r: its metadata record has no location.", name)
+        return None
+    acquisition = record.get("acquisition") or {}
+    started = _date(acquisition.get("acquisition_start_time"))
+    if started is None:
+        logger.info(
+            "Skipping session %r: its acquisition.acquisition_start_time is missing or unreadable (%r).",
+            name,
+            acquisition.get("acquisition_start_time"),
+        )
+        return None
+    if "/" in name or "\\" in name or name.lower() in _RESERVED_ASSET_NAMES:
+        logger.info("Skipping session %r: its name cannot be used as a results folder.", name)
+        return None
+    return SessionRow(
+        session_id=name,
+        raw_s3_location=str(location).strip(),
+        asset_name=name,
+        data_contract_version=None,
+        date=started,
+        version=_code_version(acquisition, code_name),
+    )
+
+
+def metadata_db_client(database: str) -> Any:
+    """A client of the AIND metadata database's ``data_assets`` collection in ``database``."""
+    from aind_data_access_api.document_db import MetadataDbClient
+
+    return MetadataDbClient(host=METADATA_DB_HOST, database=database, collection=METADATA_DB_COLLECTION)
+
+
+def query_metadata_db(platform: "Platform", *, client: Any | None = None) -> list[SessionRow]:
+    """Finds the platform's raw sessions in the AIND metadata database by ``acquisition.acquisition_type``.
+
+    Each record's ``name`` is the session id and the asset name; its ``location`` is the raw S3 location, its
+    ``acquisition.acquisition_start_time`` the date, and the ``version`` of the ``acquisition.data_streams[*].code[*]``
+    entry named ``platform.version_code_name`` the version (None when there is none). Records lacking a name, a
+    location or a start time are skipped, each logged at INFO, their count in one WARNING.
+
+    Args:
+        platform: The platform; its ``acquisition_type``, ``metadata_db`` and ``version_code_name`` are used.
+        client: A ``MetadataDbClient``-like object; by default one for ``platform.metadata_db``.
+
+    Raises:
+        RuntimeError: If the query fails; the message names the database and the cause.
+    """
+    if not platform.acquisition_type:
+        raise RuntimeError(f"Platform {platform.id} has no acquisition_type to find its sessions by.")
+    query = {"data_description.data_level": "raw", "acquisition.acquisition_type": platform.acquisition_type}
+    try:
+        client = client if client is not None else metadata_db_client(platform.metadata_db)
+        records = client.retrieve_docdb_records(
+            filter_query=query, projection=METADATA_DB_PROJECTION, paginate_batch_size=METADATA_DB_BATCH_SIZE
+        )
+    except Exception as error:
+        raise RuntimeError(
+            f"Could not query the metadata database {platform.metadata_db} for {platform.acquisition_type} "
+            f"sessions: {_cause(error)}"
+        ) from error
+    rows = [row for row in (_db_row(record, platform.version_code_name) for record in records) if row is not None]
+    dropped = len(records) - len(rows)
+    if dropped:
+        logger.warning("Skipped %d of %d metadata records that cannot be processed.", dropped, len(records))
     return _newest_per_session(rows)
 
 

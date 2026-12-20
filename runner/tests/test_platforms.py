@@ -16,6 +16,7 @@ from qc_runner.platforms import (
     PLATFORMS_FILE_ENV,
     ConfigError,
     filter_supported,
+    load_object,
     load_platforms,
     minor_of,
     platform_for,
@@ -50,12 +51,16 @@ def test_the_packaged_config_has_vr_foraging_with_the_brief_rules():
     vrf = platforms["vr-foraging"]
     assert vrf.name == "VR Foraging"
     assert vrf.pipeline == "vr_foraging"
-    assert vrf.version_column == "dataset_version"
+    assert vrf.version_column is None
+    assert vrf.query == "qc_runner.discover:query_metadata_db"
+    assert vrf.session_table is None
     assert vrf.schedule is None  # the schedule is global (QC_RUNNER_SCHEDULE), applied by enabled_platforms
     assert vrf.acquisition_type == "AindVrForaging"
     assert vrf.metadata_db == "metadata_index_v2"
     assert vrf.version_code_name == "aind-behavior-vr-foraging"
-    assert vrf.version_inference == "aind_behavior_vr_foraging.data_contract.versions:infer_version"
+    # The package's ContractVersions object is ``data_contract.versions``; there is no ``versions`` module.
+    assert vrf.version_inference == "aind_behavior_vr_foraging.data_contract:versions.infer_version"
+    assert callable(load_object(vrf.version_inference))
     assert vrf.workers == 1
     assert "--max-runtime" not in vrf.run_args
     assert vrf.mounts == {"s3://aind-open-data/": "/mnt/aind-open-data"}

@@ -222,3 +222,44 @@ def test_freshness_allows_for_truncated_timestamps(tmp_path):
     assert FRESHNESS_TOLERANCE == datetime.timedelta(seconds=2)
     assert fresh is not None
     assert stale is None and "earlier run" in reason
+
+
+UNSUPPORTED = ["--infer-version", "fake_pipelines:infers_0_5_0", "--platform", "vr-foraging"]
+
+
+def test_child_exits_3_for_unsupported(session, tmp_path, monkeypatch, capsys):
+    monkeypatch.syspath_prepend(str(TESTS))
+    output = tmp_path / "out"
+    code = child.main([*UNSUPPORTED, "writes", str(session), str(output)])
+    assert code == 3
+    assert capsys.readouterr().out.splitlines() == ["QC-RUNNER-UNSUPPORTED 0.5.0"]
+    assert not (output / "results.json").exists()
+
+
+@pytest.mark.parametrize("inference", ["infers_1_3_6", "infers_nothing"])
+def test_child_runs_a_supported_or_unknown_inferred_version(session, tmp_path, monkeypatch, inference):
+    monkeypatch.syspath_prepend(str(TESTS))
+    output = tmp_path / "out"
+    args = ["--infer-version", f"fake_pipelines:{inference}", "--platform", "vr-foraging"]
+    assert child.main([*args, "writes", str(session), str(output)]) == 0
+    assert (output / "results.json").exists()
+
+
+def test_an_unsupported_inferred_version_writes_no_results(row, session, tmp_path):
+    processed = process_session(
+        row,
+        pipeline="writes",
+        session_path=session,
+        output_root=str(tmp_path / "out"),
+        timeout_s=60.0,
+        child_args=UNSUPPORTED,
+    )
+    assert processed.unsupported_version == "0.5.0"
+    assert processed.results is None
+    assert not (tmp_path / "out" / row.asset_name).exists()
+
+
+def test_a_pipeline_exiting_3_without_the_marker_is_an_error(row, session, tmp_path):
+    processed = run(row, session, tmp_path / "out", "exits")
+    assert processed.unsupported_version is None
+    only_error(processed)

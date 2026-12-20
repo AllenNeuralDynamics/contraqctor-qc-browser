@@ -1,3 +1,4 @@
+import dataclasses
 import datetime
 import json
 import logging
@@ -302,3 +303,126 @@ def test_date_values_become_midnight_utc(tmp_path):
     (row,) = read_session_table(str(path))
 
     assert row.date == datetime.datetime(2026, 1, 2, tzinfo=UTC)
+
+
+# Discovery in the metadata database, through a fake client (no network). Synthetic records only.
+
+
+class FakeClient:
+    """Records the query it is given and returns ``records``, or raises ``error``."""
+
+    def __init__(self, records=(), error: Exception | None = None, **kwargs):
+        self.records = list(records)
+        self.error = error
+        self.kwargs = kwargs
+        self.calls: list[dict] = []
+
+    def retrieve_docdb_records(self, filter_query=None, projection=None, paginate_batch_size=None, **kwargs):
+        self.calls.append(
+            {"filter_query": filter_query, "projection": projection, "paginate_batch_size": paginate_batch_size}
+        )
+        if self.error is not None:
+            raise self.error
+        return list(self.records)
+
+
+def _record(name="900001_2026-01-05_10-00-00", start="2026-01-05T10:00:00Z", code=None, location=True):
+    record = {"name": name, "acquisition": {"acquisition_start_time": start, "data_streams": [{"code": code or []}]}}
+    if location:
+        record["location"] = f"s3://aind-open-data/{name}"
+    return record
+
+
+def _db_platform(**changes):
+    from qc_runner.platforms import DEFAULT_CONFIG, load_platforms
+
+    base = load_platforms(DEFAULT_CONFIG)["vr-foraging"]
+    return dataclasses.replace(base, **changes)
+
+
+def test_query_maps_records():
+    from qc_runner.discover import query_metadata_db
+
+    code = [
+        {"name": "Aind.Behavior.VrForaging", "version": "1.3.6"},
+        {"name": "aind-behavior-vr-foraging", "version": "1.3.6"},
+    ]
+    client = FakeClient([_record(code=code)])
+    (row,) = query_metadata_db(_db_platform(), client=client)
+    assert row.session_id == row.asset_name == "900001_2026-01-05_10-00-00"
+    assert row.raw_s3_location == "s3://aind-open-data/900001_2026-01-05_10-00-00"
+    assert row.version == "1.3.6"
+    assert row.data_contract_version is None
+    assert row.date == datetime.datetime(2026, 1, 5, 10, tzinfo=UTC)
+    assert row.date.tzinfo is not None
+
+
+def test_query_filter_and_database(monkeypatch):
+    from aind_data_access_api import document_db
+
+    from qc_runner.discover import query_metadata_db
+
+    made: list[FakeClient] = []
+
+    def factory(**kwargs):
+        made.append(FakeClient([_record()], **kwargs))
+        return made[-1]
+
+    monkeypatch.setattr(document_db, "MetadataDbClient", factory)
+    assert len(query_metadata_db(_db_platform())) == 1
+    (client,) = made
+    assert client.kwargs["database"] == "metadata_index_v2"
+    assert client.kwargs["collection"] == "data_assets"
+    assert client.kwargs["host"] == "api.allenneuraldynamics.org"
+    (call,) = client.calls
+    assert call["filter_query"] == {
+        "data_description.data_level": "raw",
+        "acquisition.acquisition_type": "AindVrForaging",
+    }
+    assert set(call["projection"]) == {
+        "name",
+        "location",
+        "acquisition.acquisition_start_time",
+        "acquisition.data_streams.code",
+    }
+    assert call["paginate_batch_size"] == 2000
+
+
+def test_version_ignores_curricula_entries():
+    from qc_runner.discover import query_metadata_db
+
+    code = [{"name": "aind_behavior_vr_foraging_curricula.depletion", "version": "0.1.0"}]
+    (row,) = query_metadata_db(_db_platform(), client=FakeClient([_record(code=code)]))
+    assert row.version is None
+
+
+def test_query_skips_incomplete_records(caplog):
+    from qc_runner.discover import query_metadata_db
+
+    good = _record()
+    no_name = _record(name="900002_2026-01-06_10-00-00")
+    del no_name["name"]
+    no_location = _record(name="900003_2026-01-07_10-00-00", location=False)
+    no_start = _record(name="900004_2026-01-08_10-00-00", start=None)
+    client = FakeClient([good, no_name, no_location, no_start])
+    with caplog.at_level(logging.INFO, logger="qc_runner"):
+        rows = query_metadata_db(_db_platform(), client=client)
+    assert [row.session_id for row in rows] == [good["name"]]
+    assert "no name" in caplog.text
+    assert "900003_2026-01-07_10-00-00" in caplog.text and "location" in caplog.text
+    assert "900004_2026-01-08_10-00-00" in caplog.text and "acquisition_start_time" in caplog.text
+
+
+def test_query_errors_raise_a_runtime_error():
+    from qc_runner.discover import query_metadata_db
+
+    with pytest.raises(RuntimeError, match="metadata_index_v2"):
+        query_metadata_db(_db_platform(), client=FakeClient(error=ConnectionError("unreachable")))
+
+
+def test_read_session_table_takes_a_platform(tmp_path):
+    path = _write_table(tmp_path / "session.parquet", THREE)
+    platform = _db_platform(session_table=str(path), query="qc_runner.discover:read_session_table")
+    assert {row.session_id for row in platform.read_sessions()} == {
+        row.session_id for row in read_session_table(str(path))
+    }

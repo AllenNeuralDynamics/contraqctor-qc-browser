@@ -60,4 +60,4 @@ WORKDIR /app
 EXPOSE 8080
 # tini runs as PID 1: it forwards signals (docker stop) and reaps the processes the pipelines leave behind.
 ENTRYPOINT ["tini", "--", "/app/docker-entrypoint.sh"]
-CMD ["run", "--pipeline", "vr_foraging", "--session-table", "https://aind-scratch-data.s3.amazonaws.com/vr-foraging/vr-foraging-dataset/session.parquet", "--output", "s3://aind-scratch-data/vr-foraging/contraqctor-qc", "--mount", "s3://aind-open-data/=/mnt/aind-open-data"]
+CMD ["run", "--pipeline", "vr_foraging", "--output", "s3://aind-scratch-data/vr-foraging/contraqctor-qc", "--mount", "s3://aind-open-data/=/mnt/aind-open-data"]

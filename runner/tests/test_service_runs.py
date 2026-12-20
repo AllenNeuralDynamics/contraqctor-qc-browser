@@ -54,6 +54,21 @@ def test_log_parser_follows_a_pass():
     assert parser.last_error == "OSError: boom"
 
 
+def test_log_parser_counts_unsupported_sessions_apart_from_problems():
+    parser = LogParser()
+    lines = cli_output(
+        "2 sessions pending (2 in the table, 0 already processed); processing 2.",
+        "s1 passed passed=3 failed=0 warning=0 skipped=0 error=0",
+        "unsupported: s2 0.5.0",
+        "1 sessions processed (1 passed); 0 runner errors.",
+    )
+    for line in lines:
+        parser.feed(line)
+    assert parser.unsupported == {"s2": "0.5.0"}
+    assert parser.done == 2 and parser.processed == 1
+    assert parser.problems == 0 and parser.runner_errors == [] and parser.failing == []
+
+
 def test_log_parser_reads_a_dry_run_and_a_held_lock():
     parser = LogParser()
     for line in ["12 sessions pending; listing 2.\n", "a\t2026-01-01\ta\t/raw/a\n", "b\t-\tb\t/raw/b\n"]:
@@ -137,7 +152,8 @@ def test_retry_runs_only_the_failing_sessions(tmp_path):
     assert open(ids).read().split() == ["s3", "s4"]
     written = pq.read_table(table).to_pylist()
     assert sorted(item["session_id"] for item in written) == ["s3", "s4"]
-    assert {item["dataset_version"] for item in written} == {"1.3.2", "1.2.0"}
+    # The platform finds its sessions in the metadata DB (no version column): the retry run infers unknown versions.
+    assert "dataset_version" not in written[0]
     assert run.trigger == RETRY and run.failing_ids == []
     assert harness.manager.retry_ids("vr-foraging") == []
 
