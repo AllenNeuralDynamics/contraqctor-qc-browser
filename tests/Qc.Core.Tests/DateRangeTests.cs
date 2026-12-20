@@ -41,6 +41,7 @@ public class DateRangeTests
     {
         Assert.Equal(["today", "3d", "7d", "30d", null], DateRanges.Shown.Select(DateRanges.Token));
         Assert.Equal(["today", "last 3 days", "last week", "last month", "all time"], DateRanges.Shown.Select(DateRanges.Label));
+        Assert.Equal(["Today", "Last 3 days", "Last week", "Last month", "All time"], DateRanges.Shown.Select(DateRanges.Title));
         foreach (var range in DateRanges.Shown.Where(r => r != DateRange.All))
             Assert.Equal(range, DateRanges.Parse(DateRanges.Token(range)!));
         Assert.Null(DateRanges.Parse("1y"));

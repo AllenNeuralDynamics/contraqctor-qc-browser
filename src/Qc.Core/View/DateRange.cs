@@ -40,6 +40,13 @@ public static class DateRanges
         _ => null,
     };
 
+    /// <summary>The label of a preset in sentence case, as its button shows it ("Last week").</summary>
+    public static string Title(DateRange range)
+    {
+        var label = Label(range);
+        return char.ToUpperInvariant(label[0]) + label[1..];
+    }
+
     public static string Label(DateRange range) => range switch
     {
         DateRange.Today => "today",
