@@ -1,8 +1,9 @@
 """Command line entry point: ``qc-runner``.
 
 ``qc-runner run`` reads the session table, leaves out the sessions already in the cache at ``<output>/cache``, runs
-the pipeline on each remaining one (writing ``<output>/<asset name>/contraqctor_qc/``), and appends the results to
-the cache every ``--batch-size`` sessions and at the end, so an interrupted pass loses at most one batch of cache rows.
+the pipeline on each remaining one (writing ``results.json`` and ``assets/`` directly into ``<output>/<asset name>/``,
+the cache row's ``location`` being ``<asset name>``), and appends the results to the cache every ``--batch-size``
+sessions and at the end, so an interrupted pass loses at most one batch of cache rows.
 If a cache append fails the pass stops, and the sessions of that batch (whose results folders were already written)
 are not in the cache, so the next pass runs them again. After each append, and at the end, the cache is compacted
 when a table has more than ``--compact-parts`` parts.
@@ -35,7 +36,7 @@ from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 
-from contraqctor.qc.results import RESULTS_FOLDER, append_to_cache, compact_cache, read_manifest
+from contraqctor.qc.results import append_to_cache, compact_cache, read_manifest
 
 from qc_runner.child import extra_pipelines
 from qc_runner.discover import (
@@ -183,10 +184,7 @@ def _summary(processed: Processed) -> str:
 
 
 def _append(cache: str, batch: Sequence[Processed]) -> None:
-    entries = [
-        (item.results, item.row.session_id, item.row.asset_name, f"{item.row.asset_name}/{RESULTS_FOLDER}")
-        for item in batch
-    ]
+    entries = [(item.results, item.row.session_id, item.row.asset_name, item.row.asset_name) for item in batch]
     stem = append_to_cache(cache, entries)
     logger.info("Appended %d sessions to the cache (part %s).", len(entries), stem)
 

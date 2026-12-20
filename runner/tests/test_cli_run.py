@@ -104,10 +104,11 @@ def test_run_processes_pending_sessions_in_batches(run, out):
     assert processed_session_ids(cache) == {"s1", "s2", "s3"}
     rows = {row["session_id"]: row for row in sessions(cache)}
     assert rows["s1"]["asset_name"] == "a_1"
-    assert rows["s1"]["location"] == f"a_1/{RESULTS_FOLDER}"
+    assert rows["s1"]["location"] == "a_1"
     assert rows["s1"]["passed"] == 2 and rows["s1"]["failed"] == 1
     for day in (1, 2, 3):
-        assert (out / f"a_{day}" / RESULTS_FOLDER / "results.json").exists()
+        assert (out / f"a_{day}" / "results.json").exists()
+        assert not (out / f"a_{day}" / RESULTS_FOLDER).exists()
 
 
 def test_second_run_processes_nothing(run, out):

@@ -281,7 +281,7 @@ def test_api_shapes(app):
     assert status["running"] is None and status["retry_ids"] == ["s2"]
     assert status["backlog"] == {"sessions": 3}
     assert set(status["stats"]) == {"ready", "loading", "updated", "error"}
-    assert status["pins"]["contraqctor_commit"] == "283e3bc"
+    assert status["pins"]["contraqctor_commit"] == "bef36c5"
     assert datetime.datetime.fromisoformat(status["next_run"]).hour == 2
 
     backlog = app.client.get("/api/p/vr-foraging/backlog?per_page=2").json()

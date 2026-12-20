@@ -76,8 +76,10 @@ def test_pipeline_results_are_read_back(row, session, tmp_path):
     assert processed.results.summary.passed == 2
     assert processed.results.summary.failed == 1
     assert processed.results.summary.error == 0
-    folder = out / row.asset_name / RESULTS_FOLDER
+    folder = out / row.asset_name
     assert Path(processed.location) == folder
+    assert (folder / "results.json").exists()
+    assert not (folder / RESULTS_FOLDER).exists()
     assert read_results(folder) == processed.results
 
 
@@ -89,8 +91,8 @@ def test_url_output_root_is_written_through_upath(row, session, tmp_path):
 
     assert processed.results.summary.passed == 2
     assert processed.location.startswith("file://")
-    assert processed.location.endswith(f"{row.asset_name}/{RESULTS_FOLDER}")
-    assert (out / row.asset_name / RESULTS_FOLDER / "results.json").exists()
+    assert processed.location.endswith(f"/{row.asset_name}")
+    assert (out / row.asset_name / "results.json").exists()
 
 
 def test_raising_pipeline_gives_an_error_with_the_exception(row, session, tmp_path):
@@ -121,6 +123,18 @@ def test_pipeline_that_writes_nothing_gives_an_error(row, session, tmp_path):
     assert "no results" in entry.message
 
 
+def test_error_results_are_written_directly_into_the_asset_folder(row, session, tmp_path):
+    out = tmp_path / "out"
+
+    processed = run(row, session, out, "raises")
+
+    only_error(processed)
+    folder = out / row.asset_name
+    assert Path(processed.location) == folder
+    assert (folder / "results.json").exists()
+    assert not (folder / RESULTS_FOLDER).exists()
+
+
 def test_stale_results_are_not_taken_for_new_ones(row, session, tmp_path):
     out = tmp_path / "out"
     folder = Path(run(row, session, out, "writes").location)
@@ -135,7 +149,7 @@ def test_stale_results_are_not_taken_for_new_ones(row, session, tmp_path):
 
 def test_error_clears_stale_assets(row, session, tmp_path):
     out = tmp_path / "out"
-    stale = out / row.asset_name / RESULTS_FOLDER / "assets" / "old.png"
+    stale = out / row.asset_name / "assets" / "old.png"
     stale.parent.mkdir(parents=True)
     stale.write_bytes(b"old")
 

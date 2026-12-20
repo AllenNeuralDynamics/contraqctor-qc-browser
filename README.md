@@ -52,8 +52,8 @@ Every push to `main` publishes the app to GitHub Pages
 
 The runner produces the QC results the browser reads. Each pass reads the session table, leaves out the sessions
 already in the cache at `<output>/cache`, runs a contraqctor QC pipeline on each remaining raw session (read through a
-mount of its raw bucket), writes `<output>/<asset name>/` (`results.json` and `assets/`), and appends the results to the cache every
-`--batch-size` sessions. A session that fails QC is still a processed session; a session the runner could not process
+mount of its raw bucket), writes `results.json` and `assets/` directly into `<output>/<asset name>/` (the cache row's
+`location` is `<asset name>`), and appends the results to the cache every `--batch-size` sessions. A session that fails QC is still a processed session; a session the runner could not process
 stays out of the cache and is tried again on the next pass. After each append the cache is compacted once a table has
 more than `--compact-parts` parts. The exit code is non-zero only for a runner failure (an output it cannot write,
 5 runner errors in a row, or runner errors with no session processed in the whole pass), so a scheduler can alert on

@@ -1,7 +1,8 @@
 """Runs one pipeline on one session; started by :func:`qc_runner.process.process_session` in its own process.
 
 Usage: ``python -m qc_runner.child <pipeline> <session folder> <output folder>``. The pipeline's entry point writes
-``<output folder>/contraqctor_qc/``. An output folder given as a URL (``s3://...``) is opened as a ``UPath``.
+``results.json`` and ``assets/`` directly into ``<output folder>``. An output folder given as a URL (``s3://...``) is
+opened as a ``UPath``.
 
 Any exception from the entry point is left to propagate: Python prints its traceback to stderr and exits with code 1,
 and the parent turns that into an ``error`` result.

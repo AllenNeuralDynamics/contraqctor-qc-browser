@@ -1,7 +1,7 @@
 """Discovery of QC pipelines installed through the ``contraqctor.qc_pipelines`` entry point group.
 
-A pipeline is a callable ``run_qc(session, output)``: it reads the raw session folder ``session`` and writes a
-``contraqctor_qc/`` folder under ``output``.
+A pipeline is a callable ``run_qc(session, output)``: it reads the raw session folder ``session`` and writes
+``results.json`` and ``assets/`` directly into the folder ``output``.
 
 An entry point that fails to load (for example a missing dependency) never stops discovery: it is logged, left
 out of the pipelines, and returned by :func:`find_pipelines` next to the ones that loaded.

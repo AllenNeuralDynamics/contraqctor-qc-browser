@@ -6,7 +6,14 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from contraqctor.qc.results import ResultsFile, append_to_cache, compact_cache
+from contraqctor.qc.results import (
+    ResultsFile,
+    append_to_cache,
+    build_cache,
+    compact_cache,
+    read_manifest,
+    write_results,
+)
 
 from qc_runner.discover import (
     SessionRow,
@@ -72,9 +79,23 @@ def _results_file(created: datetime.datetime) -> ResultsFile:
 
 
 def _cache_with(cache: Path, *session_ids: str) -> Path:
-    entries = [(_results_file(_day(5)), sid, f"asset_{sid}", f"asset_{sid}/contraqctor_qc") for sid in session_ids]
+    entries = [(_results_file(_day(5)), sid, f"asset_{sid}", f"asset_{sid}") for sid in session_ids]
     append_to_cache(cache, entries)
     return cache
+
+
+def test_sessions_cached_from_flat_results_folders_are_processed(tmp_path):
+    output = tmp_path / "out"
+    for asset in ("a_1", "a_2"):
+        write_results({}, output / asset)
+        assert (output / asset / "results.json").exists()
+    cache = output / "cache"
+
+    build_cache([output / "a_1", output / "a_2"], cache)
+
+    assert processed_session_ids(cache) == {"a_1", "a_2"}
+    rows = pq.read_table(cache / read_manifest(cache)["tables"]["sessions"][0]).to_pylist()
+    assert {row["asset_name"]: row["location"] for row in rows} == {"a_1": "a_1", "a_2": "a_2"}
 
 
 def test_read_session_table_reads_rows(tmp_path):

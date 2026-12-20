@@ -18,9 +18,9 @@ MOUNT = "s3://aind-open-data/"
 PINS = Pins(
     pipeline_package="aind-behavior-vr-foraging",
     pipeline_version="1.4.2",
-    pipeline_commit="9d6dcb8",
+    pipeline_commit="0894ea4",
     contraqctor_version="0.6.1",
-    contraqctor_commit="283e3bc",
+    contraqctor_commit="bef36c5",
     contract_name="VrForagingDataset",
     contract_version="1.0.0",
     runner_commit="abc1234",
@@ -83,10 +83,7 @@ def write_cache(cache: Path, entries: list[tuple[str, datetime.datetime, str]]) 
     """Appends ``(session_id, created, contraqctor_version)`` entries to a cache, one part per call."""
     append_to_cache(
         cache,
-        [
-            (results_file(created, version), sid, f"a_{sid}", f"a_{sid}/contraqctor_qc")
-            for sid, created, version in entries
-        ],
+        [(results_file(created, version), sid, f"a_{sid}", f"a_{sid}") for sid, created, version in entries],
     )
     return cache
 

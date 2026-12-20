@@ -1,9 +1,10 @@
 """Running one session's QC in a subprocess with a timeout.
 
-Whatever the pipeline does (raise, exit, hang or write nothing), the session ends up with a ``contraqctor_qc`` folder:
-when the subprocess does not leave fresh results, the runner writes one holding a single ``error`` result (group
-``"runner"``) with the reason and the tail of the subprocess's stderr. Only a failure to write or read that folder
-itself (for example the output bucket being unreachable) raises.
+Whatever the pipeline does (raise, exit, hang or write nothing), the session ends up with a results folder,
+``<output>/<asset name>/`` holding ``results.json`` and ``assets/``: when the subprocess does not leave fresh results,
+the runner writes one holding a single ``error`` result (group ``"runner"``) with the reason and the tail of the
+subprocess's stderr. Only a failure to write or read that folder itself (for example the output bucket being
+unreachable) raises.
 """
 
 import datetime
@@ -18,7 +19,7 @@ from pathlib import Path
 from typing import IO, Any
 
 from contraqctor.qc.base import Result, Status
-from contraqctor.qc.results import RESULTS_FOLDER, ResultsFile, read_results, write_results
+from contraqctor.qc.results import ResultsFile, read_results, write_results
 
 from qc_runner.discover import SessionRow, _as_path
 
@@ -41,8 +42,8 @@ class QCProcessError(Exception):
 
 @dataclass
 class Processed:
-    """A processed session: its row, the URL of its ``contraqctor_qc`` folder, the results read from it, and whether
-    its QC process timed out."""
+    """A processed session: its row, the URL of its results folder (``<output>/<asset name>``), the results read
+    from it, and whether its QC process timed out."""
 
     row: SessionRow
     location: str
@@ -111,7 +112,7 @@ def _fresh_results(folder: Any, since: datetime.datetime) -> tuple[ResultsFile |
 
 
 def _write_error(output: Any, message: str, traceback: str) -> None:
-    """Writes a ``contraqctor_qc`` folder with one ``error`` result, replacing any earlier results and assets."""
+    """Writes ``output`` as a results folder with one ``error`` result, replacing any earlier results and assets."""
     result = Result(
         status=Status.ERROR,
         result=None,
@@ -132,7 +133,8 @@ def process_session(
     Runs ``python -m qc_runner.child <pipeline> <session_path> <output_root>/<asset_name>``, killing it (and, on POSIX,
     the processes it started) after ``timeout_s`` seconds. On Windows a timeout kills only the direct child: processes
     the pipeline started itself may outlive it. If it times out, exits non-zero, or exits without writing
-    fresh results, a results folder with one ``error`` result is written in their place.
+    fresh results, a results folder with one ``error`` result is written in their place. The pipeline writes
+    ``results.json`` and ``assets/`` directly into ``<output_root>/<asset_name>``.
 
     Args:
         row: The session.
@@ -142,15 +144,14 @@ def process_session(
         timeout_s: Seconds the subprocess may run.
 
     Returns:
-        The session, the URL of its ``contraqctor_qc`` folder and the results read back from it.
+        The session, the URL of its results folder (``<output_root>/<asset_name>``) and the results read back from it.
 
     Raises:
         Exception: Only if the error results folder cannot be written or no results can be read back.
     """
-    output = _as_path(output_root) / row.asset_name
-    folder = output / RESULTS_FOLDER
+    folder = _as_path(output_root) / row.asset_name
     started = datetime.datetime.now(datetime.UTC)
-    code, stderr = _run_child(pipeline, session_path, str(output), timeout_s)
+    code, stderr = _run_child(pipeline, session_path, str(folder), timeout_s)
     message = None
     if code is None:
         message = f"The QC process timed out after {timeout_s:g} s."
@@ -163,5 +164,5 @@ def process_session(
             return Processed(row=row, location=str(folder), results=results)
         message = f"The QC process exited with code 0 but wrote no results: {reason}"
     logger.warning("Session %s (%s): %s", row.session_id, pipeline, message)
-    _write_error(output, message, stderr)
+    _write_error(folder, message, stderr)
     return Processed(row=row, location=str(folder), results=read_results(folder), timed_out=code is None)
