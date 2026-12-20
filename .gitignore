@@ -12,10 +12,8 @@ __pycache__/
 .ruff_cache/
 .superpowers/
 
-# vendored by scripts/vendor-duckdb.mjs (large, not committed)
+# vendored by scripts/vendor-duckdb.mjs (large, not committed; its package-lock.json is)
 tools/duckdb/node_modules/
-tools/duckdb/package-lock.json
 
-# vendored by scripts/vendor-monty.mjs (large, not committed)
+# vendored by scripts/vendor-monty.mjs (large, not committed; its package-lock.json is)
 tools/monty/node_modules/
-tools/monty/package-lock.json
