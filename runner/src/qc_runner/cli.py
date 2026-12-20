@@ -10,9 +10,9 @@ when a table has more than ``--compact-parts`` parts.
 Before the pass, a probe object is written to and deleted from ``<output>/cache``, and the run lock
 ``<output>/cache/runner.lock`` is taken. If another pass holds the lock (its heartbeat is newer than
 ``--lock-stale-after``), the pass does nothing and exits 0; an older lock is taken over. The heartbeat is refreshed
-after each batch and the lock is released at the end. With ``--max-runtime``, no session is started once that many
-hours have passed; the pass then appends what it processed, compacts and exits. At the end, the sessions that timed
-out or hit runner errors are listed for ``--retry``.
+after each session and each batch, and the lock is released at the end. With ``--max-runtime``, no session is
+started once that many hours have passed; the pass then appends what it processed, compacts and exits. At the end,
+the sessions that timed out or hit runner errors are listed for ``--retry``.
 
 Exit codes: 0 when the pass ran (even if sessions failed QC or some sessions could not be processed, as long as at
 least one session was processed or none was pending) or another pass holds the lock; 1 for a runner failure (unknown
@@ -251,6 +251,21 @@ def _run(args: argparse.Namespace) -> int:
             logger.exception("Could not release the run lock in %s.", cache)
 
 
+def _refresh(lock: RunLock, cache: str) -> bool:
+    """Refreshes the lock's heartbeat; returns False if another pass took the lock over (the pass must stop).
+
+    A heartbeat that cannot be written is logged and the pass goes on: the next refresh tries again.
+    """
+    try:
+        lock.refresh()
+    except LockLost as error:
+        logger.error("%s Stopping the pass.", error)
+        return False
+    except Exception:
+        logger.exception("Could not refresh the heartbeat of the run lock in %s.", cache)
+    return True
+
+
 def _pass(args: argparse.Namespace, selected: list[tuple[SessionRow, Path]], cache: str, lock: RunLock) -> int:
     """Processes the selected sessions, appending (and compacting) every batch; returns the exit code."""
     deadline = None if args.max_runtime is None else _clock() + args.max_runtime * 3600
@@ -284,6 +299,8 @@ def _pass(args: argparse.Namespace, selected: list[tuple[SessionRow, Path]], cac
                 )
                 runner_errors.append(row.session_id)
                 consecutive_errors += 1
+                if not _refresh(lock, cache):
+                    return RUNNER_FAILED
                 if consecutive_errors >= MAX_CONSECUTIVE_RUNNER_ERRORS:
                     stopped = "runner-errors"
                     logger.error("%d runner errors in a row; stopping the pass.", consecutive_errors)
@@ -296,6 +313,8 @@ def _pass(args: argparse.Namespace, selected: list[tuple[SessionRow, Path]], cac
             statuses[status] += 1
             logger.info("%s %s %s", row.session_id, status, _summary(processed))
             batch.append(processed)
+            if not _refresh(lock, cache):
+                return RUNNER_FAILED
         if batch:
             try:
                 _append(cache, batch)
@@ -308,13 +327,8 @@ def _pass(args: argparse.Namespace, selected: list[tuple[SessionRow, Path]], cac
             except Exception:
                 logger.exception("Could not compact the cache %s.", cache)
                 return RUNNER_FAILED
-        try:
-            lock.refresh()
-        except LockLost as error:
-            logger.error("%s Stopping the pass.", error)
+        if not _refresh(lock, cache):
             return RUNNER_FAILED
-        except Exception:
-            logger.exception("Could not refresh the heartbeat of the run lock in %s.", cache)
         if stopped:
             break
     try:

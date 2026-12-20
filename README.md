@@ -60,7 +60,7 @@ logged as a `--retry ...` line.
 Before it starts, a pass writes and deletes a probe object under `<output>/cache/` (and exits 1 if it cannot), then
 takes the run lock `<output>/cache/runner.lock`, a small JSON file with the host, pid, start time and heartbeat time of
 the pass. The lock is created only if absent (a conditional `PutObject` on S3), its heartbeat is refreshed after each
-batch, and it is deleted at the end. If another pass holds it, with a heartbeat newer than `--lock-stale-after`
+session and each batch, and it is deleted at the end. If another pass holds it, with a heartbeat newer than `--lock-stale-after`
 (default 6 hours), the new pass logs that and exits 0 without doing anything; an older lock is taken over with a
 warning. `--max-runtime <hours>` stops a pass from starting new sessions after that long; it then appends what it
 processed, compacts and exits.

@@ -15,7 +15,7 @@ from contraqctor.qc.results import RESULTS_FOLDER, read_manifest
 from qc_runner import child, cli
 from qc_runner.cli import main
 from qc_runner.discover import processed_session_ids
-from qc_runner.lock import LOCK_FILE, RunLock, store_for
+from qc_runner.lock import LOCK_FILE, LockLost, RunLock, store_for
 
 TESTS = Path(__file__).parent
 UTC = datetime.UTC
@@ -356,7 +356,7 @@ def test_the_heartbeat_is_refreshed_after_each_batch(run, out, monkeypatch):
 
     assert run("--batch-size", "1") == 0
 
-    assert len(refreshes) == 3
+    assert len(refreshes) == 6  # after each of the three sessions and after each of the three batches
 
 
 def test_max_runtime_starts_no_new_session_then_appends_and_exits(run, out, monkeypatch, caplog):
@@ -468,3 +468,39 @@ def test_durations_must_be_positive(run, option, value):
         run(option, value)
 
     assert exc.value.code != 0
+
+
+def test_the_heartbeat_is_refreshed_after_each_session(run, monkeypatch):
+    refreshes = []
+    real = RunLock.refresh
+    real_process = cli.process_session
+
+    def refresh(self):
+        refreshes.append(len(processed))
+        real(self)
+
+    processed = []
+
+    def recording(row, **kwargs):
+        processed.append(row.session_id)
+        if row.session_id == "s2":
+            raise OSError("unreachable")
+        return real_process(row, **kwargs)
+
+    monkeypatch.setattr(RunLock, "refresh", refresh)
+    monkeypatch.setattr(cli, "process_session", recording)
+
+    assert run("--batch-size", "10") == 0
+
+    assert refreshes == [1, 2, 3, 3]  # after each session (including the runner error), then after the batch
+
+
+def test_a_lock_taken_over_mid_batch_stops_the_pass_without_appending(run, out, monkeypatch):
+    def lost(self):
+        raise LockLost("taken over")
+
+    monkeypatch.setattr(RunLock, "refresh", lost)
+
+    assert run("--batch-size", "10") == 1
+
+    assert not (out / "cache" / "manifest.json").exists()
