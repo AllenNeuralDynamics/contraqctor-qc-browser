@@ -44,28 +44,46 @@ class CachedSession:
     error: int = 0
 
 
-def read_cache_sessions(cache_root: Any) -> dict[str, CachedSession]:
-    """The latest row (greatest ``created``) of each session in the cache; empty when there is no cache yet.
+def cache_parts(cache_root: Any) -> tuple[Any, dict[str, list[str]]]:
+    """The cache folder as a path and the parts of each of its tables (none when there is no cache yet).
 
     Raises:
-        RuntimeError: If the manifest or a part listed in it cannot be read.
+        RuntimeError: If the manifest cannot be read.
     """
     root = _as_path(cache_root)
     try:
         manifest = read_manifest(root)
     except Exception as error:
         raise RuntimeError(f"Could not read the cache manifest in {cache_root}: {error}") from error
+    return root, manifest["tables"]
+
+
+def read_cache_part(root: Any, part: str, columns: Iterable[str]) -> pa.Table:
+    """The ``columns`` of one cache part that it has (older parts may lack some).
+
+    Raises:
+        RuntimeError: If the part cannot be read.
+    """
+    try:
+        path = root
+        for component in part.split("/"):
+            path = path / component
+        parquet = pq.ParquetFile(pa.BufferReader(path.read_bytes()))
+        return parquet.read(columns=[name for name in columns if name in parquet.schema_arrow.names])
+    except Exception as error:
+        raise RuntimeError(f"Could not read the cache part {part} in {root}: {error}") from error
+
+
+def read_cache_sessions(cache_root: Any) -> dict[str, CachedSession]:
+    """The latest row (greatest ``created``) of each session in the cache; empty when there is no cache yet.
+
+    Raises:
+        RuntimeError: If the manifest or a part listed in it cannot be read.
+    """
+    root, tables = cache_parts(cache_root)
     latest: dict[str, CachedSession] = {}
-    for part in manifest["tables"]["sessions"]:
-        try:
-            path = root
-            for component in part.split("/"):
-                path = path / component
-            parquet = pq.ParquetFile(pa.BufferReader(path.read_bytes()))
-            columns = [name for name in CACHE_COLUMNS if name in parquet.schema_arrow.names]
-            records = parquet.read(columns=columns).to_pylist()
-        except Exception as error:
-            raise RuntimeError(f"Could not read the cache part {part} in {cache_root}: {error}") from error
+    for part in tables["sessions"]:
+        records = read_cache_part(root, part, CACHE_COLUMNS).to_pylist()
         for record in records:
             session_id = record.get("session_id")
             if not session_id:

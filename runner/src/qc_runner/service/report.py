@@ -376,10 +376,12 @@ class Reporter:
     def local(self, at: datetime.datetime) -> datetime.datetime:
         return at.astimezone(self.tz) if self.tz is not None else at.astimezone()
 
-    def build(self, platform_id: str, at: datetime.datetime) -> DailyReport | None:
-        """The report of a platform at ``at``, or None when its sessions could never be read."""
+    def build(self, platform_id: str, at: datetime.datetime, snapshot: Snapshot | None = None) -> DailyReport | None:
+        """The report of a platform at ``at`` (from ``snapshot``, else a fresh one), or None when its sessions could
+        never be read."""
         platform = self.platforms[platform_id]
-        snapshot = self.snapshots.load(platform_id)
+        if snapshot is None:
+            snapshot = self.snapshots.load(platform_id)
         if snapshot is None or snapshot.error is not None:
             snapshot = self.snapshots.last_good(platform_id)
         if snapshot is None:

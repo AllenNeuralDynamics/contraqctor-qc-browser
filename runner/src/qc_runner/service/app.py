@@ -26,6 +26,8 @@ from qc_runner.config import Config, enabled_platforms
 from qc_runner.platforms import ConfigError, Platform, config_path, load_platforms
 from qc_runner.service import views
 from qc_runner.service.events import Events
+from qc_runner.service.mcp_server import create_mcp
+from qc_runner.service.mcp_tools import Tools
 from qc_runner.service.notify import Notifier
 from qc_runner.service.pins import Pins, runner_pins
 from qc_runner.service.report import VERSIONS_BASELINE, Reporter, known_versions
@@ -307,6 +309,8 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
     settings = settings or Settings()
     settings.check()
     service = Service(settings, **overrides)
+    trusted = settings.trusted_hosts()
+    mcp = create_mcp(Tools(service), trusted)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -314,8 +318,13 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
             service.snapshots.refresh(platform_id)
         if settings.scheduler:
             service.scheduler.start()
-        yield
-        service.scheduler.stop()
+        try:
+            # The MCP endpoint is routed inside the mounted app, whose lifespan never runs: its session manager runs
+            # here.
+            async with mcp.run():
+                yield
+        finally:
+            service.scheduler.stop()
 
     base = settings.base_path
     # ``root`` carries the lifespan, the host guard and the redirects outside the prefix; ``app`` holds every route
@@ -324,7 +333,7 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
     root.state.service = service
     app = FastAPI(title="contraqctor runner", docs_url="/api/docs", redoc_url=None)
     app.state.service = service
-    trusted = settings.trusted_hosts()
+    root.state.mcp = mcp
 
     @root.middleware("http")
     async def guard(request: Request, call_next):
@@ -339,6 +348,8 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
         return response
 
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+    # Read-only MCP endpoint at {base}/mcp, behind the host guard like every page.
+    app.router.add_route("/mcp", mcp.app, include_in_schema=False)
     templates = Jinja2Templates(directory=HERE / "templates")
     env = templates.env
     env.globals.update(
