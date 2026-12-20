@@ -1,0 +1,197 @@
+@using Qc.Core.Insights
+@using Qc.Core.View
+@using Qc.Data.Cache
+@using static Qc.App.Components.Viz
+@inject InsightsClient Insights
+@inject Qc.App.Services.AppState State
+
+@*
+    View 1, rig health over time: a heatmap of rigs by weeks (days for a range of at most 31 days), each cell the share
+    of the rig's sessions with a failed or error result. From the sessions table only. A cell opens the matrix at that
+    rig and week, failing rows only.
+*@
+<section class="panel insight rig-health" aria-labelledby="rig-health-title">
+    <div class="i-head">
+        <h2 id="rig-health-title">rig health over time</h2>
+        <p class="i-sub">Share of each rig's sessions with a failed or error result, per @(byDay ? "day" : "week"). Rigs with the worst newest @(byDay ? "day" : "week") come first.</p>
+    </div>
+
+    @if (error is not null)
+    {
+        <p class="msg error">@error</p>
+    }
+    else if (health is null)
+    {
+        <p class="empty loading">reading sessions…</p>
+    }
+    else if (counts.Total == 0)
+    {
+        <p class="empty">No sessions match these filters. Remove a filter chip or pick a longer date range.</p>
+    }
+    else if (health.Rows.Count == 0)
+    {
+        <p class="empty">None of these @Count(counts.Total, "session", "sessions") has both a rig and a date, so there is nothing to place on the grid.</p>
+    }
+    else
+    {
+        <p class="i-cap">@Cap()</p>
+        <div class="heat-scroll" tabindex="-1">
+            <div class="heat-line heat-top">
+                <div class="heat-corner">rig</div>
+                <svg class="heat-cols" width="@F(GridWidth)" height="@F(HeadHeight)" aria-hidden="true">
+                    @for (var i = 0; i < health.Columns.Count; i++)
+                    {
+                        var x = i * Pitch + Cell / 2;
+                        <g><text transform="translate(@F(x), @F(HeadHeight - 4)) rotate(-55)">@Short(health.Columns[i])</text></g>
+                    }
+                </svg>
+            </div>
+            <div class="heat-line">
+                <svg class="heat-labels" width="@LabelWidth" height="@F(GridHeight)" aria-hidden="true">
+                    @for (var r = 0; r < health.Rows.Count; r++)
+                    {
+                        <g><text x="@(LabelWidth - 8)" y="@F(r * RowPitch + RowHeight / 2)" dy="0.32em" text-anchor="end">@health.Rows[r].Rig</text></g>
+                    }
+                </svg>
+                <svg class="heat" width="@F(GridWidth)" height="@F(GridHeight)" role="group" aria-label="@Summary()">
+                    @for (var r = 0; r < health.Rows.Count; r++)
+                    {
+                        var row = health.Rows[r];
+                        @for (var i = 0; i < row.Cells.Count; i++)
+                        {
+                            var x = i * Pitch;
+                            var y = r * RowPitch;
+                            if (row.Cells[i] is { } cell)
+                            {
+                                var start = health.Columns[i];
+                                var tip = Tip(row.Rig, start, cell);
+                                <a href="@State.MatrixLink(InsightLinks.RigCell(Query, row.Rig, start, health.End(start)))" data-tip="@tip" aria-label="@tip">
+                                    <rect class="hc" x="@F(x)" y="@F(y)" width="@Cell" height="@RowHeight" rx="2" fill="@Share(cell.Rate)" />
+                                </a>
+                            }
+                            else
+                            {
+                                <rect class="hc-empty" x="@F(x + 0.5)" y="@F(y + 0.5)" width="@(Cell - 1)" height="@(RowHeight - 1)" rx="2" />
+                            }
+                        }
+                    }
+                </svg>
+            </div>
+        </div>
+        <div class="i-legend" aria-label="legend">
+            <span class="l-title">sessions failing</span>
+            @foreach (var (_, color, label) in Shares)
+            {
+                <span><span class="sw" style="background: @color"></span>@label</span>
+            }
+            <span><span class="sw sw-none"></span>no sessions</span>
+        </div>
+        @if (Notes() is { Length: > 0 } notes)
+        {
+            <p class="i-note">@notes</p>
+        }
+        <details class="as-table">
+            <summary>as a table</summary>
+            <div class="table-scroll">
+                <table class="i-table">
+                    <thead>
+                        <tr>
+                            <th scope="col">rig</th>
+                            @foreach (var column in health.Columns)
+                            {
+                                <th scope="col">@Day(column)</th>
+                            }
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var row in health.Rows)
+                        {
+                            <tr>
+                                <th scope="row">@row.Rig</th>
+                                @foreach (var cell in row.Cells)
+                                {
+                                    <td>@(cell is null ? "" : $"{cell.K}/{cell.N}")</td>
+                                }
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            <p class="hint">Each cell is failing sessions / sessions.</p>
+        </details>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public MatrixQuery Query { get; set; } = MatrixQuery.Default;
+
+    [Parameter] public DateOnly Today { get; set; }
+
+    private const int Cell = 24, Gap = 2, Pitch = Cell + Gap, RowHeight = 18, RowPitch = RowHeight + Gap, LabelWidth = 110;
+    private const double HeadHeight = 46;
+
+    private RigHealth? health;
+    private SessionCounts counts = SessionCounts.None;
+    private bool byDay;
+    private string? error;
+    private string? loaded;
+    private int loadId;
+
+    private double GridWidth => Math.Max(1, health!.Columns.Count * Pitch - Gap);
+
+    private double GridHeight => Math.Max(1, health!.Rows.Count * RowPitch - Gap);
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var view = Query.ToQueryString() + "|" + Today;
+        if (view == loaded) return;
+        loaded = view;
+        var id = ++loadId;
+        (health, error) = (null, null);
+        try
+        {
+            var (from, to) = Query.Days(Today);
+            byDay = RigHealth.UseDays(from, to);
+            var filter = Query.ToFilter(Qc.App.Services.AppState.Zone, Today);
+            var offset = Qc.App.Services.AppState.OffsetSeconds;
+            var read = await Insights.CountsAsync(filter, offset) ?? SessionCounts.None;
+            var buckets = read.Total == 0 ? [] : await Insights.RigHealthAsync(filter, byDay, offset) ?? [];
+            if (id != loadId) return;
+            counts = read;
+            health = RigHealth.Build(buckets, byDay, byDay ? from : null, byDay ? to : null);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            if (id == loadId) error = e.Message;
+        }
+    }
+
+    private string Cap()
+    {
+        var unit = byDay ? "days" : "weeks";
+        var shown = health!.Columns.Count;
+        var span = counts.FirstDay is { } first && counts.LastDay is { } last
+            ? byDay ? last.DayNumber - first.DayNumber + 1 : (InsightSql.WeekOf(last).DayNumber - InsightSql.WeekOf(first).DayNumber) / 7 + 1
+            : shown;
+        var cap = byDay ? InsightCaps.RigDays : InsightCaps.RigWeeks;
+        var what = span > cap ? $"the newest {cap} of {span} {unit} with sessions in the filter" : $"{shown} {unit}";
+        return $"{Count(counts.Total, "session", "sessions")} · {health.Rows.Count} rigs · {what} · from the sessions table";
+    }
+
+    private string Notes()
+    {
+        var parts = new List<string>();
+        if (counts.NoRig > 0) parts.Add($"{Count(counts.NoRig, "session", "sessions")} with an unknown rig");
+        if (counts.Undated > 0) parts.Add($"{Count(counts.Undated, "session", "sessions")} with an unknown date");
+        return parts.Count == 0 ? "" : $"Not on the grid: {string.Join(" and ", parts)}.";
+    }
+
+    private string Tip(string rig, DateOnly start, RigCell cell) =>
+        $"{rig} · {(byDay ? Day(start) : "week of " + Day(start))}\n{cell.K} of {cell.N} sessions failing ({Percent(cell.Rate)})\nopens the matrix: these sessions, failing rows";
+
+    private string Summary()
+    {
+        var latest = health!.Rows.Where(r => r.Cells[^1] is not null).Take(3).Select(r => $"{r.Rig} {Percent(r.Cells[^1]!.Rate)}");
+        return $"Heatmap of the failing share of {health.Rows.Count} rigs over {health.Columns.Count} {(byDay ? "days" : "weeks")}. Worst in the newest column: {string.Join(", ", latest)}.";
+    }
+}

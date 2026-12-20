@@ -1,0 +1,134 @@
+@using Qc.Core.Charts
+@using Qc.Core.Insights
+@using Qc.Core.Results
+@using Qc.Core.View
+@using static Qc.App.Components.Viz
+@inject Qc.App.Services.AppState State
+
+@*
+    View 6, rig comparison for one metric: per rig a box plot of the metric's values (whiskers from the least to the
+    greatest value, box from the first to the third quartile, a bar at the median), rigs sorted by median, the expected
+    range as a band behind. The quartiles come from DuckDB. A rig opens the matrix at that rig.
+*@
+<figure class="chart spread" data-metric="@Spread.Name">
+    <figcaption>
+        <span class="c-name">@Spread.Name by rig</span>
+        @if (Plot?.Unit is { } unit)
+        {
+            <span class="c-unit">@unit</span>
+        }
+        <span>sorted by median</span>
+    </figcaption>
+    @if (Spread.Rigs.Count == 0)
+    {
+        <p class="empty">No values to compare.</p>
+    }
+    else
+    {
+        <svg viewBox="0 0 @Width @F(Height)" role="group" aria-label="@Label()">
+            @if (band is { } b)
+            {
+                <rect class="band" x="@F(b.Left)" y="@F(Top)" width="@F(Math.Max(b.Right - b.Left, 1))" height="@F(RowsHeight)" />
+            }
+            @foreach (var tick in x.Ticks(5))
+            {
+                var px = X(tick);
+                <g class="ytick">
+                    <line class="grid" x1="@F(px)" x2="@F(px)" y1="@F(Top)" y2="@F(Top + RowsHeight)" />
+                    <text x="@F(px)" y="@F(Top + RowsHeight + 14)" text-anchor="middle">@ResultDisplay.Number(tick)</text>
+                </g>
+            }
+            @if (Spread.Overall is { } all)
+            {
+                <line class="overall" x1="@F(X(all.Median))" x2="@F(X(all.Median))" y1="@F(Top - 4)" y2="@F(Top + RowsHeight)" />
+                <g><text x="@F(X(all.Median))" y="@F(Top - 7)" text-anchor="middle">overall median @ResultDisplay.Number(all.Median)</text></g>
+            }
+            @for (var i = 0; i < Spread.Rigs.Count; i++)
+            {
+                var box = Spread.Rigs[i];
+                var y = Top + i * Row + Row / 2.0;
+                var tip = Tip(box);
+                <g class="@(Picked(box.Rig) ? "picked" : null)">
+                    <text class="rig-name" x="@F(Left - 8)" y="@F(y)" dy="0.32em" text-anchor="end">@box.Rig</text>
+                    <a href="@State.MatrixLink(InsightLinks.Rig(Query, box.Rig))" data-tip="@tip" aria-label="@tip">
+                        <rect x="@F(Left)" y="@F(y - Row / 2.0)" width="@F(PlotWidth)" height="@Row" fill="transparent" />
+                        <line class="whisker" x1="@F(X(box.Lo))" x2="@F(X(box.Hi))" y1="@F(y)" y2="@F(y)" />
+                        <rect class="box" x="@F(X(box.Q1))" y="@F(y - 5)" width="@F(Math.Max(X(box.Q3) - X(box.Q1), 1.5))" height="10" rx="2" />
+                        <line class="med" x1="@F(X(box.Median))" x2="@F(X(box.Median))" y1="@F(y - 6)" y2="@F(y + 6)" />
+                    </a>
+                </g>
+            }
+        </svg>
+        <p class="c-note">
+            @if (Spread.Cut)
+            {
+                <span>@Spread.Rigs.Count of @Spread.TotalRigs rigs: the @InsightCaps.RigsShownWhenCut furthest from the overall median@(Query.Rigs.Count > 0 ? ", and the rigs picked in the filter" : "").</span>
+            }
+            else
+            {
+                <span>@Count(Spread.TotalRigs, "rig", "rigs").</span>
+            }
+            <span>Box: middle half of the values; whiskers: least to greatest.</span>
+        </p>
+        <details class="as-table">
+            <summary>as a table</summary>
+            <table class="i-table">
+                <thead><tr><th scope="col">rig</th><th scope="col">values</th><th scope="col">median</th><th scope="col">middle half</th><th scope="col">range</th></tr></thead>
+                <tbody>
+                    @foreach (var box in Spread.Rigs)
+                    {
+                        <tr>
+                            <th scope="row">@box.Rig</th><td>@box.N</td><td>@ResultDisplay.Number(box.Median)</td>
+                            <td>@ResultDisplay.Number(box.Q1) – @ResultDisplay.Number(box.Q3)</td><td>@ResultDisplay.Number(box.Lo) – @ResultDisplay.Number(box.Hi)</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </details>
+    }
+</figure>
+
+@code {
+    /// <summary>The metric's spread per rig.</summary>
+    [Parameter, EditorRequired] public RigSpread Spread { get; set; } = default!;
+
+    /// <summary>The same metric over time, for its unit and expected range; null when there is none.</summary>
+    [Parameter] public MetricPlot? Plot { get; set; }
+
+    /// <summary>The view shown, so a rig's link keeps the other filters.</summary>
+    [Parameter, EditorRequired] public MatrixQuery Query { get; set; } = MatrixQuery.Default;
+
+    private const double Width = 560, Left = 90, Right = 16, Top = 18, Bottom = 22, Row = 18;
+    private const double PlotWidth = Width - Left - Right;
+
+    private double RowsHeight => Spread.Rigs.Count * Row;
+
+    private double Height => Top + RowsHeight + Bottom;
+
+    private Scale x = Scale.Linear(0, 1, PlotWidth);
+    private (double Left, double Right)? band;
+
+    protected override void OnParametersSet()
+    {
+        if (Spread.Rigs.Count == 0) return;
+        var values = Spread.Rigs.SelectMany(r => new[] { r.Lo, r.Hi }).ToList();
+        if (Plot?.Min is { } min) values.Add(min);
+        if (Plot?.Max is { } max) values.Add(max);
+        var (v0, v1) = (values.Min(), values.Max());
+        var pad = v1 > v0 ? (v1 - v0) * 0.04 : 0;
+        x = Scale.Linear(v0 - pad, v1 + pad, PlotWidth).Nice(5);
+        band = Plot is null || (Plot.Min is null && Plot.Max is null) ? null : (X(Plot.Min ?? x.Min), X(Plot.Max ?? x.Max));
+    }
+
+    private double X(double value) => Left + x.Map(value);
+
+    private bool Picked(string rig) => Query.Rigs.Contains(rig, StringComparer.Ordinal);
+
+    private string Tip(SpreadBox box) =>
+        $"{box.Rig} · {box.N} values\nmedian {ResultDisplay.Number(box.Median)} · middle half {ResultDisplay.Number(box.Q1)} – {ResultDisplay.Number(box.Q3)}"
+        + $" · range {ResultDisplay.Number(box.Lo)} – {ResultDisplay.Number(box.Hi)}\nopens the matrix at this rig";
+
+    private string Label() =>
+        $"{Spread.Name} per rig, sorted by median: lowest {Spread.Rigs[0].Rig} ({ResultDisplay.Number(Spread.Rigs[0].Median)}), "
+        + $"highest {Spread.Rigs[^1].Rig} ({ResultDisplay.Number(Spread.Rigs[^1].Median)}).";
+}

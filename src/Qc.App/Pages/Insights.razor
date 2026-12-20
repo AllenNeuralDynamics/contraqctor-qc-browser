@@ -1,0 +1,136 @@
+@page "/insights"
+@page "/insights/{View}"
+@using Qc.Core.Cache
+@using Qc.Core.Insights
+@using Qc.Core.View
+@using Qc.App.Components
+@using Qc.App.Components.Insights
+@inject Qc.Data.Cache.CacheClient Cache
+@inject Qc.Data.DataRootOptions Data
+@inject Qc.App.Services.AppState State
+@implements IDisposable
+
+<PageTitle>contraqctor QC/insights</PageTitle>
+
+@*
+    The cross-session views. Each reads the session filters of the address (the matrix's), shows the filter bar on top,
+    and links its marks back into the matrix. The tabs keep the filters.
+*@
+<div class="insights-page">
+    <div class="pagehead">
+        <h1>insights</h1>
+        <nav class="tabs" aria-label="insights">
+            @foreach (var (view, label) in Tabs)
+            {
+                <a href="@State.ViewLink("insights/" + view)" class="tab" aria-current="@(view == Current ? "page" : null)">@label</a>
+            }
+            <a href="@State.Link("compare")" class="tab">compare two sessions</a>
+        </nav>
+    </div>
+
+    @if (noCache)
+    {
+        <div class="panel empty-panel">
+            <p class="empty">No QC results yet.</p>
+            <p class="hint">There is no cache at <code>@Cache.ManifestUri</code>. It is written by contraqctor's <code>build_cache</code>.</p>
+        </div>
+    }
+    else
+    {
+        <FilterBar Query="query" Facets="facets" Today="today" ShowFailing="false" OnChange="q => State.ShowAt(State.Path, q, false, Extra())" />
+        @if (error is not null)
+        {
+            <p class="msg error">@error</p>
+            <p class="hint">Data root: <code>@Data.Root</code></p>
+        }
+        @switch (Current)
+        {
+            case "cofail":
+                <CoFailView Query="query" Today="today" />
+                break;
+            case "subjects":
+                <SubjectsView Query="query" Today="today" />
+                break;
+            case "versions":
+                <VersionsView Query="query" Today="today" Field="field" />
+                break;
+            default:
+                <RigHealthView Query="query" Today="today" />
+                break;
+        }
+    }
+</div>
+
+@code {
+    /// <summary>The view: rigs (the default), cofail, subjects or versions.</summary>
+    [Parameter] public string? View { get; set; }
+
+    private static readonly (string View, string Label)[] Tabs =
+    [
+        ("rigs", "rig health"), ("cofail", "checks that fail together"), ("subjects", "subject timeline"), ("versions", "releases"),
+    ];
+
+    private string Current => InsightLinks.Views.Contains(View) ? View! : "rigs";
+
+    private MatrixQuery query = MatrixQuery.Default;
+    private DateOnly today = Qc.App.Services.AppState.Today;
+    private SessionFacets facets = SessionFacets.Empty;
+    private VersionField field;
+    private bool noCache;
+    private string? error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        State.Changed += OnAddressChanged;
+        State.ReloadRequested += OnReload;
+        Read();
+        await LoadFacetsAsync();
+    }
+
+    protected override void OnParametersSet() => Read();
+
+    // the releases' grouping, kept when the filters change
+    private (string, string)[] Extra() => field == VersionField.Contraqctor ? [("by", "contraqctor")] : [];
+
+    private void Read()
+    {
+        field = State.Parameter("by") == "contraqctor" ? VersionField.Contraqctor : VersionField.Contract;
+        query = State.Query;
+        today = Qc.App.Services.AppState.Today;
+    }
+
+    private void OnAddressChanged() => InvokeAsync(() =>
+    {
+        Read();
+        StateHasChanged();
+    });
+
+    private void OnReload() => InvokeAsync(LoadFacetsAsync);
+
+    private async Task LoadFacetsAsync()
+    {
+        try
+        {
+            // the cache the matrix already loaded, else load it now
+            if ((Cache.Current ?? await Cache.LoadAsync()) is null)
+            {
+                noCache = true;
+                return;
+            }
+            noCache = false;
+            facets = await Cache.FacetsAsync();
+            error = null;
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            error = e.Message;
+        }
+        StateHasChanged();
+    }
+
+    public void Dispose()
+    {
+        State.Changed -= OnAddressChanged;
+        State.ReloadRequested -= OnReload;
+    }
+}

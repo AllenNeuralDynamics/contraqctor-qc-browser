@@ -33,6 +33,7 @@ builder.Services.AddSingleton(sp => new CacheClient(
     sp.GetRequiredService<ILogger<CacheClient>>(),
     // the manifest is rewritten in place: revalidate it every time instead of trusting the browser's cache
     request => request.SetBrowserRequestCache(BrowserRequestCache.NoCache)));
+builder.Services.AddSingleton(sp => new InsightsClient(sp.GetRequiredService<CacheClient>()));
 builder.Services.AddSingleton(sp => new ResultsClient(
     dataHttp,
     sp.GetRequiredService<DataRootOptions>().Root,

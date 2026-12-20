@@ -29,6 +29,15 @@ public sealed record MetricPlot(
     int Missing)
 {
     /// <summary>
+    /// Whether sessions give different expected ranges (different finite min or max values); <see cref="Min"/> and
+    /// <see cref="Max"/> are then the newest session's.
+    /// </summary>
+    public bool RangeVaries { get; init; }
+
+    /// <summary>Whether a value is outside the expected range (<see cref="Min"/> to <see cref="Max"/>); false without one.</summary>
+    public bool Outside(double value) => (Min is { } lo && value < lo) || (Max is { } hi && value > hi);
+
+    /// <summary>
     /// One plot per metric name (sorted, ordinal) of <paramref name="metrics"/>. Values of sessions not in
     /// <paramref name="sessions"/> are ignored.
     /// </summary>
@@ -65,8 +74,14 @@ public sealed record MetricPlot(
                 points.Select(p => p.Rig).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList(),
                 points.Select(p => p.Instance).Where(i => i.Length > 0).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList(),
                 undated,
-                missing));
+                missing)
+            {
+                RangeVaries = Distinct(known.Select(m => m.Min)) > 1 || Distinct(known.Select(m => m.Max)) > 1,
+            });
         }
         return plots;
     }
+
+    private static int Distinct(IEnumerable<double?> values) =>
+        values.OfType<double>().Where(double.IsFinite).Distinct().Count();
 }

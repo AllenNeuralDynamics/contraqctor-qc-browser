@@ -20,6 +20,10 @@
     current = target;
     tip.textContent = target.getAttribute('data-tip');
     tip.hidden = false;
+    place(tip, target);
+  };
+
+  const place = (tip, target) => {
     const box = target.getBoundingClientRect();
     const width = tip.offsetWidth, height = tip.offsetHeight;
     let left = box.left + box.width / 2 - width / 2;
@@ -36,6 +40,12 @@
     // focus leaving the tipped element (not just moving inside it) hides the tip
     if (current && !(e.relatedTarget instanceof Node && current.contains(e.relatedTarget))) hide();
   });
-  document.addEventListener('scroll', hide, true);
+  // scrolling moves the tipped element: a tip that follows keyboard focus (focusing scrolls it into view) moves with
+  // it, a hover tip goes
+  document.addEventListener('scroll', () => {
+    const tip = document.getElementById('cell-tip');
+    if (tip && current && current.contains(document.activeElement)) place(tip, current);
+    else hide();
+  }, true);
   window.addEventListener('blur', hide);
 })();

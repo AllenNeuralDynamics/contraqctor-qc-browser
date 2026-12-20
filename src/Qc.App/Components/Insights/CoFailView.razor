@@ -1,0 +1,165 @@
+@using Qc.Core.Insights
+@using Qc.Core.View
+@using Qc.Data.Cache
+@using static Qc.App.Components.Viz
+@inject InsightsClient Insights
+@inject Qc.App.Services.AppState State
+
+@*
+    View 3, checks that fail together: the keys failing in the most sessions, as a key-by-key matrix. A cell is the share
+    of the sessions failing the row's key that also fail the column's key, so the matrix is not symmetric. Keys are in a
+    greedy nearest-neighbour order, so keys that fail together form blocks. A cell opens the matrix at the sessions
+    where both failed (insights/cofail/open resolves them).
+*@
+<section class="panel insight cofail" aria-labelledby="cofail-title">
+    <div class="i-head">
+        <h2 id="cofail-title">checks that fail together</h2>
+        <p class="i-sub">Read across: of the sessions where the row's check failed (or errored), the share where the column's check failed too.</p>
+    </div>
+
+    @if (error is not null)
+    {
+        <p class="msg error">@error</p>
+    }
+    else if (matrix is null)
+    {
+        <p class="empty loading">reading results…</p>
+    }
+    else if (sessions == 0)
+    {
+        <p class="empty">No sessions match these filters. Remove a filter chip or pick a longer date range.</p>
+    }
+    else if (matrix.Keys.Count == 0)
+    {
+        <p class="empty">No check failed in these @Count(sessions, "session", "sessions"). Widen the date range to look further back.</p>
+    }
+    else
+    {
+        var n = matrix.Keys.Count;
+        <p class="i-cap">@Cap()</p>
+        <div class="table-scroll">
+            <svg class="cofail-grid" width="@F(LabelWidth + n * Pitch + 110)" height="@F(HeadHeight + n * Pitch)" role="group" aria-label="@Summary()">
+                @for (var j = 0; j < n; j++)
+                {
+                    <g><text class="col-label" transform="translate(@F(LabelWidth + j * Pitch + Cell / 2.0), @F(HeadHeight - 6)) rotate(-55)">
+                        <title>@matrix.Keys[j]</title>@CoFailMatrix.Abbreviate(matrix.Keys[j])
+                    </text></g>
+                }
+                @for (var i = 0; i < n; i++)
+                {
+                    var y = HeadHeight + i * Pitch;
+                    <g><text class="row-label" x="@F(LabelWidth - 8)" y="@F(y + Cell / 2.0)" dy="0.32em" text-anchor="end">
+                        <title>@matrix.Keys[i]</title>@CoFailMatrix.Abbreviate(matrix.Keys[i])
+                    </text></g>
+                    @for (var j = 0; j < n; j++)
+                    {
+                        var x = LabelWidth + j * Pitch;
+                        var both = matrix.Both[i, j];
+                        if (i == j)
+                        {
+                            var self = $"{matrix.Keys[i]}\nfailing in {Count(both, "session", "sessions")}\nopens the matrix: these sessions, failing rows";
+                            <a href="@Open(matrix.Keys[i], matrix.Keys[i])" data-tip="@self" aria-label="@self">
+                                <rect class="cf-self" x="@F(x)" y="@F(y)" width="@Cell" height="@Cell" rx="2" />
+                                <text class="cf-n" x="@F(x + Cell / 2.0)" y="@F(y + Cell / 2.0)" dy="0.32em" text-anchor="middle">@both</text>
+                            </a>
+                        }
+                        else if (both == 0)
+                        {
+                            <rect class="hc-empty" x="@F(x + 0.5)" y="@F(y + 0.5)" width="@(Cell - 1)" height="@(Cell - 1)" rx="2" />
+                        }
+                        else
+                        {
+                            var share = matrix.Share(i, j);
+                            var tip = $"Of {Count(matrix.Failing[i], "session", "sessions")} failing {matrix.Keys[i]},\n{both} also failed {matrix.Keys[j]} ({Percent(share)})\nopens the matrix: the sessions where both failed";
+                            <a href="@Open(matrix.Keys[i], matrix.Keys[j])" data-tip="@tip" aria-label="@tip">
+                                <rect class="hc" x="@F(x)" y="@F(y)" width="@Cell" height="@Cell" rx="2" fill="@Share(share)" />
+                            </a>
+                        }
+                    }
+                }
+            </svg>
+        </div>
+        <div class="i-legend" aria-label="legend">
+            <span class="l-title">also failing</span>
+            @foreach (var (_, color, label) in Shares.Skip(1))
+            {
+                <span><span class="sw" style="background: @color"></span>@label</span>
+            }
+            <span><span class="sw sw-none"></span>never together</span>
+            <span><span class="sw self"></span>the check itself: its failing sessions</span>
+        </div>
+        <details class="as-table">
+            <summary>as a table</summary>
+            <table class="i-table">
+                <thead><tr><th scope="col">failing check</th><th scope="col">sessions</th><th scope="col">fails most often with</th></tr></thead>
+                <tbody>
+                    @for (var i = 0; i < n; i++)
+                    {
+                        var row = i;
+                        var partners = Enumerable.Range(0, n).Where(j => j != row && matrix.Both[row, j] > 0)
+                            .OrderByDescending(j => matrix.Share(row, j)).ThenBy(j => j).Take(3)
+                            .Select(j => $"{CoFailMatrix.Abbreviate(matrix.Keys[j])} ({Percent(matrix.Share(row, j))})");
+                        <tr><th scope="row" title="@matrix.Keys[i]">@matrix.Keys[i]</th><td>@matrix.Failing[i]</td><td>@string.Join(", ", partners)</td></tr>
+                    }
+                </tbody>
+            </table>
+        </details>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public MatrixQuery Query { get; set; } = MatrixQuery.Default;
+
+    [Parameter] public DateOnly Today { get; set; }
+
+    private const int Cell = 26, Pitch = Cell + 2, LabelWidth = 250, HeadHeight = 150;
+
+    private CoFailMatrix? matrix;
+    private int sessions;
+    private bool capped;
+    private string? error;
+    private string? loaded;
+    private int loadId;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var view = Query.ToQueryString() + "|" + Today;
+        if (view == loaded) return;
+        loaded = view;
+        var id = ++loadId;
+        (matrix, error) = (null, null);
+        try
+        {
+            var filter = Query.ToFilter(Qc.App.Services.AppState.Zone, Today);
+            // one more than the cap, to say whether it cut
+            var ids = await Insights.SessionIdsAsync(filter, InsightCaps.CoFailSessions + 1) ?? [];
+            var kept = ids.Take(InsightCaps.CoFailSessions).ToList();
+            var pairs = await Insights.CoFailAsync(kept) ?? [];
+            if (id != loadId) return;
+            (sessions, capped) = (kept.Count, ids.Count > kept.Count);
+            matrix = CoFailMatrix.Build(pairs);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            if (id == loadId) error = e.Message;
+        }
+    }
+
+    private string Open(string a, string b) => State.QueryLink("insights/cofail/open", Query with { Page = 0 }, ("a", a), ("b", b));
+
+    private string Cap() =>
+        (capped ? $"The newest {InsightCaps.CoFailSessions:N0} sessions in the filter" : $"All {Count(sessions, "session", "sessions")} in the filter")
+        + $" · the {Count(matrix!.Keys.Count, "check", "checks")} failing in the most sessions (at most {InsightCaps.CoFailKeys}) · a session counts once per check";
+
+    private string Summary()
+    {
+        var m = matrix!;
+        var best = Enumerable.Range(0, m.Keys.Count)
+            .SelectMany(i => Enumerable.Range(0, m.Keys.Count).Where(j => j != i && m.Both[i, j] > 0).Select(j => (i, j)))
+            .OrderByDescending(p => m.Both[p.i, p.j])
+            .FirstOrDefault((-1, -1));
+        return best.Item1 < 0
+            ? $"Matrix of {m.Keys.Count} failing checks; none failed together."
+            : $"Matrix of {m.Keys.Count} failing checks. Most often together: {m.Keys[best.Item1]} and {m.Keys[best.Item2]}, in {m.Both[best.Item1, best.Item2]} sessions.";
+    }
+}

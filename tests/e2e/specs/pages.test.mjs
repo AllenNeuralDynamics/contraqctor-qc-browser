@@ -243,7 +243,9 @@ describe('test page', () => {
   it('draws one chart per metric with one circle per session', async () => {
     const { page, context, problems } = await openApp(browser, testUrl(RATE), { wait: TEST_READY });
     assert.equal(await page.textContent('h1'), RATE);
-    assert.deepEqual(await page.$$eval('.chart', els => els.map(e => e.dataset.metric)), ['n_events', 'rate_hz']);
+    assert.deepEqual(await page.$$eval('.metrics-panel .chart', els => els.map(e => e.dataset.metric)), ['n_events', 'rate_hz']);
+    // and the same metrics per rig
+    assert.deepEqual(await page.$$eval('.spread-panel .spread', els => els.map(e => e.dataset.metric)), ['n_events', 'rate_hz']);
     assert.equal((await page.$$('.chart[data-metric="rate_hz"] svg circle.pt')).length, 3);
     assert.ok(await page.$('.chart[data-metric="rate_hz"] svg rect.band'));
     assert.equal((await page.$$('.chart[data-metric="n_events"] svg rect.band')).length, 0);

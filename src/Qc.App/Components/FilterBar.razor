@@ -78,11 +78,14 @@
         </select>
     </label>
 
+    @if (ShowFailing)
+    {
     <label class="f check">
         <input type="checkbox" class="failing" checked="@Query.OnlyFailing"
                @onchange="e => OnChange.InvokeAsync(Query with { OnlyFailing = e.Value is true })" />
         only rows with failures
     </label>
+    }
 
     <span class="spacer"></span>
     @if (Filtered)
@@ -124,6 +127,9 @@
     /// Read once per render, so the pressed preset and the data shown use the same day.
     /// </summary>
     [Parameter] public DateOnly? Today { get; set; }
+
+    /// <summary>Whether to show "only rows with failures", which only the matrix uses.</summary>
+    [Parameter] public bool ShowFailing { get; set; } = true;
     private ElementReference box;
     private string text = "";
     private bool open;

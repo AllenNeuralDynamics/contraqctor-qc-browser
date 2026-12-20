@@ -5,8 +5,10 @@
 
 @*
     One metric of a check across sessions, as inline SVG: x is the session date, y the value. Points are
-    coloured by rig (fixed palette order) and shaped by instance; the expected range is a band. Hovering
-    a point shows its session (js/cell-tip.js), clicking it opens the session at this check.
+    coloured by rig (fixed palette order) when there are at most eight rigs, else neutral with one rig
+    highlighted (Highlight); they are shaped by instance. The expected range is a band, and values outside
+    it are drawn in the failing style. Hovering or focusing a point shows its session (js/cell-tip.js),
+    clicking it opens the session at this check.
 *@
 <figure class="chart" data-metric="@Plot.Name">
     <figcaption>
@@ -18,6 +20,14 @@
         @if (Plot.Min is not null || Plot.Max is not null)
         {
             <span class="c-range">expected @Range()</span>
+            @if (Plot.RangeVaries)
+            {
+                <span class="c-vary" title="sessions give different expected ranges; the band is the newest session's">varies: newest shown</span>
+            }
+            @if (outside > 0)
+            {
+                <span class="c-out s-failed">@outside outside</span>
+            }
         }
     </figcaption>
 
@@ -27,7 +37,7 @@
     }
     else
     {
-        <svg viewBox="0 0 @Width @Height" role="img" aria-label="@Plot.Name by session date">
+        <svg viewBox="0 0 @Width @Height" role="group" aria-label="@Label()">
             @if (band is { } b)
             {
                 <rect class="band" x="@F(Left)" y="@F(b.Top)" width="@F(PlotWidth)" height="@F(Math.Max(b.Bottom - b.Top, 1))" />
@@ -57,35 +67,53 @@
                 </g>
             }
             <line class="axis" x1="@F(Left)" x2="@F(Left + PlotWidth)" y1="@F(Top + PlotHeight)" y2="@F(Top + PlotHeight)" />
-            @foreach (var p in Plot.Points)
+            @* the highlighted rig's points last, so they sit on top *@
+            @foreach (var p in Plot.Points.OrderBy(p => Highlighted(p.Rig) ? 1 : 0))
             {
                 var px = X(Days(p.Date)) + Dodge(p.Instance);
                 var py = Y(p.Value);
-                var color = Color(p.Rig);
+                var out_ = Plot.Outside(p.Value);
+                var color = Color(p.Rig, out_);
                 var shape = Shape(p.Instance);
-                <a href="@State.ViewLink("session/" + Uri.EscapeDataString(p.SessionId), ("key", Key))" data-tip="@Tip(p)">
+                var css = "pt" + (out_ ? " out" : "") + (Dimmed(p.Rig) ? " dim" : "");
+                <a href="@State.ViewLink("session/" + Uri.EscapeDataString(p.SessionId), ("key", Key))" data-tip="@Tip(p)" aria-label="@Tip(p)" data-rig="@p.Rig">
                     @switch (shape)
                     {
                         case 1:
-                            <rect class="pt" x="@F(px - 4)" y="@F(py - 4)" width="8" height="8" fill="@color" />
+                            <rect class="@css" x="@F(px - 4)" y="@F(py - 4)" width="8" height="8" fill="@color" />
                             break;
                         case 2:
-                            <path class="pt" d="M@(F(px)),@(F(py - 5.2)) L@(F(px + 5)),@(F(py + 3.6)) L@(F(px - 5)),@(F(py + 3.6)) Z" fill="@color" />
+                            <path class="@css" d="M@(F(px)),@(F(py - 5.2)) L@(F(px + 5)),@(F(py + 3.6)) L@(F(px - 5)),@(F(py + 3.6)) Z" fill="@color" />
                             break;
                         case 3:
-                            <path class="pt" d="M@(F(px)),@(F(py - 5.5)) L@(F(px + 5.5)),@(F(py)) L@(F(px)),@(F(py + 5.5)) L@(F(px - 5.5)),@(F(py)) Z" fill="@color" />
+                            <path class="@css" d="M@(F(px)),@(F(py - 5.5)) L@(F(px + 5.5)),@(F(py)) L@(F(px)),@(F(py + 5.5)) L@(F(px - 5.5)),@(F(py)) Z" fill="@color" />
                             break;
                         default:
-                            <circle class="pt" cx="@F(px)" cy="@F(py)" r="4.5" fill="@color" />
+                            <circle class="@css" cx="@F(px)" cy="@F(py)" r="4.5" fill="@color" />
                             break;
                     }
                 </a>
             }
         </svg>
         <div class="legend">
-            @foreach (var rig in Plot.Rigs)
+            @if (ByRig)
             {
-                <span class="rig"><span class="swatch" style="background: @Color(rig)"></span>@rig</span>
+                @foreach (var rig in Plot.Rigs)
+                {
+                    <span class="rig"><span class="swatch" style="background: @Color(rig, false)"></span>@rig</span>
+                }
+            }
+            else
+            {
+                <span class="rig"><span class="swatch" style="background: @Qc.App.Components.Viz.Neutral"></span>@Plot.Rigs.Count rigs</span>
+                @if (Highlight is { } h && Plot.Rigs.Contains(h))
+                {
+                    <span class="rig hl-rig"><span class="swatch" style="background: @Qc.App.Components.Viz.Palette[0]"></span>@h</span>
+                }
+            }
+            @if (outside > 0)
+            {
+                <span class="inst"><svg class="mark" viewBox="-6 -6 12 12" aria-hidden="true"><circle r="4" fill="none" stroke="var(--s-failed)" stroke-width="2" /></svg>outside the expected range</span>
             }
             @foreach (var instance in Plot.Instances)
             {
@@ -115,9 +143,20 @@
     /// <summary>The check the metric belongs to (the points link to the session at it).</summary>
     [Parameter, EditorRequired] public string Key { get; set; } = "";
 
-    // categorical slots in fixed order (dataviz reference palette, light); a ninth rig and on are grey
-    private static readonly string[] Palette = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"];
-    private const string Other = "#8a8f8b";
+    /// <summary>With more than eight rigs, the rig whose points are coloured (the others are neutral and dimmed); null for none.</summary>
+    [Parameter] public string? Highlight { get; set; }
+
+    /// <summary>Whether points are coloured by rig: only with at most as many rigs as palette slots.</summary>
+    public static bool ColoursRigs(int rigs) => rigs <= Qc.App.Components.Viz.Palette.Length;
+
+    private bool ByRig => ColoursRigs(Plot.Rigs.Count);
+
+    private int outside;
+
+    // categorical slots in fixed order (dataviz reference palette, light); past eight rigs no rig gets a hue
+    private static readonly string[] Palette = Qc.App.Components.Viz.Palette;
+    private const string Other = Qc.App.Components.Viz.Neutral;
+    private const string Failing = "#c2412d";
 
     private const double Width = 560, Height = 220, Left = 56, Right = 14, Top = 12, Bottom = 30;
     private const double PlotWidth = Width - Left - Right, PlotHeight = Height - Top - Bottom;
@@ -128,6 +167,7 @@
 
     protected override void OnParametersSet()
     {
+        outside = Plot.Points.Count(p => Plot.Outside(p.Value));
         if (Plot.Points.Count == 0) return;
 
         var days = Plot.Points.Select(p => Days(p.Date)).ToList();
@@ -163,11 +203,21 @@
 
     private static DateTimeOffset Local(DateTimeOffset date) => TimeZoneInfo.ConvertTime(date, Qc.App.Services.AppState.Zone);
 
-    private string Color(string rig)
+    private string Color(string rig, bool outsideRange)
     {
+        if (!ByRig) return Highlighted(rig) ? Palette[0] : outsideRange ? Failing : Other;
         var i = IndexOf(Plot.Rigs, rig);
         return i >= 0 && i < Palette.Length ? Palette[i] : Other;
     }
+
+    private bool Highlighted(string rig) => !ByRig && Highlight is not null && rig == Highlight;
+
+    private bool Dimmed(string rig) => !ByRig && Highlight is not null && rig != Highlight;
+
+    private string Label() =>
+        $"{Plot.Name} by session date: {Plot.Points.Count} values"
+        + (Plot.Min is not null || Plot.Max is not null ? $", {outside} outside the expected range {Range()}" : "")
+        + ". Each point opens its session.";
 
     private int Shape(string instance)
     {
@@ -223,7 +273,7 @@
     {
         var instance = p.Instance.Length > 0 ? $" · {p.Instance}" : "";
         var unit = Plot.Unit is null ? "" : " " + Plot.Unit;
-        return $"{Plot.Name}{instance}: {ResultDisplay.Number(p.Value)}{unit}\n{p.SessionId} · {p.Rig} · "
+        return $"{Plot.Name}{instance}: {ResultDisplay.Number(p.Value)}{unit}{(Plot.Outside(p.Value) ? " · outside the expected range" : "")}\n{p.SessionId} · {p.Rig} · "
             + Local(p.Date).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
     }
 }

@@ -1,0 +1,62 @@
+@page "/insights/cofail/open"
+@using Qc.Core.Insights
+@inject Qc.Data.Cache.InsightsClient Insights
+@inject Qc.App.Services.AppState State
+@inject NavigationManager Navigation
+
+<PageTitle>contraqctor QC/insights</PageTitle>
+
+@*
+    A cell of "checks that fail together" links here, since the sessions where both checks failed are only known after a
+    query: this page finds them (within the filter and its cap) and replaces itself with the matrix showing them.
+*@
+<div class="insights-page">
+    <p class="crumbs"><a href="@State.ViewLink("insights/cofail")">insights</a> / checks that fail together</p>
+    @if (error is not null)
+    {
+        <p class="msg error">@error</p>
+    }
+    else if (none)
+    {
+        <p class="empty">No session in these filters failed both <code>@A</code> and <code>@B</code>. Go back to the matrix of checks and pick another cell.</p>
+    }
+    else
+    {
+        <p class="empty loading">finding the sessions where both failed…</p>
+    }
+</div>
+
+@code {
+    [SupplyParameterFromQuery(Name = "a")] public string? A { get; set; }
+
+    [SupplyParameterFromQuery(Name = "b")] public string? B { get; set; }
+
+    private string? error;
+    private bool none;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (string.IsNullOrEmpty(A) || string.IsNullOrEmpty(B))
+        {
+            error = "No checks given: open this from a cell of the checks that fail together.";
+            return;
+        }
+        try
+        {
+            var query = State.Query;
+            var filter = query.ToFilter(Qc.App.Services.AppState.Zone, Qc.App.Services.AppState.Today);
+            var ids = await Insights.SessionIdsAsync(filter, InsightCaps.CoFailSessions) ?? [];
+            var both = await Insights.FailingAllAsync(ids, [A, B]) ?? [];
+            if (both.Count == 0)
+            {
+                none = true;
+                return;
+            }
+            Navigation.NavigateTo(State.MatrixLink(InsightLinks.CoFail(query, both)), replace: true);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            error = e.Message;
+        }
+    }
+}

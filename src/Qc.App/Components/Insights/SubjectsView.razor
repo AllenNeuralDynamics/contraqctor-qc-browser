@@ -1,0 +1,165 @@
+@using Qc.Core.Charts
+@using Qc.Core.Insights
+@using Qc.Core.Matrix
+@using Qc.Core.View
+@using Qc.Data.Cache
+@using static Qc.App.Components.Viz
+@inject InsightsClient Insights
+@inject Qc.App.Services.AppState State
+
+@*
+    View 4, subject timeline: one row per subject, one mark per session at its date, in the matrix's colour and symbol of
+    the session's worst status. Subjects with the newest session first, 50 per page (the page is the address's page);
+    the sessions of an unknown subject are one row, last. A mark opens the session.
+*@
+<section class="panel insight subjects" aria-labelledby="subjects-title">
+    <div class="i-head">
+        <h2 id="subjects-title">subject timeline</h2>
+        <p class="i-sub">Each mark is a session, in the colour and symbol of its worst result. Search for a subject with the filter bar (<code>subject:</code>).</p>
+    </div>
+
+    @if (error is not null)
+    {
+        <p class="msg error">@error</p>
+    }
+    else if (timeline is null)
+    {
+        <p class="empty loading">reading sessions…</p>
+    }
+    else if (timeline.Rows.Count == 0)
+    {
+        <p class="empty">@(Query.Page > 0 ? "No subjects on this page: go back to the first page." : "No sessions match these filters. Remove a filter chip or pick a longer date range.")</p>
+    }
+    else
+    {
+        <div class="i-bar">
+            <p class="i-cap">@Cap()</p>
+            <span class="spacer"></span>
+            <span class="pager">
+                <button type="button" class="btn newer" disabled="@(Query.Page == 0)" @onclick="() => Go(Query.Page - 1)">‹ previous</button>
+                <span>page @(Query.Page + 1) of @timeline.Pages</span>
+                <button type="button" class="btn older" disabled="@(Query.Page + 1 >= timeline.Pages)" @onclick="() => Go(Query.Page + 1)">next ›</button>
+            </span>
+        </div>
+        <div class="legend status-legend" aria-label="legend">
+            @foreach (var status in new[] { QcStatus.Passed, QcStatus.Warning, QcStatus.Failed, QcStatus.Error, QcStatus.Skipped })
+            {
+                <span class="@StatusClass(status)">@MatrixDisplay.Symbol(status) @MatrixDisplay.Name(status)</span>
+            }
+        </div>
+        <div class="tl">
+            <svg class="tl-chart" viewBox="0 0 @F(Width) @F(Height)" role="group" aria-label="@Summary()">
+                @foreach (var (tick, label) in XTicks())
+                {
+                    var px = X(tick);
+                    <line class="grid" x1="@F(px)" x2="@F(px)" y1="@F(Top - 4)" y2="@F(Height - Bottom)" />
+                    <g><text class="axis-label" x="@F(px)" y="@F(Top - 9)" text-anchor="middle">@label</text></g>
+                }
+                @for (var r = 0; r < timeline.Rows.Count; r++)
+                {
+                    var row = timeline.Rows[r];
+                    var y = Top + r * RowHeight + RowHeight / 2.0;
+                    var undated = row.Sessions.Count(s => s.Date is null);
+                    <line class="tl-rule" x1="@F(Left)" x2="@F(Width - Right)" y1="@F(y)" y2="@F(y)" />
+                    <g><text class="tl-subject @(row.Subject is null ? "unknown" : null)" x="@F(Left - 10)" y="@F(y)" dy="0.32em" text-anchor="end">@(row.Subject ?? "unknown subject")</text></g>
+                    @foreach (var dot in row.Sessions.Where(s => s.Date is not null))
+                    {
+                        var tip = Tip(row, dot);
+                        <a href="@State.ViewLink("session/" + Uri.EscapeDataString(dot.SessionId))" data-tip="@tip" aria-label="@tip">
+                            <text class="tl-dot @StatusClass(dot.Worst)" x="@F(X(Days(dot.Date!.Value)))" y="@F(y)" dy="0.35em" text-anchor="middle">@MatrixDisplay.Symbol(dot.Worst)</text>
+                        </a>
+                    }
+                    @if (undated > 0)
+                    {
+                        <g><text class="tl-undated" x="@F(Width - Right + 6)" y="@F(y)" dy="0.32em">+@undated undated</text></g>
+                    }
+                }
+            </svg>
+        </div>
+        <details class="as-table">
+            <summary>as a table</summary>
+            <table class="i-table">
+                <thead><tr><th scope="col">subject</th><th scope="col">sessions</th><th scope="col">latest</th><th scope="col">failing (failed or error)</th></tr></thead>
+                <tbody>
+                    @foreach (var row in timeline.Rows)
+                    {
+                        <tr>
+                            <th scope="row">@(row.Subject ?? "unknown subject")</th>
+                            <td>@row.Sessions.Count</td>
+                            <td>@When(row.Sessions.Where(s => s.Date is not null).Select(s => s.Date).DefaultIfEmpty(null).Max())</td>
+                            <td>@row.Sessions.Count(s => s.Worst is { } w && QcStatuses.IsFailing(w))</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </details>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public MatrixQuery Query { get; set; } = MatrixQuery.Default;
+
+    [Parameter] public DateOnly Today { get; set; }
+
+    private const double Width = 1000, Left = 130, Right = 80, Top = 26, Bottom = 6, RowHeight = 18;
+
+    private double Height => Top + timeline!.Rows.Count * RowHeight + Bottom;
+
+    private SubjectTimeline? timeline;
+    private Scale x = Scale.Linear(0, 1, 1);
+    private string? error;
+    private string? loaded;
+    private int loadId;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var view = Query.ToQueryString() + "|" + Today;
+        if (view == loaded) return;
+        loaded = view;
+        var id = ++loadId;
+        (timeline, error) = (null, null);
+        try
+        {
+            var read = await Insights.SubjectsAsync(Query.ToFilter(Qc.App.Services.AppState.Zone, Today), Query.Page)
+                       ?? new SubjectTimeline([], 0, Query.Page);
+            if (id != loadId) return;
+            var days = read.Rows.SelectMany(r => r.Sessions).Where(s => s.Date is not null).Select(s => Days(s.Date!.Value)).ToList();
+            if (days.Count > 0)
+            {
+                var (d0, d1) = (days.Min(), days.Max());
+                var pad = d1 > d0 ? (d1 - d0) * 0.02 : 1;
+                x = Scale.Linear(d0 - pad, d1 + pad, Width - Left - Right);
+            }
+            timeline = read;
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            if (id == loadId) error = e.Message;
+        }
+    }
+
+    private void Go(int page) => State.ShowAt(State.Path, Query with { Page = page });
+
+    private double X(double days) => Left + x.Map(days);
+
+    private static double Days(DateTimeOffset date) => date.ToUnixTimeMilliseconds() / 86_400_000.0;
+
+    private static DateTimeOffset FromDays(double days) => DateTimeOffset.FromUnixTimeMilliseconds((long)Math.Round(days * 86_400_000));
+
+    private IEnumerable<(double Tick, string Label)> XTicks() =>
+        DateTicks.Between(FromDays(x.Min), FromDays(x.Max), Qc.App.Services.AppState.Zone, 8).Select(t => (Days(t.Date), t.Label));
+
+    private string Cap()
+    {
+        var first = Query.Page * InsightCaps.SubjectsPerPage + 1;
+        var last = first + timeline!.Rows.Count - 1;
+        return $"Subjects {first}–{last} of {timeline.Subjects:N0} ({InsightCaps.SubjectsPerPage} per page), the one with the newest session first · from the sessions table";
+    }
+
+    private static string Tip(SubjectRow row, SubjectDot dot) =>
+        $"{(dot.Worst is { } w ? MatrixDisplay.Name(w) : "no results")} · {dot.SessionId}\nsubject {row.Subject ?? "unknown"} · {When(dot.Date)}\nopens the session";
+
+    private string Summary() =>
+        $"Timeline of {timeline!.Rows.Count} subjects; {timeline.Rows.Sum(r => r.Sessions.Count)} sessions, "
+        + $"{timeline.Rows.Sum(r => r.Sessions.Count(s => s.Worst is { } w && QcStatuses.IsFailing(w)))} of them failing.";
+}

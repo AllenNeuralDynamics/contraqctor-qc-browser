@@ -116,7 +116,7 @@ public sealed class CacheClient
         return rows?.Select(Column).FirstOrDefault(c => c.SessionId == sessionId);
     }
 
-    private static SessionColumn Column(Dictionary<string, object?> r) => new(
+    internal static SessionColumn Column(Dictionary<string, object?> r) => new(
         Text(r, "session_id") ?? "",
         Text(r, "run_id") ?? "",
         Text(r, "asset_name") ?? "",
@@ -262,7 +262,7 @@ public sealed class CacheClient
         return parsed;
     }
 
-    private static QcStatus? ParseStatus(string? text)
+    internal static QcStatus? ParseStatus(string? text)
     {
         foreach (var status in Enum.GetValues<QcStatus>())
         {
@@ -271,7 +271,7 @@ public sealed class CacheClient
         return null;
     }
 
-    private static string? Text(Dictionary<string, object?> row, string column) =>
+    internal static string? Text(Dictionary<string, object?> row, string column) =>
         row.GetValueOrDefault(column) switch
         {
             null => null,
@@ -281,7 +281,7 @@ public sealed class CacheClient
         };
 
     /// <summary>A list column as <c>", "</c>-joined text; null when it is null or empty.</summary>
-    private static string? Names(Dictionary<string, object?> row, string column) =>
+    internal static string? Names(Dictionary<string, object?> row, string column) =>
         row.GetValueOrDefault(column) switch
         {
             IEnumerable<object?> list when list.OfType<string>().Where(s => s.Length > 0).ToList() is { Count: > 0 } names => string.Join(", ", names),
@@ -289,7 +289,7 @@ public sealed class CacheClient
             _ => null,
         };
 
-    private static double? Number(Dictionary<string, object?> row, string column) =>
+    internal static double? Number(Dictionary<string, object?> row, string column) =>
         row.GetValueOrDefault(column) switch
         {
             null => null,
@@ -303,7 +303,7 @@ public sealed class CacheClient
             _ => null,
         };
 
-    private static DateTimeOffset? Time(Dictionary<string, object?> row, string column) =>
+    internal static DateTimeOffset? Time(Dictionary<string, object?> row, string column) =>
         row.GetValueOrDefault(column) switch
         {
             null => null,

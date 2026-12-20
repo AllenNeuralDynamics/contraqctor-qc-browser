@@ -1,0 +1,270 @@
+@using Qc.Core.Charts
+@using Qc.Core.Insights
+@using Qc.Core.View
+@using Qc.Data.Cache
+@using static Qc.App.Components.Viz
+@inject InsightsClient Insights
+@inject Qc.App.Services.AppState State
+
+@*
+    View 5, releases: the share of sessions failing per week, one line per contract version (or contraqctor version),
+    and per version its sessions, first and last seen, failing share and the checks whose failing share rose the most
+    against the version before it. Weeks without sessions of a version have no point (the line breaks there).
+*@
+<section class="panel insight versions" aria-labelledby="versions-title">
+    <div class="i-head">
+        <h2 id="versions-title">releases</h2>
+        <p class="i-sub">Share of sessions with a failed or error result per week, one line per version.</p>
+        <div class="f presets" role="group" aria-label="group by">
+            <span class="f-name">group by</span>
+            <button type="button" class="opt" data-by="contract" aria-pressed="@(Field == VersionField.Contract ? "true" : "false")"
+                    @onclick="() => SetField(VersionField.Contract)">contract version</button>
+            <button type="button" class="opt" data-by="contraqctor" aria-pressed="@(Field == VersionField.Contraqctor ? "true" : "false")"
+                    @onclick="() => SetField(VersionField.Contraqctor)">contraqctor version</button>
+        </div>
+    </div>
+
+    @if (error is not null)
+    {
+        <p class="msg error">@error</p>
+    }
+    else if (versions is null)
+    {
+        <p class="empty loading">reading sessions…</p>
+    }
+    else if (versions.Count == 0)
+    {
+        <p class="empty">No sessions match these filters. Remove a filter chip or pick a longer date range.</p>
+    }
+    else
+    {
+        <p class="i-cap">@Cap()</p>
+        <div class="versions-body">
+            <figure class="chart v-chart">
+                @if (weeks.Count == 0)
+                {
+                    <p class="empty">None of these sessions has a date, so there are no weeks to draw.</p>
+                }
+                else
+                {
+                    <svg viewBox="0 0 @Width @Height" role="group" aria-label="@Summary()">
+                        @foreach (var tick in new[] { 0.0, 0.25, 0.5, 0.75, 1.0 })
+                        {
+                            var py = Y(tick);
+                            <g class="ytick">
+                                <line class="grid" x1="@F(Left)" x2="@F(Width - Right)" y1="@F(py)" y2="@F(py)" />
+                                <text x="@F(Left - 6)" y="@F(py)" dy="0.32em" text-anchor="end">@Percent(tick)</text>
+                            </g>
+                        }
+                        @foreach (var (tick, label) in XTicks())
+                        {
+                            var px = X(tick);
+                            <g class="xtick">
+                                <line class="tickmark" x1="@F(px)" x2="@F(px)" y1="@F(Top + PlotHeight)" y2="@F(Top + PlotHeight + 4)" />
+                                <text x="@F(px)" y="@F(Top + PlotHeight + 16)" text-anchor="middle">@label</text>
+                            </g>
+                        }
+                        <line class="axis" x1="@F(Left)" x2="@F(Width - Right)" y1="@F(Top + PlotHeight)" y2="@F(Top + PlotHeight)" />
+                        @for (var v = 0; v < shown.Count; v++)
+                        {
+                            var version = shown[v].Version;
+                            var color = Palette[v];
+                            var points = weeks.Where(w => w.Version == version).OrderBy(w => w.Week).ToList();
+                            <path class="v-line" d="@Path(points)" stroke="@color" />
+                            @foreach (var p in points)
+                            {
+                                var tip = Tip(p);
+                                <a href="@State.MatrixLink(InsightLinks.VersionWeek(Query, Field, p.Version, p.Week))" data-tip="@tip" aria-label="@tip">
+                                    <circle class="pt" cx="@F(X(Days(p.Week)))" cy="@F(Y(p.Rate))" r="4" fill="@color" />
+                                </a>
+                            }
+                            @if (shown.Count <= 4 && points.Count > 0)
+                            {
+                                var end = points[^1];
+                                <g><text class="v-end" x="@F(X(Days(end.Week)) + 8)" y="@F(Y(end.Rate))" dy="0.32em">@version</text></g>
+                            }
+                        }
+                    </svg>
+                    <div class="legend">
+                        @for (var v = 0; v < shown.Count; v++)
+                        {
+                            <span class="rig"><span class="swatch" style="background: @Palette[v]"></span>@shown[v].Version</span>
+                        }
+                    </div>
+                }
+            </figure>
+
+            <div class="v-tables">
+                @foreach (var version in Releases.Chronological(shown))
+                {
+                    var regressions = rises.GetValueOrDefault(version.Version) ?? [];
+                    <table class="i-table v-table" data-version="@version.Version">
+                        <caption><span class="swatch" style="background: @Palette[IndexOf(version.Version)]"></span>@version.Version</caption>
+                        <tbody>
+                            <tr><th scope="row">sessions</th><td>@version.N.ToString("N0")</td></tr>
+                            <tr><th scope="row">first seen</th><td>@(version.FirstSeen is { } f ? Day(f) : "unknown")</td></tr>
+                            <tr><th scope="row">last seen</th><td>@(version.LastSeen is { } l ? Day(l) : "unknown")</td></tr>
+                            <tr><th scope="row">failing</th><td>@Percent(version.Rate) <span class="muted">(@version.K of @version.N)</span></td></tr>
+                            <tr>
+                                <th scope="row">rose most</th>
+                                <td>
+                                    @if (IsFirst(version))
+                                    {
+                                        <span class="muted">first version shown: nothing to compare with</span>
+                                    }
+                                    else if (regressions.Count == 0)
+                                    {
+                                        <span class="muted">no check fails more often than in the version before</span>
+                                    }
+                                    else
+                                    {
+                                        <ol class="rises">
+                                            @foreach (var r in regressions)
+                                            {
+                                                <li><a href="@State.ViewLink("test", ("key", r.Key))" title="@r.Key">@CoFailMatrix.Abbreviate(r.Key)</a> <span class="muted">@Percent(r.Before) → @Percent(r.After)</span></li>
+                                            }
+                                        </ol>
+                                    }
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                }
+            </div>
+        </div>
+        <details class="as-table">
+            <summary>as a table</summary>
+            <table class="i-table">
+                <thead><tr><th scope="col">week of</th>@foreach (var v in shown)
+                {
+                    <th scope="col">@v.Version</th>
+                }</tr></thead>
+                <tbody>
+                    @foreach (var week in weeks.Select(w => w.Week).Distinct().Order())
+                    {
+                        <tr>
+                            <th scope="row">@Day(week)</th>
+                            @foreach (var v in shown)
+                            {
+                                var cell = weeks.FirstOrDefault(w => w.Version == v.Version && w.Week == week);
+                                <td>@(cell is null ? "" : $"{Percent(cell.Rate)} ({cell.K}/{cell.N})")</td>
+                            }
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </details>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public MatrixQuery Query { get; set; } = MatrixQuery.Default;
+
+    [Parameter] public DateOnly Today { get; set; }
+
+    /// <summary>The column the lines are grouped by (the address's <c>by=</c>).</summary>
+    [Parameter] public VersionField Field { get; set; }
+
+    private const double Width = 640, Height = 260, Left = 44, Right = 70, Top = 12, Bottom = 30;
+    private const double PlotWidth = Width - Left - Right, PlotHeight = Height - Top - Bottom;
+
+    private IReadOnlyList<VersionSummary>? versions;
+    private IReadOnlyList<VersionSummary> shown = [];
+    private IReadOnlyList<VersionWeek> weeks = [];
+    private IReadOnlyDictionary<string, IReadOnlyList<Regression>> rises = new Dictionary<string, IReadOnlyList<Regression>>();
+    private Scale x = Scale.Linear(0, 1, PlotWidth);
+    private string? error;
+    private string? loaded;
+    private int loadId;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var view = Query.ToQueryString() + "|" + Today + "|" + Field;
+        if (view == loaded) return;
+        loaded = view;
+        var id = ++loadId;
+        (versions, error) = (null, null);
+        try
+        {
+            var filter = Query.ToFilter(Qc.App.Services.AppState.Zone, Today);
+            var offset = Qc.App.Services.AppState.OffsetSeconds;
+            var all = await Insights.VersionsAsync(filter, Field, offset) ?? [];
+            var drawn = Releases.Shown(all);
+            var names = drawn.Select(v => v.Version).ToList();
+            var byWeek = (await Insights.VersionWeeksAsync(filter, Field, offset) ?? []).Where(w => names.Contains(w.Version)).ToList();
+            var shares = await Insights.KeySharesAsync(filter, Field, names) ?? [];
+            if (id != loadId) return;
+
+            if (byWeek.Count > 0)
+            {
+                var (d0, d1) = (byWeek.Min(w => Days(w.Week)), byWeek.Max(w => Days(w.Week)));
+                var pad = d1 > d0 ? (d1 - d0) * 0.03 : 3.5;
+                x = Scale.Linear(d0 - pad, d1 + pad, PlotWidth);
+            }
+            (shown, weeks) = (drawn, byWeek);
+            rises = Releases.Regressions(Releases.Chronological(drawn).Select(v => v.Version).ToList(), shares);
+            versions = all;
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            if (id == loadId) error = e.Message;
+        }
+    }
+
+    private void SetField(VersionField field) =>
+        State.ShowAt(State.Path, Query, replace: true, parameters: field == VersionField.Contraqctor ? [("by", "contraqctor")] : []);
+
+    private bool IsFirst(VersionSummary version) => Releases.Chronological(shown).FirstOrDefault()?.Version == version.Version;
+
+    private int IndexOf(string version)
+    {
+        for (var i = 0; i < shown.Count; i++)
+        {
+            if (shown[i].Version == version) return i;
+        }
+        return 0;
+    }
+
+    private double X(double days) => Left + x.Map(days);
+
+    private static double Y(double rate) => Top + PlotHeight - rate * PlotHeight;
+
+    private static double Days(DateOnly day) => InsightSql.DayNumber(day) + 3.5;
+
+    private static DateTimeOffset FromDays(double days) => DateTimeOffset.FromUnixTimeMilliseconds((long)Math.Round(days * 86_400_000));
+
+    private IEnumerable<(double Tick, string Label)> XTicks() =>
+        DateTicks.Between(FromDays(x.Min), FromDays(x.Max), TimeZoneInfo.Utc, 6)
+            .Select(t => (t.Date.ToUnixTimeMilliseconds() / 86_400_000.0, t.Label));
+
+    // a line through consecutive weeks; a week without sessions breaks it
+    private string Path(IReadOnlyList<VersionWeek> points)
+    {
+        var d = new System.Text.StringBuilder();
+        for (var i = 0; i < points.Count; i++)
+        {
+            var joined = i > 0 && points[i].Week.DayNumber - points[i - 1].Week.DayNumber == 7;
+            d.Append(joined ? " L" : " M").Append(F(X(Days(points[i].Week)))).Append(',').Append(F(Y(points[i].Rate)));
+        }
+        return d.ToString().Trim();
+    }
+
+    private string What => Field == VersionField.Contract ? "contract" : "contraqctor";
+
+    private string Tip(VersionWeek p) =>
+        $"{What} {p.Version} · week of {Day(p.Week)}\n{p.K} of {p.N} sessions failing ({Percent(p.Rate)})\n"
+        + (Field == VersionField.Contract && p.Version != "unknown"
+            ? "opens the matrix: this version and week, failing rows"
+            : "opens the matrix: this week, failing rows (the matrix cannot filter by this version)");
+
+    private string Cap()
+    {
+        var cut = versions!.Count > shown.Count ? $"the {shown.Count} newest of {versions.Count} {What} versions" : Count(versions.Count, $"{What} version", $"{What} versions");
+        return $"{Count(versions.Sum(v => v.N), "session", "sessions")} · {cut} · the newest {InsightCaps.VersionWeeks} weeks at most · "
+            + $"checks compared over the newest {InsightCaps.VersionSessions} sessions of each version";
+    }
+
+    private string Summary() =>
+        "Failing share per week by version: "
+        + string.Join("; ", shown.Select(v => $"{v.Version} {Percent(v.Rate)} over {v.N} sessions"));
+}

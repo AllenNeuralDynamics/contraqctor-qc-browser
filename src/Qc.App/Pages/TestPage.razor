@@ -1,10 +1,12 @@
 @page "/test"
 @using System.Globalization
 @using Qc.Core.Charts
+@using Qc.Core.Insights
 @using Qc.Core.Matrix
 @using Qc.Core.View
 @using Qc.App.Components
 @inject Qc.Data.Cache.CacheClient Cache
+@inject Qc.Data.Cache.InsightsClient Insights
 @inject Qc.Data.DataRootOptions Data
 @inject Qc.App.Services.AppState State
 
@@ -43,14 +45,40 @@
             }
             else
             {
+                @if (plots.Any(p => !MetricChart.ColoursRigs(p.Rigs.Count)))
+                {
+                    <label class="rig-pick">
+                        <span>more than eight rigs, so no rig has a colour: highlight one</span>
+                        <input list="rig-options" id="rig-pick" placeholder="rig…" value="@highlight" @onchange="e => highlight = e.Value as string is { Length: > 0 } v ? v : null" />
+                        <datalist id="rig-options">
+                            @foreach (var rig in plots.SelectMany(p => p.Rigs).Distinct().Order(StringComparer.Ordinal))
+                            {
+                                <option value="@rig"></option>
+                            }
+                        </datalist>
+                    </label>
+                }
                 <div class="charts">
                     @foreach (var plot in plots)
                     {
-                        <MetricChart Plot="plot" Key="@Key" />
+                        <MetricChart Plot="plot" Key="@Key" Highlight="@highlight" />
                     }
                 </div>
             }
         </section>
+
+        @if (spreads.Count > 0)
+        {
+            <section class="panel spread-panel">
+                <h2>by rig</h2>
+                <div class="charts">
+                    @foreach (var spread in spreads)
+                    {
+                        <RigSpreadChart Spread="spread" Plot="@plots.FirstOrDefault(p => p.Name == spread.Name)" Query="State.Query" />
+                    }
+                </div>
+            </section>
+        }
 
         <section class="panel failing-panel">
             <h2>failing sessions <span class="count">@failing.Count</span></h2>
@@ -99,6 +127,9 @@
 
     private IReadOnlyList<SessionColumn>? sessions;
     private IReadOnlyList<MetricPlot> plots = [];
+    private IReadOnlyList<RigSpread> spreads = [];
+    private string? highlight;
+    private bool capped;
     private List<(SessionColumn Column, ResultCellInput Result)> failing = [];
     private int ran;
     private string? error;
@@ -118,12 +149,18 @@
         (sessions, error) = (null, null);
         try
         {
-            // the sessions the matrix shows with these filters (its page)
-            var page = (await Cache.SessionsAsync(query.ToFilter(Qc.App.Services.AppState.Zone, Qc.App.Services.AppState.Today))).Take(MatrixQuery.PageSize).ToList();
+            // the newest sessions of the filters, up to the cap (one more, to know whether it cut)
+            var filter = query.ToFilter(Qc.App.Services.AppState.Zone, Qc.App.Services.AppState.Today) with { Limit = InsightCaps.MetricSessions + 1, Offset = 0 };
+            var read = await Cache.SessionsAsync(filter);
+            var page = read.Take(InsightCaps.MetricSessions).ToList();
             var ids = page.Select(s => s.SessionId).ToList();
             var metrics = ids.Count == 0 ? [] : await Cache.MetricsAsync(Key, ids);
             var ofKey = ids.Count == 0 ? [] : await Cache.ResultsAsync(ids, Key);
+            var byRig = ids.Count == 0 ? [] : await Insights.RigSpreadAsync(Key, ids) ?? [];
             if (id != loadId) return;
+
+            capped = read.Count > page.Count;
+            spreads = byRig.Select(r => RigSpread.Build(r.Name, r.Overall, r.Rigs, query.Rigs)).Where(r => r.Rigs.Count > 0).ToList();
 
             var byId = page.ToDictionary(s => s.SessionId, StringComparer.Ordinal);
             var order = page.Select((s, i) => (s.SessionId, i)).ToDictionary(p => p.SessionId, p => p.i, StringComparer.Ordinal);
@@ -146,7 +183,8 @@
     private string Summary()
     {
         var sessionsFailing = failing.Select(f => f.Column.SessionId).Distinct(StringComparer.Ordinal).Count();
-        return $"{sessions!.Count} {(sessions.Count == 1 ? "session" : "sessions")} in the matrix view · ran in {ran} · failing in {sessionsFailing}";
+        var which = capped ? $"the newest {InsightCaps.MetricSessions} sessions in the filter" : $"{sessions!.Count} {(sessions.Count == 1 ? "session" : "sessions")} in the filter";
+        return $"{which} · ran in {ran} · failing in {sessionsFailing}";
     }
 
     private static string Date(SessionColumn column) =>

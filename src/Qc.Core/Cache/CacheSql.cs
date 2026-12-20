@@ -109,6 +109,17 @@ public static class CacheSql
         ArgumentOutOfRangeException.ThrowIfLessThan(filter.Limit, 1, nameof(filter));
         ArgumentOutOfRangeException.ThrowIfNegative(filter.Offset, nameof(filter));
 
+        return $"SELECT {SessionColumns} FROM sessions"
+            + $" WHERE {Where(filter)} ORDER BY \"date\" DESC NULLS LAST, session_id"
+            + string.Create(CultureInfo.InvariantCulture, $" LIMIT {filter.Limit} OFFSET {filter.Offset}");
+    }
+
+    /// <summary>
+    /// The condition on the <c>sessions</c> view that keeps the sessions of <paramref name="filter"/> (its limit and
+    /// offset aside); <c>true</c> when nothing is filtered.
+    /// </summary>
+    public static string Where(SessionFilter filter)
+    {
         var conditions = new List<string>();
         if (filter.From is { } from) conditions.Add($"{SessionDate} >= {Timestamp(from)}");
         if (filter.To is { } to) conditions.Add($"{SessionDate} <= {Timestamp(to)}");
@@ -122,10 +133,7 @@ public static class CacheSql
         }
         if (filter.ContractVersion is { } version) conditions.Add($"contract_version = {Literal(version)}");
 
-        var where = conditions.Count > 0 ? string.Join(" AND ", conditions) : "true";
-        return $"SELECT {SessionColumns} FROM sessions"
-            + $" WHERE {where} ORDER BY \"date\" DESC NULLS LAST, session_id"
-            + string.Create(CultureInfo.InvariantCulture, $" LIMIT {filter.Limit} OFFSET {filter.Offset}");
+        return conditions.Count > 0 ? string.Join(" AND ", conditions) : "true";
     }
 
     /// <summary>The session <paramref name="sessionId"/>, with the columns of <see cref="Sessions"/>; no row when it is not in the cache.</summary>

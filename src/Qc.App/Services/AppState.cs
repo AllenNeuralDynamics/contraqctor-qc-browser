@@ -31,6 +31,9 @@ public sealed class AppState : IDisposable
     /// <summary>The browser's time zone: session days and times are shown and filtered in it.</summary>
     public static TimeZoneInfo Zone => TimeZoneInfo.Local;
 
+    /// <summary>The browser zone's offset from UTC now, in seconds: the insights count days in it.</summary>
+    public static int OffsetSeconds => (int)Zone.GetUtcOffset(DateTime.UtcNow).TotalSeconds;
+
     /// <summary>Today in the browser's time zone: date presets count back from it.</summary>
     public static DateOnly Today => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTime.UtcNow, Zone));
 
@@ -93,6 +96,31 @@ public sealed class AppState : IDisposable
         var query = Query.ToQueryString(Kept());
         return query.Length == 0 ? "./" : query;
     }
+
+    /// <summary>The cross-session page showing <paramref name="query"/>, keeping the kept address parameters.</summary>
+    public string MatrixLink(MatrixQuery query)
+    {
+        var text = query.ToQueryString(Kept());
+        return text.Length == 0 ? "./" : text;
+    }
+
+    /// <summary>
+    /// A link to <paramref name="path"/> with <paramref name="parameters"/>, the kept address parameters and the view
+    /// <paramref name="query"/> (as <see cref="ViewLink"/> does with the current one).
+    /// </summary>
+    public string QueryLink(string path, MatrixQuery query, params (string Name, string Value)[] parameters) =>
+        path + query.ToQueryString(parameters.Select(p => new KeyValuePair<string, string>(p.Name, p.Value)).Concat(Kept()));
+
+    /// <summary>Shows <paramref name="query"/> on another page (an insight), not the matrix.</summary>
+    public void ShowAt(string path, MatrixQuery query, bool replace = false, params (string Name, string Value)[] parameters) =>
+        navigation.NavigateTo(navigation.BaseUri + QueryLink(path, query, parameters), new NavigationOptions { ReplaceHistoryEntry = replace });
+
+    /// <summary>The address's path relative to the app's base, without the query.</summary>
+    public string Path => navigation.ToBaseRelativePath(navigation.Uri).Split('?', '#')[0];
+
+    /// <summary>The value of an address parameter that is not part of the view (such as <c>a</c> on the compare page); null when absent.</summary>
+    public string? Parameter(string name) =>
+        MatrixQuery.OtherParameters(new Uri(navigation.Uri).Query).Where(p => p.Key == name).Select(p => p.Value).FirstOrDefault();
 
     private IReadOnlyList<KeyValuePair<string, string>> Kept() =>
         MatrixQuery.OtherParameters(new Uri(navigation.Uri).Query).Where(p => p.Key == "root").ToList();
