@@ -110,6 +110,19 @@ public class MatrixQueryTests
         Assert.Null(filter.To);
     }
 
+    [Theory]
+    [InlineData("page=2147483647")]
+    [InlineData("page=100001")]
+    public void CapsThePageSoTheOffsetCannotOverflow(string text)
+    {
+        var query = MatrixQuery.Parse(text);
+        var filter = query.ToFilter(TimeZoneInfo.Utc);
+
+        Assert.Equal(MatrixQuery.MaxPage - 1, query.Page);
+        Assert.Equal((MatrixQuery.MaxPage - 1) * MatrixQuery.PageSize, filter.Offset);
+        Assert.True(filter.Offset > 0);
+    }
+
     [Fact]
     public void TheFilterBoundsAreWholeDaysInTheGivenZone()
     {

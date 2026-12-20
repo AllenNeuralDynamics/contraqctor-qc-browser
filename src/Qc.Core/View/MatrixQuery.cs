@@ -31,6 +31,9 @@ public sealed record MatrixQuery(
     /// <summary>Sessions per page.</summary>
     public const int PageSize = 60;
 
+    /// <summary>Highest page number read from an address (1-based); a greater one is read as this one, so the offset cannot overflow.</summary>
+    public const int MaxPage = 100_000;
+
     private static readonly string[] Names = ["from", "to", "rig", "subject", "contract", "failing", "page", "expand", "collapse"];
 
     /// <summary>Every session, no filter, nothing expanded or collapsed.</summary>
@@ -52,7 +55,7 @@ public sealed record MatrixQuery(
                 case "contract" when value.Length > 0: q = q with { Contract = value }; break;
                 case "failing" when value == "1": q = q with { OnlyFailing = true }; break;
                 case "page" when int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var page) && page >= 1:
-                    q = q with { Page = page - 1 };
+                    q = q with { Page = Math.Min(page, MaxPage) - 1 };
                     break;
                 case "expand" when value.Length > 0: expanded.Add(value); break;
                 case "collapse" when value.Length > 0: collapsed.Add(value); break;

@@ -28,6 +28,10 @@
     }
     else if (stage == Stage.Failed)
     {
+        @if (cacheLoaded)
+        {
+            <FilterBar Query="query" Facets="facets" OnChange="q => State.Show(q)" />
+        }
         <p class="msg error">@error</p>
         <p class="hint">Data root: <code>@Data.Root</code></p>
     }
@@ -94,6 +98,7 @@
     private bool hasOlder;
     private bool cacheLoaded;
     private int loadId;
+    private string? failedView;
 
     protected override async Task OnInitializedAsync()
     {
@@ -109,10 +114,13 @@
     private async Task LoadAsync()
     {
         query = State.Query;
-        if (stage is Stage.NoCache or Stage.Failed) return;
+        // a missing cache stays missing; a failure is retried when the view changes
+        if (stage == Stage.NoCache) return;
+        if (stage == Stage.Failed && failedView == query.ToQueryString()) return;
         if (loadedQuery is not null && loadedQuery.SameSessions(query))
         {
             Arrange();
+            stage = Stage.Ready;
             StateHasChanged();
             return;
         }
@@ -151,6 +159,7 @@
         {
             if (id != loadId) return;
             error = e.Message;
+            failedView = query.ToQueryString();
             stage = Stage.Failed;
         }
         finally

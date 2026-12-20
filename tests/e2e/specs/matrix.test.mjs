@@ -175,4 +175,28 @@ describe('cross-session matrix', () => {
     assert.equal(await page.isDisabled('button.older'), true);
     await context.close();
   });
+
+  it('a page past the last session shows no sessions and can go back to newer ones', async () => {
+    const { page, context } = await openApp(browser, `${ROOT}&page=2`);
+    assert.match(await page.textContent('.empty'), /No sessions match these filters/);
+    assert.equal(await page.isDisabled('button.newer'), false);
+    await page.click('button.newer');
+    await waitForColumns(page, 3);
+    assert.doesNotMatch(page.url(), /page=/);
+    await context.close();
+  });
+
+  it('a failed load is retried when the view changes', async () => {
+    const context = await browser.newContext({ timezoneId: 'UTC' });
+    const page = await context.newPage();
+    const fail = r => r.abort();
+    await page.route('**/fixtures/cache/sessions/**', fail);
+    await page.goto(appUrl() + ROOT);
+    await page.waitForSelector('.msg.error', { timeout: 90000 });
+    await page.unroute('**/fixtures/cache/sessions/**', fail);
+    // navigate inside the app (not a reload), as a filter change does
+    await page.evaluate(route => window.Blazor.navigateTo(route), `${ROOT}&rig=rig-a`);
+    await waitForColumns(page, 2, 90000);
+    await context.close();
+  });
 });
