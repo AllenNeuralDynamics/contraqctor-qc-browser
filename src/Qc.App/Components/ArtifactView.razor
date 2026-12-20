@@ -13,13 +13,13 @@
         <span class="a-type">@Artifact.MediaType</span>
         @if (uri is not null && Linkable)
         {
-            <a class="a-open" href="@uri" target="_blank" rel="noopener noreferrer">open</a>
+            <a class="a-open" href="@uri" target="_blank" rel="noopener noreferrer">Open</a>
         }
     </figcaption>
 
     @if (error is not null)
     {
-        <p class="artifact-error">could not show <code>@Artifact.Path</code>: @error</p>
+        <p class="artifact-error">Could not show <code>@Artifact.Path</code>: @error</p>
     }
     else if (uri is not null)
     {
@@ -45,26 +45,26 @@
             case ArtifactKind.Text:
                 @if (text is null)
                 {
-                    <p class="a-loading">loading…</p>
+                    <p class="a-loading">Loading…</p>
                 }
                 else
                 {
                     <pre class="a-text">@text.Text</pre>
                     @if (text.Truncated)
                     {
-                        <p class="a-note">truncated at @(ResultDisplay.TextLimit / 1024) KB; <a href="@uri" target="_blank" rel="noopener noreferrer">open the whole file</a></p>
+                        <p class="a-note">Cut at @(ResultDisplay.TextLimit / 1024) KB. <a href="@uri" target="_blank" rel="noopener noreferrer">Open the whole file</a></p>
                     }
                 }
                 break;
             case ArtifactKind.Csv:
                 @if (csv is null)
                 {
-                    <p class="a-loading">loading…</p>
+                    <p class="a-loading">Loading…</p>
                 }
                 else
                 {
                     <div class="table-wrap">
-                        <table class="data-table">
+                        <table class="data data-table">
                             <thead><tr>@foreach (var name in csv.Header) { <th>@name</th> }</tr></thead>
                             <tbody>
                                 @foreach (var row in csv.Rows)
@@ -76,12 +76,12 @@
                     </div>
                     @if (csv.Truncated)
                     {
-                        <p class="a-note">truncated: the first @csv.Rows.Count rows; <a href="@uri" target="_blank" rel="noopener noreferrer">open the whole file</a></p>
+                        <p class="a-note">The first @csv.Rows.Count rows. <a href="@uri" target="_blank" rel="noopener noreferrer">Open the whole file</a></p>
                     }
                 }
                 break;
             default:
-                <a class="download" href="@uri" download="@FileName">download @FileName</a>
+                <a class="download" href="@uri" download="@FileName">Download @FileName</a>
                 break;
         }
     }
@@ -158,7 +158,7 @@
         }
     }
 
-    private void Failed() => error = $"the file did not load ({uri}).";
+    private void Failed() => error = $"The file did not load ({uri}).";
 
     public void Dispose()
     {

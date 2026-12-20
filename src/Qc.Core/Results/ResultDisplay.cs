@@ -14,6 +14,22 @@ public sealed record ResultSection(string Group, IReadOnlyList<SuiteSection> Sui
 /// <summary>The results of one suite within a group, in the order they ran.</summary>
 public sealed record SuiteSection(string Suite, IReadOnlyList<ResultEntry> Results);
 
+/// <summary>
+/// One row of the session page: a result, or several results of the same check with the same status and message that
+/// differ only in their instance (shown once, "×N"). Entries are in the order they ran.
+/// </summary>
+public sealed record ResultRow(IReadOnlyList<ResultEntry> Entries)
+{
+    /// <summary>The first result, which the row's status, check and message are taken from.</summary>
+    public ResultEntry First => Entries[0];
+
+    /// <summary>Number of results in the row.</summary>
+    public int Count => Entries.Count;
+
+    /// <summary>The instance of each result (<c>/</c>-joined), empty when it has none.</summary>
+    public IReadOnlyList<string> Instances => Entries.Select(ResultDisplay.Instance).ToList();
+}
+
 /// <summary>A metric of a result with its spec.</summary>
 /// <param name="Value">The value as text: a number, <c>true</c>/<c>false</c>, or <c>–</c> when there is none.</param>
 /// <param name="OutOfRange">The value is below <paramref name="Min"/> or above <paramref name="Max"/>.</param>
@@ -127,8 +143,39 @@ public static class ResultDisplay
         };
     }
 
-    /// <summary>True for results shown open: those that failed or errored.</summary>
-    public static bool OpenByDefault(QcStatus status) => QcStatuses.IsFailing(status);
+    /// <summary>
+    /// The rows of a group: its results in the order of its suites, where results of the same check (key) with the same
+    /// status and message, differing only in instance, are one row.
+    /// </summary>
+    public static IReadOnlyList<ResultRow> Rows(ResultSection section)
+    {
+        var rows = new List<List<ResultEntry>>();
+        var byCheck = new Dictionary<(string Key, QcStatus Status, string Message), List<ResultEntry>>();
+        foreach (var entry in section.Suites.SelectMany(s => s.Results))
+        {
+            var id = (entry.Key, entry.Status, (entry.Message ?? "").Trim());
+            if (Instance(entry).Length > 0 && byCheck.TryGetValue(id, out var row) && row.All(r => Instance(r) != Instance(entry)))
+            {
+                row.Add(entry);
+                continue;
+            }
+            var created = new List<ResultEntry> { entry };
+            rows.Add(created);
+            if (Instance(entry).Length > 0) byCheck.TryAdd(id, created);
+        }
+        return rows.Select(r => new ResultRow(r)).ToList();
+    }
+
+    /// <summary>The instance of a result, <c>/</c>-joined; empty when it has none.</summary>
+    public static string Instance(ResultEntry entry) =>
+        entry.Stream is { Instance.Count: > 0 } stream ? string.Join("/", stream.Instance) : "";
+
+    /// <summary>
+    /// Whether a row starts open: the result asked for (<paramref name="highlighted"/>), or the only row with a problem
+    /// (failed, error or warning) on the page, since there is nothing else to scan.
+    /// </summary>
+    public static bool OpenByDefault(QcStatus status, bool highlighted, int problemRows) =>
+        highlighted || (problemRows == 1 && status is not (QcStatus.Passed or QcStatus.Skipped));
 
     /// <summary>The metrics of a result in the order written, then specs without a value.</summary>
     public static IReadOnlyList<MetricRow> MetricRows(ResultEntry entry)

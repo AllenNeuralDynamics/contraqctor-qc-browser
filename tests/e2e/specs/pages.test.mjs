@@ -11,7 +11,7 @@ const CAMERA = 'CameraQc.test_frame_rate @ cameras[*]';
 const RESULTS_JSON = `**/fixtures/results/${SESSION}/contraqctor_qc/results.json`;
 const SESSION_READY = '.session-page .result, .session-page .all-passed, .session-page .msg.error';
 const ALL = 'passed=show&';
-const TEST_READY = '.test-page .charts, .test-page .empty:not(.loading), .test-page .msg.error';
+const TEST_READY = '.test-page .charts, .test-page .failing-panel, .test-page .empty:not(.loading), .test-page .msg.error';
 
 const sessionUrl = (id, extra = '') => `session/${encodeURIComponent(id)}?${extra}${ROOT}`;
 const testUrl = (key, extra = '') => `test?key=${encodeURIComponent(key)}&${extra}${ROOT}`;
@@ -31,20 +31,24 @@ describe('session page', () => {
   before(async () => { browser = await launch(); });
   after(async () => { await browser.close(); });
 
-  it('shows the header, the results by group and suite, and an image for the PNG', async () => {
+  it('shows the header, the verdict, the results by group with readable names, and an image for the PNG', async () => {
     const { page, context, problems } = await openApp(browser, sessionUrl(SESSION, ALL), { wait: SESSION_READY });
     assert.equal(await page.textContent('h1'), SESSION);
-    const header = await page.innerText('.session-head');
+    const header = await page.innerText('.session-meta');
     assert.match(header, /100002/);
     assert.match(header, /rig-a/);
-    assert.match(header, /experimenter\s*Bo Sample/);
-    assert.match(header, /ExampleDataset 1\.0\.0/);
-    assert.match(header, /6 passed/);
-    assert.match(header, /1 failed/);
+    assert.match(header, /Bo Sample/);
+    assert.match(await page.innerText('.verdict'), /^2 problems: 1 failed, 1 warning$/);
 
-    const tests = await page.$$eval('.result .test', els => els.map(e => e.textContent));
-    for (const name of ['test_event_rate', 'test_event_plot', 'test_register_errors', 'test_frame_rate', 'test_session_duration']) {
-      assert.ok(tests.includes(name), `${name} in ${tests}`);
+    // versions and details are one click away
+    assert.equal(await page.$('#session-details'), null);
+    await page.click('button.details-toggle');
+    assert.match(await page.innerText('#session-details'), /ExampleDataset 1\.0\.0/);
+
+    const tests = await page.$$eval('.result .test', els => els.map(e => [e.dataset.test, e.textContent]));
+    for (const [raw, name] of [['test_event_rate', 'Event rate'], ['test_event_plot', 'Event plot'], ['test_register_errors', 'Register errors'],
+      ['test_frame_rate', 'Frame rate'], ['test_session_duration', 'Session duration']]) {
+      assert.ok(tests.some(([r, n]) => r === raw && n === name), `${raw} as ${name} in ${tests}`);
     }
     assert.deepEqual(await page.$$eval('.group > h2 .name', els => els.map(e => e.textContent)), ['Behavior', 'Cameras', 'Session']);
 
@@ -52,9 +56,11 @@ describe('session page', () => {
     assert.match(await img.getAttribute('src'), /\/fixtures\/results\/rig-a_100002_2026-01-06\/contraqctor_qc\/assets\/Behavior\.test_event_plot\.asset\.png$/);
     assert.equal(await img.getAttribute('loading'), 'lazy');
 
-    // failures open, passed results collapsed
-    assert.equal(await page.$eval('.result.s-failed', e => e.open), true);
+    // with more than one problem every row starts collapsed, and opens on a click
+    assert.equal(await page.$eval('.result.s-failed', e => e.open), false);
     assert.equal(await page.$eval(`.result[data-key="${RATE}"]`, e => e.open), false);
+    await page.click('.result.s-failed > summary');
+    assert.equal(await page.$eval('.result.s-failed', e => e.open), true);
     assert.deepEqual(problems, []);
     await context.close();
   });
@@ -155,6 +161,7 @@ describe('session page', () => {
     assert.equal((await page.$$(`${card} .data b`)).length, 0);
     // the error and its collapsed traceback
     const rate = `.result[data-key="${RATE}"]`;
+    await page.click(`${rate} > summary`);
     assert.match(await page.innerText(`${rate} .error-info`), /ValueError: bad <input>/);
     assert.equal(await page.$eval(`${rate} details.traceback`, e => e.open), false);
     // the html frame ran no script
@@ -163,23 +170,22 @@ describe('session page', () => {
     await context.close();
   });
 
-  it('puts the session and rig metadata in collapsible trees at the bottom', async () => {
+  it('puts the session and rig metadata in collapsible trees under versions and details', async () => {
     const { page, context } = await openApp(browser, sessionUrl(SESSION), { wait: SESSION_READY });
+    await page.click('button.details-toggle');
     const meta = await page.$$eval('.metadata > details > summary', els => els.map(e => e.textContent.trim()));
-    assert.deepEqual(meta, ['session', 'rig']);
+    assert.deepEqual(meta, ['Session metadata', 'Rig metadata']);
     assert.match(await page.textContent(".metadata"), /Bo Sample/);
     await context.close();
   });
 
   it('hides passed and skipped results by default and counts them', async () => {
     const { page, context, problems } = await openApp(browser, sessionUrl(SESSION), { wait: SESSION_READY });
-    assert.equal(await page.isChecked('input.hide-passed'), true);
-    assert.match(await page.innerText('.result-filter'), /Hide passed/);
-    assert.match(await page.innerText('#hide-passed-hint'), /skipped/);
+    assert.match(await page.innerText('.result-filter .streams'), /^In 2 of 3 data streams$/);
     const statuses = await page.$$eval('.result', els => els.map(e => [...e.classList].find(c => c.startsWith('s-'))));
     assert.ok(statuses.length > 0);
     assert.ok(statuses.every(s => ['s-failed', 's-error', 's-warning'].includes(s)), statuses.join());
-    assert.match(await page.innerText('.hidden-count'), /^6 passed (and \d+ skipped )?hidden$/);
+    assert.match(await page.innerText('button.show-passed'), /^Show 6 passed( and \d+ skipped)?$/);
     assert.deepEqual(problems, []);
     await context.close();
   });
@@ -187,15 +193,14 @@ describe('session page', () => {
   it('showing passed results puts passed=show in the address, so a link shows everything', async () => {
     const { page, context } = await openApp(browser, sessionUrl(SESSION), { wait: SESSION_READY });
     const before = (await page.$$('.result')).length;
-    await page.uncheck('input.hide-passed');
+    await page.click('button.show-passed');
     await page.waitForFunction(n => document.querySelectorAll('.result').length > n, before);
     assert.match(page.url(), /[?&]passed=show(&|$)/);
     assert.ok(await page.$(`.result[data-key="${RATE}"]`));
 
     await page.reload();
     await page.waitForSelector(`.result[data-key="${RATE}"]`, { timeout: 90000 });
-    assert.equal(await page.isChecked('input.hide-passed'), false);
-    await page.check('input.hide-passed');
+    await page.click('button.hide-passed');
     await page.waitForFunction(() => !/passed=show/.test(location.search));
     assert.equal((await page.$$(`.result[data-key="${RATE}"]`)).length, 0);
     await context.close();
@@ -203,8 +208,8 @@ describe('session page', () => {
 
   it('a ?key= pointing at a passed result shows it while passed results are hidden', async () => {
     const { page, context } = await openApp(browser, sessionUrl(SESSION, `key=${encodeURIComponent(RATE)}&`), { wait: SESSION_READY });
-    assert.equal(await page.isChecked('input.hide-passed'), true);
     await page.waitForSelector(`.result.hl[data-key="${RATE}"]`);
+    assert.ok(await page.$('button.show-passed'));
     assert.equal((await page.$$(`.result[data-key="${PLOT}"]`)).length, 0);
     await context.close();
   });
@@ -220,9 +225,10 @@ describe('session page', () => {
     const { appUrl } = await import('../helpers.mjs');
     await page.goto(appUrl() + sessionUrl(SESSION));
     await page.waitForSelector('.all-passed', { timeout: 90000 });
-    assert.match(await page.innerText('.all-passed'), new RegExp(`^All ${total} checks passed\\.`));
+    assert.equal(await page.innerText('.all-passed'), `All ${total} checks passed`);
     assert.equal((await page.$$('.result')).length, 0);
-    await page.click('.all-passed button.show-passed');
+    assert.equal(await page.innerText('button.show-passed'), 'Show them');
+    await page.click('button.show-passed');
     await page.waitForSelector('.result');
     assert.match(page.url(), /passed=show/);
     await context.close();
@@ -242,7 +248,8 @@ describe('test page', () => {
 
   it('draws one chart per metric with one circle per session', async () => {
     const { page, context, problems } = await openApp(browser, testUrl(RATE), { wait: TEST_READY });
-    assert.equal(await page.textContent('h1'), RATE);
+    assert.equal(await page.textContent('h1'), 'Event rate');
+    assert.equal(await page.textContent('.test-key'), RATE);
     assert.deepEqual(await page.$$eval('.metrics-panel .chart', els => els.map(e => e.dataset.metric)), ['n_events', 'rate_hz']);
     // and the same metrics per rig
     assert.deepEqual(await page.$$eval('.spread-panel .spread', els => els.map(e => e.dataset.metric)), ['n_events', 'rate_hz']);
@@ -257,7 +264,7 @@ describe('test page', () => {
   it('keeps to the sessions of the matrix filters', async () => {
     const { page, context } = await openApp(browser, testUrl(RATE, 'rig=rig-a&'), { wait: TEST_READY });
     assert.equal((await page.$$('.chart[data-metric="rate_hz"] svg .pt')).length, 2);
-    assert.match(await page.getAttribute('.crumbs a', 'href'), /rig=rig-a/);
+    assert.match(await page.getAttribute('.crumb a', 'href'), /rig=rig-a/);
     await context.close();
   });
 

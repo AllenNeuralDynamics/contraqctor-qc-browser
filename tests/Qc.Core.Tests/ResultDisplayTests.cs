@@ -67,14 +67,38 @@ public class ResultDisplayTests
     }
 
     [Theory]
-    [InlineData(QcStatus.Failed, true)]
-    [InlineData(QcStatus.Error, true)]
-    [InlineData(QcStatus.Passed, false)]
-    [InlineData(QcStatus.Warning, false)]
-    [InlineData(QcStatus.Skipped, false)]
-    public void FailuresAndErrorsAreOpenByDefault(QcStatus status, bool open)
+    [InlineData(QcStatus.Failed, false, 1, true)]
+    [InlineData(QcStatus.Warning, false, 1, true)]
+    [InlineData(QcStatus.Error, false, 2, false)]
+    [InlineData(QcStatus.Passed, false, 1, false)]
+    [InlineData(QcStatus.Skipped, false, 0, false)]
+    [InlineData(QcStatus.Passed, true, 3, true)]
+    public void ARowStartsOpenWhenAskedForOrWhenItIsTheOnlyProblem(QcStatus status, bool highlighted, int problemRows, bool open)
     {
-        Assert.Equal(open, ResultDisplay.OpenByDefault(status));
+        Assert.Equal(open, ResultDisplay.OpenByDefault(status, highlighted, problemRows));
+    }
+
+    [Fact]
+    public void ResultsOfOneCheckWithTheSameMessageAreOneRowWithTheirInstances()
+    {
+        var file = Parse("""
+            {"group": "Cameras", "suite": "a.CameraQc", "test": "t1", "status": "error", "message": "no video", "key": "k1", "stream": {"path": ["cameras"], "instance": ["Face"]}},
+            {"group": "Cameras", "suite": "a.CameraQc", "test": "t1", "status": "error", "message": "no video", "key": "k1", "stream": {"path": ["cameras"], "instance": ["Side"]}},
+            {"group": "Cameras", "suite": "a.CameraQc", "test": "t1", "status": "error", "message": "other", "key": "k1", "stream": {"path": ["cameras"], "instance": ["Top"]}},
+            {"group": "Cameras", "suite": "a.CameraQc", "test": "t2", "status": "passed", "message": "no video", "key": "k2", "stream": {"path": ["cameras"], "instance": ["Face"]}},
+            {"group": "Cameras", "suite": "a.CameraQc", "test": "t1", "status": "failed", "message": "no video", "key": "k1", "stream": {"path": ["cameras"], "instance": ["Back"]}},
+            {"group": "Cameras", "suite": "a.CameraQc", "test": "t3", "status": "failed", "message": "same", "key": "k3"},
+            {"group": "Cameras", "suite": "a.CameraQc", "test": "t3", "status": "failed", "message": "same", "key": "k3"}
+            """);
+
+        var rows = ResultDisplay.Rows(ResultDisplay.Sections(file.Results).Single());
+
+        Assert.Equal([2, 1, 1, 1, 1, 1], rows.Select(r => r.Count));
+        Assert.Equal(["Face", "Side"], rows[0].Instances);
+        Assert.Equal("Top", rows[1].Instances.Single());
+        // another status is another row; results without an instance are never merged
+        Assert.Equal(QcStatus.Failed, rows[3].First.Status);
+        Assert.Equal(["k3", "k3"], rows.Skip(4).Select(r => r.First.Key));
     }
 
     [Fact]

@@ -12,46 +12,80 @@
 
 <PageTitle>contraqctor QC/@SessionId</PageTitle>
 
+@*
+    One session: what is wrong, where, and the evidence one click away. The verdict counts the problems; passed and
+    skipped results are hidden until asked for (?passed=show), and each row opens to its evidence and key.
+*@
 <div class="session-page">
-    <p class="crumbs"><a href="@State.HomeLink()">matrix</a> / session
-        <a class="compare-with" href="@State.Link("compare", ("a", SessionId))" title="compare this session with another">compare with…</a></p>
+    <p class="crumb"><a href="@State.HomeLink()">← Matrix</a></p>
 
     @if (error is not null)
     {
-        <h1>@SessionId</h1>
-        <p class="msg error">@error</p>
-        <p class="hint">Data root: <code>@Data.Root</code></p>
+        <h1 class="title">@SessionId</h1>
+        <p class="state problem"><span class="msg error">@error</span> <a class="action" href="@State.HomeLink()">Back to the matrix</a></p>
     }
     else if (file is null || column is null)
     {
-        <h1>@SessionId</h1>
-        <p class="empty loading">reading the session's results…</p>
+        <h1 class="title">@SessionId</h1>
+        <p class="state loading">Reading the session's results…</p>
     }
     else
     {
         var header = ResultDisplay.Header(file);
-        <section class="session-head panel">
-            <h1>@SessionId</h1>
-            <dl class="facts">
-                <div><dt>subject</dt><dd>@(header.Subject ?? MatrixDisplay.Subject(column))</dd></div>
-                <div><dt>session</dt><dd>@(header.SessionName ?? "–")</dd></div>
-                <div><dt>rig</dt><dd>@(header.Rig ?? MatrixDisplay.Rig(column))</dd></div>
-                <div><dt>experimenter</dt><dd>@MatrixDisplay.Experimenters(column)</dd></div>
-                <div><dt>date</dt><dd>@When(header.Date ?? column.Date)</dd></div>
-                <div><dt>contract</dt><dd>@(header.Contract ?? "–")</dd></div>
-                <div><dt>contraqctor</dt><dd>@(file.ContraqctorVersion.Length > 0 ? file.ContraqctorVersion : "–")</dd></div>
-                @if (column.AssetName != SessionId)
-                {
-                    <div><dt>asset</dt><dd>@column.AssetName</dd></div>
-                }
-            </dl>
-            <p class="counts">
-                @foreach (var (status, n) in Counts(file.Summary))
-                {
-                    <span class="s-@MatrixDisplay.Name(status) @(n == 0 ? "zero" : null)">@MatrixDisplay.Symbol(status) @n @MatrixDisplay.Name(status)</span>
-                }
-            </p>
-        </section>
+        var counts = ResultDisplay.Count(file.Results);
+        var problems = counts.Failed + counts.Error + counts.Warning;
+        var parts = ProblemParts(counts);
+        var hidden = HidePassed ? ResultDisplay.Hidden(file.Results, Key) : (Passed: 0, Skipped: 0);
+        <h1 class="title">@column.AssetName</h1>
+        <div class="meta session-meta">
+            <span>Subject <b>@(header.Subject ?? MatrixDisplay.Subject(column))</b></span>
+            <span>Rig <b>@(header.Rig ?? MatrixDisplay.Rig(column))</b></span>
+            <span class="experimenter"><b>@MatrixDisplay.Experimenters(column)</b></span>
+            <span class="when"><b>@When(header.Date ?? column.Date)</b></span>
+            <span class="spacer"></span>
+            <a class="compare-with quiet" href="@State.Link("compare", ("a", SessionId))" title="Compare this session with another">Compare with…</a>
+            <button type="button" class="link-btn quiet details-toggle" aria-expanded="@(showDetails ? "true" : "false")" aria-controls="session-details"
+                    @onclick="() => showDetails = !showDetails">Versions and details @(showDetails ? "▴" : "▾")</button>
+        </div>
+        @if (showDetails)
+        {
+            <div id="session-details" class="session-details">
+                <dl>
+                    <dt>Contract</dt><dd>@(header.Contract ?? "none")</dd>
+                    <dt>contraqctor</dt><dd>@(file.ContraqctorVersion.Length > 0 ? file.ContraqctorVersion : "unknown")</dd>
+                    <dt>Session name</dt><dd>@(header.SessionName ?? "unknown")</dd>
+                    @if (column.AssetName != SessionId)
+                    {
+                        <dt>Session id</dt><dd>@SessionId</dd>
+                    }
+                    <dt>Results format</dt><dd>@file.FormatVersion</dd>
+                </dl>
+                <div class="metadata">
+                    <details>
+                        <summary>Session metadata</summary>
+                        @if (file.Session is { } session)
+                        {
+                            <div class="json"><JsonTree Value="session" /></div>
+                        }
+                        else
+                        {
+                            <p class="hint">The results have no session metadata.</p>
+                        }
+                    </details>
+                    <details>
+                        <summary>Rig metadata</summary>
+                        @if (file.Rig is { } rig)
+                        {
+                            <div class="json"><JsonTree Value="rig" /></div>
+                        }
+                        else
+                        {
+                            <p class="hint">The results have no rig metadata.</p>
+                        }
+                    </details>
+                </div>
+            </div>
+        }
 
         @if (file.FormatVersion != ResultsJson.SupportedFormatVersion)
         {
@@ -63,75 +97,54 @@
 
         @if (file.Results.Count == 0)
         {
-            <p class="empty">These results hold no checks.</p>
+            <p class="verdict">These results hold no checks.</p>
         }
         else
         {
-            var (hiddenPassed, hiddenSkipped) = HidePassed ? ResultDisplay.Hidden(file.Results, Key) : (0, 0);
-            <div class="result-filter">
-                <label class="check">
-                    <input type="checkbox" class="hide-passed" checked="@HidePassed" @onchange="e => SetHidePassed(e.Value is true)"
-                           aria-describedby="hide-passed-hint" />
-                    Hide passed
-                </label>
-                <span id="hide-passed-hint" class="hint">also hides skipped results, which carry no signal</span>
-                @if (hiddenPassed + hiddenSkipped > 0)
-                {
-                    <span class="hidden-count">@HiddenText(hiddenPassed, hiddenSkipped)</span>
-                }
-            </div>
-            @if (HidePassed && shownSections.Count == 0)
+            @if (problems > 0)
             {
-                <p class="all-passed">
-                    @(file.Results.All(r => r.Status == QcStatus.Passed)
-                        ? $"All {file.Results.Count} checks passed."
-                        : $"No failed, error or warning results: {HiddenText(hiddenPassed, hiddenSkipped)}.")
-                    <button type="button" class="btn show-passed" @onclick="() => SetHidePassed(false)">show them</button>
+                <p class="verdict">
+                    @Plural(problems, "problem", "problems"):
+                    @for (var i = 0; i < parts.Count; i++)
+                    {
+                        var (status, text) = parts[i];
+                        <span class="s-@status">@text</span>@(i < parts.Count - 1 ? ", " : "")
+                    }
                 </p>
             }
-        }
-        @foreach (var section in shownSections)
-        {
-            <section class="group">
-                <h2><span class="name">@section.Group</span> <span class="g-counts">@GroupCounts(section.Summary)</span></h2>
-                @foreach (var suite in section.Suites)
+            else if (counts.Skipped == 0)
+            {
+                <p class="verdict all-passed">All @Plural(file.Results.Count, "check", "checks") passed</p>
+            }
+            else
+            {
+                <p class="verdict all-passed">No problems: @counts.Passed passed and @counts.Skipped skipped</p>
+            }
+            <div class="sub result-filter">
+                <span class="streams">@Streams()</span>
+                @if (HidePassed && hidden.Passed + hidden.Skipped > 0)
                 {
-                    <div class="suite">
-                        <h3>@suite.Suite</h3>
-                        @foreach (var entry in suite.Results)
-                        {
-                            <ResultCard Entry="entry" AssetName="@column.AssetName" Highlight="@(Key is not null && entry.Key == Key)" />
-                        }
-                    </div>
+                    <button type="button" class="link-btn show-passed" @onclick="() => SetHidePassed(false)">@ShowText(hidden.Passed, hidden.Skipped, problems == 0)</button>
+                }
+                else if (!HidePassed)
+                {
+                    <button type="button" class="link-btn hide-passed" @onclick="() => SetHidePassed(true)">Hide passed and skipped</button>
+                }
+            </div>
+        }
+
+        @foreach (var (section, rows) in shownRows)
+        {
+            <section class="group" data-group="@section.Group">
+                <h2 class="gh"><span class="name" title="@section.Group">@GroupName(section.Group)</span> <span class="g-counts">@GroupCounts(section.Summary)</span></h2>
+                @foreach (var row in rows)
+                {
+                    var highlighted = Key is not null && row.Entries.Any(e => e.Key == Key);
+                    <ResultCard Row="row" AssetName="@column.AssetName" Group="@section.Group" Highlight="highlighted"
+                                Open="@ResultDisplay.OpenByDefault(row.First.Status, highlighted, problemRows)" />
                 }
             </section>
         }
-
-        <section class="metadata">
-            <h2>metadata</h2>
-            <details>
-                <summary>session</summary>
-                @if (file.Session is { } session)
-                {
-                    <div class="json"><JsonTree Value="session" /></div>
-                }
-                else
-                {
-                    <p class="hint">The results have no session metadata.</p>
-                }
-            </details>
-            <details>
-                <summary>rig</summary>
-                @if (file.Rig is { } rig)
-                {
-                    <div class="json"><JsonTree Value="rig" /></div>
-                }
-                else
-                {
-                    <p class="hint">The results have no rig metadata.</p>
-                }
-            </details>
-        </section>
     }
 </div>
 
@@ -147,23 +160,32 @@
 
     private bool HidePassed => Passed != "show";
 
-    // the sections as shown: without passed and skipped results (but the ?key= one) while they are hidden;
+    private bool showDetails;
+
+    // the groups and their rows as shown: without passed and skipped results (but the ?key= one) while they are hidden;
     // worked out once per render (OnParametersSet), not on every access
-    private IReadOnlyList<ResultSection> shownSections = [];
+    private IReadOnlyList<(ResultSection Section, IReadOnlyList<ResultRow> Rows)> shownRows = [];
+    private int problemRows;
 
     protected override void OnParametersSet() => ShowSections();
 
-    private void ShowSections() => shownSections = HidePassed ? ResultDisplay.WithoutPassed(sections, Key) : sections;
+    private void ShowSections()
+    {
+        var shown = HidePassed ? ResultDisplay.WithoutPassed(sections, Key) : sections;
+        shownRows = shown.Select(s => (s, ResultDisplay.Rows(s))).ToList();
+        problemRows = shownRows.SelectMany(s => s.Rows).Count(r => r.First.Status is not (QcStatus.Passed or QcStatus.Skipped));
+    }
 
     private void SetHidePassed(bool hide) =>
         Navigation.NavigateTo(Navigation.GetUriWithQueryParameter("passed", hide ? null : "show"), new NavigationOptions { ReplaceHistoryEntry = true });
 
-    private static string HiddenText(int passed, int skipped) => (passed, skipped) switch
-    {
-        (> 0, > 0) => $"{passed} passed and {skipped} skipped hidden",
-        (> 0, _) => $"{passed} passed hidden",
-        _ => $"{skipped} skipped hidden",
-    };
+    private static string ShowText(int passed, int skipped, bool nothingElse) =>
+        nothingElse ? "Show them" : (passed, skipped) switch
+        {
+            (> 0, > 0) => $"Show {passed} passed and {skipped} skipped",
+            (> 0, _) => $"Show {passed} passed",
+            _ => $"Show {skipped} skipped",
+        };
 
     private string? loaded;
     private SessionColumn? column;
@@ -177,7 +199,7 @@
     {
         if (loaded == SessionId)
         {
-            // a new ?key= scrolls to its result; toggling hide passed does not scroll again
+            // a new ?key= scrolls to its result; showing or hiding passed results does not scroll again
             reveal = Key is not null && Key != revealed;
             revealed = Key;
             return;
@@ -220,15 +242,34 @@
 
     private static string When(DateTimeOffset? date) =>
         date is { } d
-            ? TimeZoneInfo.ConvertTime(d, Qc.App.Services.AppState.Zone).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)
-            : "unknown";
+            ? TimeZoneInfo.ConvertTime(d, Qc.App.Services.AppState.Zone).ToString("d MMM yyyy, HH:mm", CultureInfo.InvariantCulture)
+            : "unknown date";
 
-    private static IEnumerable<(QcStatus Status, int Count)> Counts(Summary s) =>
-    [
-        (QcStatus.Passed, s.Passed), (QcStatus.Failed, s.Failed), (QcStatus.Error, s.Error),
-        (QcStatus.Warning, s.Warning), (QcStatus.Skipped, s.Skipped),
-    ];
+    private static string Plural(int n, string one, string many) => $"{n} {(n == 1 ? one : many)}";
 
+    // the problems by severity: errors, then failed, then warnings
+    private static List<(string Status, string Text)> ProblemParts(Summary s)
+    {
+        var parts = new List<(string, string)>();
+        if (s.Error > 0) parts.Add(("error", Plural(s.Error, "error", "errors")));
+        if (s.Failed > 0) parts.Add(("failed", $"{s.Failed} failed"));
+        if (s.Warning > 0) parts.Add(("warning", Plural(s.Warning, "warning", "warnings")));
+        return parts;
+    }
+
+    // where the problems are: the groups (data streams) with a failed, error or warning result
+    private string Streams()
+    {
+        var total = sections.Count;
+        var withProblems = sections.Count(s => s.Summary.Failed + s.Summary.Error + s.Summary.Warning > 0);
+        return withProblems == 0
+            ? $"In {Plural(total, "data stream", "data streams")}"
+            : $"In {withProblems} of {Plural(total, "data stream", "data streams")}";
+    }
+
+    private static string GroupName(string group) => group == ResultDisplay.NoGroup ? "No group" : Readable.Group(group);
+
+    // a group's header names only its problems
     private static string GroupCounts(Summary s) =>
-        string.Join(" · ", Counts(s).Where(c => c.Count > 0).Select(c => $"{c.Count} {MatrixDisplay.Name(c.Status)}"));
+        string.Join(", ", ProblemParts(s).Select(p => p.Text));
 }
