@@ -145,7 +145,8 @@ describe('session page', () => {
     // (counts, not handles: a failing assert on an ElementHandle cannot even be printed)
     assert.equal((await page.$$(`${card} .artifact[data-name="vector"] a`)).length, 0);
     assert.equal((await page.$$(`${card} .artifact[data-name="page"] a`)).length, 0);
-    assert.ok(await page.$(`${card} .artifact[data-name="asset"] a.a-open`));
+    // the fixture's PNG artifact (named "asset") keeps its link
+    assert.equal((await page.$$(`${card} .artifact[data-name="asset"] a.a-open`)).length, 1);
 
     // data as a JSON tree, strings escaped
     assert.match(await page.textContent(`${card} .data .json`), /trials/);

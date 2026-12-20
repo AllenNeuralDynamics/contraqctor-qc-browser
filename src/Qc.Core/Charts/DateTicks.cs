@@ -27,7 +27,7 @@ public static class DateTicks
         if ((end - start).TotalDays >= 60)
         {
             // the step comes from the span, and the loop walks ticks, not months, so any span is quick
-            // the first whole month and the last month in the range, counted from 0001-01
+            // the first whole month and the last month in the range, as month indexes (see Index)
             var first = start.Day == 1 && start.TimeOfDay == TimeSpan.Zero ? Index(start) : Index(start) + 1;
             var last = Index(end);
             int Count(int step) => last / step - (first + step - 1) / step + 1;
@@ -36,7 +36,7 @@ public static class DateTicks
             var ticks = new List<DateTime>();
             for (var i = (first + step - 1) / step * step; i <= MaxIndex && ticks.Count <= max; i += step)
             {
-                var month = new DateTime(i / 12 + 1, i % 12 + 1, 1);
+                var month = new DateTime(i / 12, i % 12 + 1, 1);
                 if (month > end) break;
                 if (month >= start) ticks.Add(month);
             }
@@ -65,10 +65,12 @@ public static class DateTicks
         return [];
     }
 
-    // months since 0001-01, and the last month a DateTime can hold
-    private const int MaxIndex = 9999 * 12 - 1;
+    // Months counted from year 0, so a step of 12k months lands on years that are multiples of k
+    // (5-yearly ticks on 2025, 2030; 2-yearly on even years). MaxIndex is 9999-12, the last month a
+    // DateTime can hold.
+    private const int MaxIndex = (9999 + 1) * 12 - 1;
 
-    private static int Index(DateTime t) => (t.Year - 1) * 12 + t.Month - 1;
+    private static int Index(DateTime t) => t.Year * 12 + t.Month - 1;
 
     private static int DayNumber(this DateTime day) => DateOnly.FromDateTime(day).DayNumber;
 

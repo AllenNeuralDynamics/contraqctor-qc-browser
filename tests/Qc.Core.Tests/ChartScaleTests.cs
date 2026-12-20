@@ -120,6 +120,26 @@ public class ChartScaleTests
     }
 
     [Fact]
+    public void FiveYearTicksFallOnMultiplesOfFive()
+    {
+        // about 12 years in at most 4 ticks: yearly and 2-yearly are too many, so 5-yearly
+        var ticks = DateTicks.Between(
+            new DateTimeOffset(2019, 6, 1, 0, 0, 0, TimeSpan.Zero), new DateTimeOffset(2031, 3, 1, 0, 0, 0, TimeSpan.Zero), TimeZoneInfo.Utc, 4);
+
+        Assert.Equal(["2020-01", "2025-01", "2030-01"], ticks.Select(t => t.Label));
+    }
+
+    [Fact]
+    public void TwoYearTicksFallOnEvenYears()
+    {
+        // about 5 years in at most 4 ticks: yearly is too many, so 2-yearly
+        var ticks = DateTicks.Between(
+            new DateTimeOffset(2021, 3, 1, 0, 0, 0, TimeSpan.Zero), new DateTimeOffset(2026, 5, 1, 0, 0, 0, TimeSpan.Zero), TimeZoneInfo.Utc, 4);
+
+        Assert.Equal(["2022-01", "2024-01", "2026-01"], ticks.Select(t => t.Label));
+    }
+
+    [Fact]
     public void DateTicksAreDaysOverShortRanges()
     {
         var ticks = DateTicks.Between(
