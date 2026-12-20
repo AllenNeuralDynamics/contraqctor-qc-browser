@@ -2,10 +2,11 @@
 (function () {
   "use strict";
 
+  var base = document.body.getAttribute("data-base") || "";
   var select = document.getElementById("platform");
   if (select) {
     select.addEventListener("change", function () {
-      window.location.href = "/p/" + encodeURIComponent(select.value);
+      window.location.href = base + "/p/" + encodeURIComponent(select.value);
     });
   }
 
@@ -25,7 +26,7 @@
   var progress = document.getElementById("progress");
 
   function poll() {
-    fetch("/api/p/" + encodeURIComponent(platform) + "/status", { headers: { Accept: "application/json" } })
+    fetch(base + "/api/p/" + encodeURIComponent(platform) + "/status", { headers: { Accept: "application/json" } })
       .then(function (response) { return response.ok ? response.json() : null; })
       .then(function (status) {
         if (!status) return;

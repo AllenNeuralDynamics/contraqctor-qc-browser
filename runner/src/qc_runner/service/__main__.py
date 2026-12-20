@@ -78,6 +78,7 @@ def main(argv: list[str] | None = None) -> int:
         timezone=args.timezone or config.timezone,
         stats_ttl=datetime.timedelta(minutes=args.stats_ttl),
         public_url=args.public_url or config.public_url,
+        base_path=config.base_path,
         browser_url=args.browser_url or DEFAULT_BROWSER_URL,
         allowed_hosts=tuple(args.allowed_host),
     )

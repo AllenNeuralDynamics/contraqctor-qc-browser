@@ -74,6 +74,8 @@ class Settings:
     timezone: str | None = None
     stats_ttl: datetime.timedelta = datetime.timedelta(minutes=5)
     public_url: str | None = None
+    base_path: str = ""
+    """URL prefix the app is served under (\"\" or \"/prefix\"); the proxy does not strip it."""
     browser_url: str = DEFAULT_BROWSER_URL
     allowed_hosts: tuple[str, ...] = ()
     """Host names the service answers to, besides 127.0.0.1, localhost, ::1 and the ``public_url`` host."""
@@ -298,11 +300,16 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
         yield
         service.scheduler.stop()
 
-    app = FastAPI(title="contraqctor runner", lifespan=lifespan, docs_url="/api/docs", redoc_url=None)
+    base = settings.base_path
+    # ``root`` carries the lifespan, the host guard and the redirects outside the prefix; ``app`` holds every route
+    # and is mounted at the prefix, so new routes are under it by default.
+    root = FastAPI(title="contraqctor runner", lifespan=lifespan, docs_url=None, redoc_url=None)
+    root.state.service = service
+    app = FastAPI(title="contraqctor runner", docs_url="/api/docs", redoc_url=None)
     app.state.service = service
     trusted = settings.trusted_hosts()
 
-    @app.middleware("http")
+    @root.middleware("http")
     async def guard(request: Request, call_next):
         # A request for a host name we do not answer to is refused, so a page on another site whose name was
         # pointed at this address (DNS rebinding) cannot read or drive it.
@@ -322,6 +329,7 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
         plural=views.plural,
         result=views.result,
         platforms=service.platforms,
+        base=base,
         browser_url=settings.browser_url,
         csrf_token=service.csrf_token,
         events=EVENTS,
@@ -338,13 +346,13 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
             raise HTTPException(403, "Missing or stale form token; reload the page.")
 
     def back(platform_id: str, note: str) -> RedirectResponse:
-        return RedirectResponse(f"/p/{platform_id}?{urlencode({'note': note})}", status_code=303)
+        return RedirectResponse(f"{base}/p/{platform_id}?{urlencode({'note': note})}", status_code=303)
 
     # Pages.
 
     @app.get("/", include_in_schema=False)
     def home() -> RedirectResponse:
-        return RedirectResponse(f"/p/{next(iter(service.platforms))}", status_code=307)
+        return RedirectResponse(f"{base}/p/{next(iter(service.platforms))}", status_code=307)
 
     @app.get("/p/{platform_id}", response_class=HTMLResponse, include_in_schema=False)
     def status_page(request: Request, platform_id: str, note: str | None = None, refresh: bool = False):
@@ -352,7 +360,7 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
         if refresh:
             service.snapshots.expire(platform_id)
             service.snapshots.refresh(platform_id)
-            return RedirectResponse(f"/p/{platform_id}", status_code=303)
+            return RedirectResponse(f"{base}/p/{platform_id}", status_code=303)
         status = service.status(platform)
         snapshot = status["stats"]["snapshot"]
         return render(
@@ -489,7 +497,7 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
     def api_platforms() -> dict[str, Any]:
         return {
             "platforms": [
-                {"id": platform.id, "name": platform.name, "url": f"/p/{platform.id}"}
+                {"id": platform.id, "name": platform.name, "url": f"{base}/p/{platform.id}"}
                 for platform in service.platforms.values()
             ]
         }
@@ -552,7 +560,7 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
 
     @app.exception_handler(HTTPException)
     async def errors(request: Request, error: HTTPException):
-        if request.url.path.startswith("/api/") or request.method != "GET":
+        if request.url.path.removeprefix(base).startswith("/api/") or request.method != "GET":
             return JSONResponse({"detail": error.detail}, status_code=error.status_code)
         return templates.TemplateResponse(
             request,
@@ -561,4 +569,12 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
             status_code=error.status_code,
         )
 
-    return app
+    if base:
+
+        @root.get("/", include_in_schema=False)
+        @root.get(base, include_in_schema=False)
+        def to_base() -> RedirectResponse:
+            return RedirectResponse(f"{base}/", status_code=307)
+
+    root.mount(base or "/", app)
+    return root

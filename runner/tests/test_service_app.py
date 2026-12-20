@@ -320,3 +320,52 @@ def test_restart_marks_left_running_runs_as_stopped(tmp_path):
     [run] = second.service.store.runs("vr-foraging")
     assert run.status == "stopped" and "service stopped" in run.note
     assert "could not start or was stopped" in second.client.get("/p/vr-foraging").text
+
+
+def _urls(html):
+    import re
+
+    return re.findall(r'(?:href|action|src)="([^"]*)"', html)
+
+
+@pytest.mark.parametrize("base", ["/qc-runner", ""])
+def test_base_path_links(tmp_path, base):
+    platform_ = platform(tmp_path)
+    app = create_app(
+        Settings(
+            data_dir=tmp_path / "data", scheduler=False, timezone="UTC", allowed_hosts=("testserver",), base_path=base
+        ),
+        platforms={platform_.id: platform_},
+        loader=lambda p: snapshot(_rows(), _cache()),
+        popen=FakePopen(RUN_OUTPUT),
+        lock_check=lambda p: None,
+        notifiers={platform_.id: FakeNotifier()},
+        pins=lambda p: PINS,
+    )
+    service = app.state.service
+    service.snapshots.load(platform_.id)
+    client = TestClient(app, follow_redirects=False)
+    pid = platform_.id
+    pages = [f"{base}/", f"{base}/p/{pid}", f"{base}/p/{pid}/backlog"]
+    for page in pages:
+        response = client.get(page, follow_redirects=True)
+        assert response.status_code == 200, page
+        for url in _urls(response.text):
+            assert url.startswith(("https://", "data:", "?")) or url.startswith(f"{base}/"), (page, url)
+    post = client.post(f"{base}/p/{pid}/run", data={"csrf": service.csrf_token}, headers=ORIGIN)
+    assert post.status_code == 303 and post.headers["location"].startswith(f"{base}/p/{pid}?")
+    run = service.store.runs(pid, 1)[0]
+    service.manager.wait(run.id)
+    assert client.get(f"{base}/p/{pid}/runs/{run.id}").status_code == 200
+    for asset in ("style.css", "app.js"):
+        assert client.get(f"{base}/static/{asset}").status_code == 200
+    assert client.get(f"{base}/api/platforms").json()["platforms"][0]["url"] == f"{base}/p/{pid}"
+    assert client.get(f"{base}/api/p/{pid}/status").status_code == 200
+    assert client.get(f"{base}/nope").status_code == 404
+    if base:
+        for path in ("/", base):
+            moved = client.get(path)
+            assert moved.status_code in (307, 308) and moved.headers["location"].endswith(f"{base}/")
+        assert client.get(f"{base}/").status_code == 307
+        assert client.get("/", headers={"Host": "evil.example"}).status_code == 400
+        assert client.get(f"{base}/p/{pid}").headers["X-Frame-Options"] == "DENY"

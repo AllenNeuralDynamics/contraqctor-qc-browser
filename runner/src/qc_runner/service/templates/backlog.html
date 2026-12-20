@@ -2,7 +2,7 @@
 {% block title %}Backlog · {{ platform.name }} · contraqctor runner{% endblock %}
 {% block watch %}{% if not stats.ready and not stats.error %}stats{% endif %}{% endblock %}
 {% block main %}
-<p class="crumbs"><a href="/p/{{ platform.id }}">{{ platform.name }}</a></p>
+<p class="crumbs"><a href="{{ base }}/p/{{ platform.id }}">{{ platform.name }}</a></p>
 <h1>Backlog</h1>
 {% if stats.ready %}
 <p class="verdict">{{ plural(total, "session") }} waiting.</p>

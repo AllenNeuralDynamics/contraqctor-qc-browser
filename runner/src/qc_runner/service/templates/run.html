@@ -3,7 +3,7 @@
 {% block watch %}{% if run.status == "running" %}run{% endif %}{% endblock %}
 {% block main %}
 {% set r = result(run, False) %}
-<p class="crumbs"><a href="/p/{{ platform.id }}">{{ platform.name }}</a></p>
+<p class="crumbs"><a href="{{ base }}/p/{{ platform.id }}">{{ platform.name }}</a></p>
 <h1>Run {{ run.id }}</h1>
 <p class="verdict" id="progress">
   {%- if run.status == "running" and progress -%}
