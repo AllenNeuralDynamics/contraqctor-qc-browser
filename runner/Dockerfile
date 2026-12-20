@@ -23,12 +23,12 @@ RUN uv sync --frozen --no-dev --no-install-project --no-editable
 COPY src ./src
 RUN uv sync --frozen --no-dev --no-editable
 
-# Final stage: the virtual environment, Mountpoint and the libraries opencv needs; no git, no uv.
+# Final stage: the virtual environment, Mountpoint, tini and the libraries opencv needs; no git, no uv.
 FROM python:3.12-slim
 
 ARG MOUNTPOINT_VERSION=1.26.0
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl fuse3 libgl1 libglib2.0-0 \
+    && apt-get install -y --no-install-recommends ca-certificates curl fuse3 libgl1 libglib2.0-0 tini \
     && case "$(dpkg --print-architecture)" in \
          amd64) arch=x86_64 ;; \
          arm64) arch=arm64 ;; \
@@ -43,13 +43,14 @@ RUN apt-get update \
     && mkdir -p /mnt/aind-open-data
 
 COPY --from=build /app/.venv /app/.venv
-COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
-RUN chmod +x /usr/local/bin/docker-entrypoint.sh
+COPY docker-entrypoint.sh /app/docker-entrypoint.sh
+RUN chmod +x /app/docker-entrypoint.sh
 
 ENV PATH=/app/.venv/bin:$PATH \
     MPLBACKEND=Agg \
     PYTHONUNBUFFERED=1
 
 WORKDIR /app
-ENTRYPOINT ["docker-entrypoint.sh"]
+# tini runs as PID 1: it forwards signals (docker stop) and reaps the processes the pipelines leave behind.
+ENTRYPOINT ["tini", "--", "/app/docker-entrypoint.sh"]
 CMD ["run", "--pipeline", "vr_foraging", "--session-table", "https://aind-scratch-data.s3.amazonaws.com/vr-foraging/vr-foraging-dataset/session.parquet", "--output", "s3://aind-scratch-data/vr-foraging/contraqctor-qc", "--mount", "s3://aind-open-data/=/mnt/aind-open-data"]
