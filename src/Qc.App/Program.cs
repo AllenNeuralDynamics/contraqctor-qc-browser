@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.AspNetCore.Components.WebAssembly.Hosting;
+using Microsoft.AspNetCore.Components.WebAssembly.Http;
 using Microsoft.Extensions.Logging;
 using Qc.App;
 using Qc.App.Services;
@@ -29,7 +30,9 @@ builder.Services.AddSingleton(sp => new CacheClient(
     dataHttp,
     sp.GetRequiredService<IQueryEngine>(),
     sp.GetRequiredService<DataRootOptions>().Root,
-    sp.GetRequiredService<ILogger<CacheClient>>()));
+    sp.GetRequiredService<ILogger<CacheClient>>(),
+    // the manifest is rewritten in place: revalidate it every time instead of trusting the browser's cache
+    request => request.SetBrowserRequestCache(BrowserRequestCache.NoCache)));
 builder.Services.AddSingleton(sp => new ResultsClient(
     dataHttp,
     sp.GetRequiredService<DataRootOptions>().Root,

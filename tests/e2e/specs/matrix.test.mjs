@@ -159,6 +159,42 @@ describe('cross-session matrix', () => {
     await context.close();
   });
 
+  // a manifest that still lists a part the cache has since retired (compacted away)
+  const staleManifest = async () => {
+    const real = await (await fetch(appUrl() + 'fixtures/results/cache/manifest.json')).json();
+    return JSON.stringify({ ...real, tables: { ...real.tables, results: ['results/part-retired-long-ago.parquet'] } });
+  };
+
+  it('a manifest naming a part that is gone is read again, and the matrix loads', async () => {
+    const stale = await staleManifest();
+    const context = await browser.newContext({ timezoneId: 'UTC' });
+    const page = await context.newPage();
+    let reads = 0;
+    await page.route('**/fixtures/results/cache/manifest.json', r => (reads++ === 0 ? r.fulfill({ status: 200, body: stale, contentType: 'application/json' }) : r.continue()));
+    await page.goto(appUrl() + ROOT);
+    await page.waitForSelector('table.matrix', { timeout: 90000 });
+    await waitForColumns(page, 3);
+    assert.equal(reads, 2);
+    await context.close();
+  });
+
+  it('after a failed load, changing the view loads the cache again', async () => {
+    const stale = await staleManifest();
+    const context = await browser.newContext({ timezoneId: 'UTC' });
+    const page = await context.newPage();
+    let fresh = false;
+    await page.route('**/fixtures/results/cache/manifest.json', r => (fresh ? r.continue() : r.fulfill({ status: 200, body: stale, contentType: 'application/json' })));
+    await page.goto(appUrl() + ROOT);
+    await page.waitForSelector('.msg.error', { timeout: 90000 });
+    assert.match(await page.textContent('.msg.error'), /part-retired-long-ago/);
+
+    fresh = true;
+    await page.evaluate(() => window.Blazor.navigateTo(location.href + '&rig=rig-a'));
+    await page.waitForSelector('table.matrix', { timeout: 90000 });
+    await waitForColumns(page, 2);
+    await context.close();
+  });
+
   it('a 403 for the manifest says S3 may mean a missing cache', async () => {
     const context = await browser.newContext({ timezoneId: 'UTC' });
     const page = await context.newPage();

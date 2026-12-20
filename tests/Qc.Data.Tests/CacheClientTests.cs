@@ -317,6 +317,134 @@ public class CacheClientTests
         Assert.Contains("results/part-1.parquet", error.Message);
     }
 
+    [Fact]
+    public async Task TheManifestRequestIsPreparedSoTheBrowserCacheIsBypassed()
+    {
+        var http = new FakeHandler().Respond(ManifestUrl, ManifestText);
+        var prepared = new List<Uri?>();
+        var client = new CacheClient(new HttpClient(http), new FakeEngine(), new Uri(Root),
+            prepareManifestRequest: r => prepared.Add(r.RequestUri));
+
+        await client.LoadAsync();
+
+        Assert.Equal([new Uri(ManifestUrl)], prepared);
+    }
+
+    [Fact]
+    public async Task AMissingPartReloadsTheManifestOnceAndRetries()
+    {
+        var failures = 1;
+        var (client, http, engine) = Create(sql =>
+        {
+            if (sql.StartsWith("SELECT session_id, run_id", StringComparison.Ordinal) && failures-- > 0)
+            {
+                throw new QueryEngineException("HTTP Error: 404 (Not Found) https://data.example.org/qc/cache/results/part-0.parquet");
+            }
+            return [];
+        });
+
+        Assert.Empty(await client.SessionsAsync(AnyFilter));
+
+        Assert.Equal(2, http.Requests.Count);
+        Assert.Equal(2, engine.Queries.Count(q => q.StartsWith("CREATE OR REPLACE VIEW", StringComparison.Ordinal)));
+        Assert.Equal(2, engine.Queries.Count(q => q == CacheSql.Sessions(AnyFilter)));
+    }
+
+    [Fact]
+    public async Task APartStillMissingAfterTheReloadFailsAndTheNextCallReloadsAgain()
+    {
+        var failing = true;
+        var (client, http, _) = Create(sql => failing && sql.StartsWith("SELECT session_id, run_id", StringComparison.Ordinal)
+            ? throw new QueryEngineException("IO Error: No files found that match the pattern \"x.parquet\"")
+            : []);
+
+        await Assert.ThrowsAsync<QueryEngineException>(() => client.SessionsAsync(AnyFilter));
+        Assert.Equal(2, http.Requests.Count);
+
+        failing = false;
+        Assert.Empty(await client.SessionsAsync(AnyFilter));
+        Assert.Equal(3, http.Requests.Count);
+    }
+
+    [Fact]
+    public async Task OtherQueryErrorsAreNotRetried()
+    {
+        var (client, http, engine) = Create(sql => sql.StartsWith("SELECT session_id, run_id", StringComparison.Ordinal)
+            ? throw new QueryEngineException("Binder Error: Referenced column \"x\" not found in FROM clause!")
+            : []);
+
+        await Assert.ThrowsAsync<QueryEngineException>(() => client.SessionsAsync(AnyFilter));
+
+        Assert.Single(http.Requests);
+        Assert.Single(engine.Queries, q => q == CacheSql.Sessions(AnyFilter));
+    }
+
+    [Fact]
+    public async Task AFailedLoadIsRetriedByTheNextCall()
+    {
+        var http = new FakeHandler().Respond(ManifestUrl, "oops", HttpStatusCode.InternalServerError);
+        var engine = new FakeEngine();
+        var client = new CacheClient(new HttpClient(http), engine, new Uri(Root));
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => client.SessionsAsync(AnyFilter));
+        http.Respond(ManifestUrl, ManifestText);
+        Assert.Empty(await client.SessionsAsync(AnyFilter));
+
+        Assert.Equal(2, http.Requests.Count);
+        Assert.Single(engine.Queries, q => q.StartsWith("CREATE OR REPLACE VIEW", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LoadRetriesOnceWhenAPartIsMissingWhileCreatingTheViews()
+    {
+        var failures = 1;
+        var (client, http, _) = Create(sql => sql.StartsWith("CREATE", StringComparison.Ordinal) && failures-- > 0
+            ? throw new QueryEngineException("HTTP Error: 404 (Not Found)")
+            : []);
+
+        Assert.NotNull(await client.LoadAsync());
+        Assert.Equal(2, http.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData("HTTP Error: 404 (Not Found) https://x/cache/results/part-1.parquet", true)]
+    [InlineData("IO Error: No files found that match the pattern \"https://x/a.parquet\"", true)]
+    [InlineData("IO Error: Cannot open file \"a.parquet\": No such file or directory", true)]
+    [InlineData("Binder Error: Referenced column \"x\" not found in FROM clause!", false)]
+    [InlineData("Parser Error: syntax error at or near \"SELEC\"", false)]
+    public void IsMissingPartRecognisesMissingFiles(string error, bool missing) =>
+        Assert.Equal(missing, CacheClient.IsMissingPart(error));
+
+    [Fact]
+    public async Task ResultsForOneKeyPutsTheKeyInTheQuery()
+    {
+        var (client, _, engine) = Create();
+
+        await client.ResultsAsync(["s1"], "RigQc.test_rig");
+
+        Assert.Equal(CacheSql.ResultsFor(["s1"], "RigQc.test_rig"), engine.Queries[^1]);
+    }
+
+    [Fact]
+    public async Task ResultsDropsRowsWithoutAKeyWithAWarning()
+    {
+        var logger = new ListLogger<CacheClient>();
+        var (client, _, _) = Create(
+            sql => sql.StartsWith("SELECT session_id, \"key\"", StringComparison.Ordinal)
+                ?
+                [
+                    new() { ["session_id"] = "s1", ["key"] = null, ["stream_path"] = null, ["instance"] = "", ["status"] = "passed", ["message"] = null },
+                    new() { ["session_id"] = "s1", ["key"] = "b", ["stream_path"] = null, ["instance"] = "", ["status"] = "passed", ["message"] = null },
+                ]
+                : [],
+            logger: logger);
+
+        var result = Assert.Single(await client.ResultsAsync(["s1"]));
+
+        Assert.Equal("b", result.Key);
+        Assert.Contains("no key", Assert.Single(logger.Warnings));
+    }
+
     private sealed class ThrowingEngine : IQueryEngine
     {
         public Task<IReadOnlyList<Dictionary<string, object?>>> QueryAsync(string sql, CancellationToken ct) =>

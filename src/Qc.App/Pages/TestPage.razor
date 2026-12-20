@@ -122,12 +122,11 @@
             var page = (await Cache.SessionsAsync(query.ToFilter(Qc.App.Services.AppState.Zone))).Take(MatrixQuery.PageSize).ToList();
             var ids = page.Select(s => s.SessionId).ToList();
             var metrics = ids.Count == 0 ? [] : await Cache.MetricsAsync(Key, ids);
-            var results = ids.Count == 0 ? [] : await Cache.ResultsAsync(ids);
+            var ofKey = ids.Count == 0 ? [] : await Cache.ResultsAsync(ids, Key);
             if (id != loadId) return;
 
             var byId = page.ToDictionary(s => s.SessionId, StringComparer.Ordinal);
             var order = page.Select((s, i) => (s.SessionId, i)).ToDictionary(p => p.SessionId, p => p.i, StringComparer.Ordinal);
-            var ofKey = results.Where(r => r.Key == Key).ToList();
             ran = ofKey.Select(r => r.SessionId).Distinct(StringComparer.Ordinal).Count();
             failing = ofKey
                 .Where(r => QcStatuses.IsFailing(r.Status))

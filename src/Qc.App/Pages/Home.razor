@@ -28,7 +28,7 @@
     }
     else if (stage == Stage.Failed)
     {
-        @if (cacheLoaded)
+        @if (facetsLoaded)
         {
             <FilterBar Query="query" Facets="facets" OnChange="q => State.Show(q)" />
         }
@@ -96,7 +96,9 @@
     private ILookup<(string SessionId, string Key), ResultCellInput> results = Array.Empty<ResultCellInput>().ToLookup(r => (r.SessionId, r.Key));
     private IReadOnlyList<VisibleGroup> groups = [];
     private bool hasOlder;
+    // whether the cache (manifest, views and facets) is loaded; any failure clears it, so the next view loads it again
     private bool cacheLoaded;
+    private bool facetsLoaded;
     private int loadId;
     private string? failedView;
 
@@ -133,13 +135,13 @@
             if (!cacheLoaded)
             {
                 var manifest = await Cache.LoadAsync();
-                cacheLoaded = true;
                 if (manifest is null)
                 {
                     stage = Stage.NoCache;
                     return;
                 }
                 facets = await Cache.FacetsAsync();
+                facetsLoaded = cacheLoaded = true;
             }
 
             loadingText = "reading sessions…";
@@ -157,6 +159,7 @@
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
+            cacheLoaded = false;
             if (id != loadId) return;
             error = e.Message;
             failedView = query.ToQueryString();

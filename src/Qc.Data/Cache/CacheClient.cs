@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
 using Qc.Core;
 using Qc.Core.Cache;
@@ -18,6 +19,7 @@ public sealed class CacheClient
     private readonly IQueryEngine engine;
     private readonly ILogger<CacheClient>? logger;
     private readonly Uri cacheRoot;
+    private readonly Action<HttpRequestMessage>? prepareManifestRequest;
     private readonly SemaphoreSlim gate = new(1, 1);
     private bool loaded;
     private Manifest? manifest;
@@ -26,11 +28,17 @@ public sealed class CacheClient
     /// <param name="engine">Engine that reads the Parquet parts.</param>
     /// <param name="root">The data root; a missing trailing <c>/</c> is added.</param>
     /// <param name="logger">Receives a warning for each row that cannot be read.</param>
-    public CacheClient(HttpClient http, IQueryEngine engine, Uri root, ILogger<CacheClient>? logger = null)
+    /// <param name="prepareManifestRequest">
+    /// Adjusts each request for the manifest before it is sent; the app uses it to bypass the browser's HTTP
+    /// cache (<c>SetBrowserRequestCache(BrowserRequestCache.NoCache)</c>), so a rewritten manifest is seen at once.
+    /// </param>
+    public CacheClient(HttpClient http, IQueryEngine engine, Uri root, ILogger<CacheClient>? logger = null,
+        Action<HttpRequestMessage>? prepareManifestRequest = null)
     {
         this.http = http;
         this.engine = engine;
         this.logger = logger;
+        this.prepareManifestRequest = prepareManifestRequest;
         cacheRoot = new Uri(RelativePath.AsFolder(root), "cache/");
     }
 
@@ -49,9 +57,19 @@ public sealed class CacheClient
     /// <exception cref="InvalidDataException">The manifest has an unsupported format version.</exception>
     /// <exception cref="System.Text.Json.JsonException">The manifest is malformed.</exception>
     /// <exception cref="QueryEngineException">The engine could not read the parts (for example a listed part is missing).</exception>
+    /// <remarks>After a failure the cache counts as not loaded, so the next call (of any method) loads it again.</remarks>
     public async Task<Manifest?> LoadAsync(CancellationToken ct = default)
     {
-        await LoadCoreAsync(reload: true, ct);
+        try
+        {
+            await LoadCoreAsync(reload: true, ct);
+        }
+        catch (QueryEngineException e) when (IsMissingPart(e.Message))
+        {
+            // the cache was rewritten between reading the manifest and reading its parts
+            logger?.LogWarning("A cache part is missing, so the manifest is read again: {Error}", e.Message);
+            await LoadCoreAsync(reload: true, ct);
+        }
         return manifest;
     }
 
@@ -61,12 +79,15 @@ public sealed class CacheClient
         try
         {
             if (loaded && !reload) return;
+            // stays false when anything below fails, so the next call loads again
             loaded = false;
-            manifest = await ReadManifestAsync(ct);
-            if (manifest is not null)
+            manifest = null;
+            var read = await ReadManifestAsync(ct);
+            if (read is not null)
             {
-                await engine.QueryAsync(CacheSql.LatestViews(manifest, cacheRoot), ct);
+                await engine.QueryAsync(CacheSql.LatestViews(read, cacheRoot), ct);
             }
+            manifest = read;
             loaded = true;
         }
         finally
@@ -78,9 +99,8 @@ public sealed class CacheClient
     /// <summary>A page of the latest sessions matching <paramref name="filter"/>, newest first; empty without a cache.</summary>
     public async Task<IReadOnlyList<SessionColumn>> SessionsAsync(SessionFilter filter, CancellationToken ct = default)
     {
-        if (!await EnsureLoadedAsync(ct)) return [];
-        var rows = await engine.QueryAsync(CacheSql.Sessions(filter), ct);
-        return rows.Select(Column).ToList();
+        var rows = await RunAsync(CacheSql.Sessions(filter), ct);
+        return rows is null ? [] : rows.Select(Column).ToList();
     }
 
     /// <summary>
@@ -89,9 +109,8 @@ public sealed class CacheClient
     /// </summary>
     public async Task<SessionColumn?> SessionAsync(string sessionId, CancellationToken ct = default)
     {
-        if (!await EnsureLoadedAsync(ct)) return null;
-        var rows = await engine.QueryAsync(CacheSql.Session(sessionId), ct);
-        return rows.Select(Column).FirstOrDefault(c => c.SessionId == sessionId);
+        var rows = await RunAsync(CacheSql.Session(sessionId), ct);
+        return rows?.Select(Column).FirstOrDefault(c => c.SessionId == sessionId);
     }
 
     private static SessionColumn Column(Dictionary<string, object?> r) => new(
@@ -105,8 +124,7 @@ public sealed class CacheClient
     /// <summary>The rigs, subjects and contract versions of the latest sessions; empty without a cache.</summary>
     public async Task<SessionFacets> FacetsAsync(CancellationToken ct = default)
     {
-        if (!await EnsureLoadedAsync(ct)) return SessionFacets.Empty;
-        var rows = await engine.QueryAsync(CacheSql.Facets(), ct);
+        if (await RunAsync(CacheSql.Facets(), ct) is not { } rows) return SessionFacets.Empty;
         List<string> Values(string facet) => rows
             .Where(r => Text(r, "facet") == facet)
             .Select(r => Text(r, "value"))
@@ -118,26 +136,31 @@ public sealed class CacheClient
     }
 
     /// <summary>
-    /// The results of the latest run of each session, as matrix input; empty without a cache.
-    /// Rows with a status this reader does not know are left out with a warning.
+    /// The results of the latest run of each session, as matrix input; only those of the result
+    /// <paramref name="key"/> when it is given; empty without a cache.
+    /// Rows without a key, or with a status this reader does not know, are left out with a warning.
     /// </summary>
-    public async Task<IReadOnlyList<ResultCellInput>> ResultsAsync(IReadOnlyList<string> sessionIds, CancellationToken ct = default)
+    public async Task<IReadOnlyList<ResultCellInput>> ResultsAsync(IReadOnlyList<string> sessionIds, string? key = null, CancellationToken ct = default)
     {
-        if (!await EnsureLoadedAsync(ct)) return [];
-        var rows = await engine.QueryAsync(CacheSql.ResultsFor(sessionIds), ct);
+        if (await RunAsync(CacheSql.ResultsFor(sessionIds, key), ct) is not { } rows) return [];
         var results = new List<ResultCellInput>(rows.Count);
         foreach (var r in rows)
         {
             var sessionId = Text(r, "session_id") ?? "";
-            var key = Text(r, "key") ?? "";
-            var statusText = Text(r, "status");
-            if (ParseStatus(statusText) is not { } status)
+            if (Text(r, "key") is not { } rowKey)
             {
-                logger?.LogWarning("Left out the result {Key} of session {SessionId}: unknown status '{Status}'.", key, sessionId, statusText);
+                logger?.LogWarning("Left out a result of session {SessionId}: it has no key.", sessionId);
                 continue;
             }
 
-            results.Add(new ResultCellInput(sessionId, key, Text(r, "stream_path"), Text(r, "instance") ?? "", status, Text(r, "message")));
+            var statusText = Text(r, "status");
+            if (ParseStatus(statusText) is not { } status)
+            {
+                logger?.LogWarning("Left out the result {Key} of session {SessionId}: unknown status '{Status}'.", rowKey, sessionId, statusText);
+                continue;
+            }
+
+            results.Add(new ResultCellInput(sessionId, rowKey, Text(r, "stream_path"), Text(r, "instance") ?? "", status, Text(r, "message")));
         }
         return results;
     }
@@ -145,8 +168,7 @@ public sealed class CacheClient
     /// <summary>The metrics of the result <paramref name="key"/> in the sessions; empty without a cache.</summary>
     public async Task<IReadOnlyList<MetricPoint>> MetricsAsync(string key, IReadOnlyList<string> sessionIds, CancellationToken ct = default)
     {
-        if (!await EnsureLoadedAsync(ct)) return [];
-        var rows = await engine.QueryAsync(CacheSql.MetricsFor(key, sessionIds), ct);
+        if (await RunAsync(CacheSql.MetricsFor(key, sessionIds), ct) is not { } rows) return [];
         return rows.Select(r => new MetricPoint(
             Text(r, "session_id") ?? "",
             Text(r, "instance") ?? "",
@@ -162,22 +184,50 @@ public sealed class CacheClient
     /// when there is no cache. The caller decides what may run (the agent allows only read-only queries).
     /// </summary>
     /// <exception cref="QueryEngineException">The query failed.</exception>
-    public async Task<IReadOnlyList<Dictionary<string, object?>>?> QueryAsync(string sql, CancellationToken ct = default)
+    public Task<IReadOnlyList<Dictionary<string, object?>>?> QueryAsync(string sql, CancellationToken ct = default) =>
+        RunAsync(sql, ct);
+
+    /// <summary>
+    /// Runs <paramref name="sql"/> over the views, loading the cache first if needed; null without a cache.
+    /// When a part the views read is missing (the cache was compacted or rewritten since the manifest was read),
+    /// reloads the manifest once, redefines the views and runs the query again.
+    /// </summary>
+    private async Task<IReadOnlyList<Dictionary<string, object?>>?> RunAsync(string sql, CancellationToken ct)
     {
-        if (!await EnsureLoadedAsync(ct)) return null;
-        return await engine.QueryAsync(sql, ct);
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                await LoadCoreAsync(reload: attempt > 0, ct);
+                if (manifest is null) return null;
+                return await engine.QueryAsync(sql, ct);
+            }
+            catch (QueryEngineException e) when (attempt == 0 && IsMissingPart(e.Message))
+            {
+                logger?.LogWarning("A cache part is missing, so the manifest is read again: {Error}", e.Message);
+            }
+            catch (QueryEngineException e) when (IsMissingPart(e.Message))
+            {
+                // still inconsistent: read the manifest again on the next call
+                loaded = false;
+                throw;
+            }
+        }
     }
 
-    private async Task<bool> EnsureLoadedAsync(CancellationToken ct)
-    {
-        await LoadCoreAsync(reload: false, ct);
-        return manifest is not null;
-    }
+    /// <summary>Whether an engine error says that a file it was asked to read is not there (HTTP 404 or file not found).</summary>
+    public static bool IsMissingPart(string error) => MissingPart.IsMatch(error);
+
+    private static readonly Regex MissingPart = new(
+        @"\b404\b|No files found|No such file|file not found|Cannot open file",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private async Task<Manifest?> ReadManifestAsync(CancellationToken ct)
     {
         var uri = ManifestUri;
-        using var response = await http.GetAsync(uri, ct);
+        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        prepareManifestRequest?.Invoke(request);
+        using var response = await http.SendAsync(request, ct);
         if (response.StatusCode == HttpStatusCode.NotFound) return null;
         if (response.StatusCode == HttpStatusCode.Forbidden)
         {
