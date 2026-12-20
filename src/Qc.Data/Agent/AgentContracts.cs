@@ -10,6 +10,9 @@ public interface IAgentView
 
     /// <summary>Shows <paramref name="query"/> on the matrix page.</summary>
     void Show(MatrixQuery query);
+
+    /// <summary>Opens another page (an insight, such as <c>insights/rigs</c> or <c>compare</c>) with the filters of <paramref name="query"/> and <paramref name="parameters"/>.</summary>
+    void Open(string path, MatrixQuery query, IReadOnlyList<KeyValuePair<string, string>> parameters);
 }
 
 /// <summary>A tool call that failed in a way the model should hear about (it is returned as an error result, not thrown at the user).</summary>

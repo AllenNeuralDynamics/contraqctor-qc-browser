@@ -17,6 +17,11 @@ internal sealed class FakeView : IAgentView
         Shown.Add(query);
         Current = query;
     }
+
+    public List<(string Path, MatrixQuery Query, IReadOnlyList<KeyValuePair<string, string>> Parameters)> Opened { get; } = [];
+
+    public void Open(string path, MatrixQuery query, IReadOnlyList<KeyValuePair<string, string>> parameters) =>
+        Opened.Add((path, query, parameters));
 }
 
 /// <summary>A Python sandbox that records what it was given and returns a canned value.</summary>

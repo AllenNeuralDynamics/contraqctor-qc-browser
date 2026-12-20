@@ -13,6 +13,9 @@ public sealed class AppView(AppState state) : IAgentView
     public MatrixQuery Current => state.Query;
 
     public void Show(MatrixQuery query) => state.Show(query);
+
+    public void Open(string path, MatrixQuery query, IReadOnlyList<KeyValuePair<string, string>> parameters) =>
+        state.ShowAt(path, query, false, parameters.Select(p => (p.Key, p.Value)).ToArray());
 }
 
 public sealed class AgentTurn(string question)

@@ -10,7 +10,7 @@ namespace Qc.Data.Agent;
 
 /// <summary>
 /// What the agent can do: query the QC cache (read-only), read one session's results, run Python in a sandbox over
-/// what it already fetched, and set the matrix filters. Failures are <see cref="AgentToolException"/>s the model can
+/// what it already fetched, set the matrix filters, and open a cross-session view (an insight). Failures are <see cref="AgentToolException"/>s the model can
 /// act on.
 /// </summary>
 public sealed class AgentToolbox
@@ -54,6 +54,12 @@ public sealed class AgentToolbox
             new("show_view",
                 "Set the matrix filters the user sees and open the matrix. Replaces every filter; empty strings and lists mean no filter.",
                 Schema(("filters", "object", "the filters"))),
+            new("show_insight",
+                "Open one of the cross-session views, with the session filters (the same as show_view's; only_failing is ignored): " +
+                "rigs (rig health: failing share per rig and week), cofail (checks that fail together), subjects (subject timeline), " +
+                "versions (failing share per week by contract version) or compare (two sessions side by side: give a and b, session_id values).",
+                Schema(("view", S, "rigs, cofail, subjects, versions or compare"), ("filters", "object", "the filters"),
+                    ("a", S, "for compare: the first session_id; else empty"), ("b", S, "for compare: the second session_id; else empty"))),
         };
         if (sandbox is not null)
         {
@@ -115,6 +121,7 @@ public sealed class AgentToolbox
                 "query_cache" => await QueryCacheAsync(Str(args, "sql"), ct),
                 "get_session_results" => await SessionResultsAsync(Str(args, "asset_name"), Bool(args, "include_tracebacks"), ct),
                 "show_view" => await ShowViewAsync(Obj(args, "filters"), ct),
+                "show_insight" => await ShowInsightAsync(args, ct),
                 "run_python" when sandbox is not null => await RunPythonAsync(Str(args, "code"), StrList(args, "inputs"), ct),
                 _ => throw new AgentToolException($"Unknown tool `{name}`."),
             };
@@ -205,6 +212,59 @@ public sealed class AgentToolbox
 
     private async Task<JsonNode> ShowViewAsync(JsonObject filters, CancellationToken ct)
     {
+        var (query, warnings) = await QueryFromAsync(filters, ct);
+        view.Show(query);
+        return Shown(query.ToQueryString(), warnings);
+    }
+
+    private static JsonObject Shown(string address, List<string> warnings)
+    {
+        var result = new JsonObject { ["ok"] = true, ["view"] = address };
+        if (warnings.Count > 0) result["warnings"] = new JsonArray(warnings.Select(w => (JsonNode?)JsonValue.Create(w)).ToArray());
+        return result;
+    }
+
+    // ---- show_insight --------------------------------------------------------------------------------------------
+
+    /// <summary>The views <c>show_insight</c> opens, by name, and their routes.</summary>
+    public static IReadOnlyDictionary<string, string> InsightRoutes { get; } = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["rigs"] = "insights/rigs",
+        ["cofail"] = "insights/cofail",
+        ["subjects"] = "insights/subjects",
+        ["versions"] = "insights/versions",
+        ["compare"] = "compare",
+    };
+
+    private async Task<JsonNode> ShowInsightAsync(JsonObject args, CancellationToken ct)
+    {
+        var name = Str(args, "view").Trim();
+        if (!InsightRoutes.TryGetValue(name, out var path))
+            throw new AgentToolException($"`view` must be one of {string.Join(", ", InsightRoutes.Keys)} (it was `{name}`).");
+        var (query, warnings) = await QueryFromAsync(Obj(args, "filters"), ct);
+        query = query with { OnlyFailing = false, Expanded = [], Collapsed = [] };
+
+        var parameters = new List<KeyValuePair<string, string>>();
+        if (name == "compare")
+        {
+            var a = args.ContainsKey("a") ? Str(args, "a", allowEmpty: true).Trim() : "";
+            var b = args.ContainsKey("b") ? Str(args, "b", allowEmpty: true).Trim() : "";
+            if (a.Length == 0 || b.Length == 0) throw new AgentToolException("compare needs both `a` and `b`, each a session_id.");
+            var known = (await cache.FacetsAsync(ct)).Sessions;
+            foreach (var id in new[] { a, b }.Where(id => !known.Any(v => v.Value == id && v.SessionId == id)))
+                warnings.Add($"No session in the cache has session_id `{id}`.");
+            parameters.Add(new("a", a));
+            parameters.Add(new("b", b));
+            // the compare page shows two sessions, whatever the filters
+            query = MatrixQuery.Default;
+        }
+
+        view.Open(path, query, parameters);
+        return Shown(path + query.ToQueryString(parameters), warnings);
+    }
+
+    private async Task<(MatrixQuery Query, List<string> Warnings)> QueryFromAsync(JsonObject filters, CancellationToken ct)
+    {
         var from = Day(filters, "from");
         var to = Day(filters, "to");
         var rigs = Values(filters, "rigs");
@@ -248,10 +308,7 @@ public sealed class AgentToolbox
         Check(sessions, facets.Sessions.Select(v => v.Value).ToList(), "session_id, asset_name or session_name");
         Check(query.Contract is { } c ? [c] : [], facets.ContractVersions, "contract_version");
 
-        view.Show(query);
-        var result = new JsonObject { ["ok"] = true, ["view"] = query.ToQueryString() };
-        if (warnings.Count > 0) result["warnings"] = new JsonArray(warnings.Select(w => (JsonNode?)JsonValue.Create(w)).ToArray());
-        return result;
+        return (query, warnings);
     }
 
     private static List<string> Values(JsonObject args, string key) =>

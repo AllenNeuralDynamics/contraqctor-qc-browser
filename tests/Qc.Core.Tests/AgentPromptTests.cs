@@ -23,6 +23,9 @@ public class AgentPromptTests
     [InlineData("/-joined")]
     [InlineData("query_cache")]
     [InlineData("show_view")]
+    [InlineData("show_insight(view, filters, a, b)")]
+    [InlineData("`cofail`")]
+    [InlineData("`compare`")]
     [InlineData("run_python")]
     [InlineData("get_session_results")]
     public void TheSystemPromptDescribesTheCacheAndTheRules(string text) => Assert.Contains(text, AgentPrompt.System());
