@@ -1,23 +1,172 @@
 @page "/session/{SessionId}"
+@using System.Globalization
+@using Qc.Core.Matrix
+@using Qc.Core.Results
+@using Qc.App.Components
+@inject Qc.Data.Cache.CacheClient Cache
+@inject Qc.Data.Results.ResultsClient Results
+@inject Qc.Data.DataRootOptions Data
 @inject Qc.App.Services.AppState State
+@inject IJSRuntime JS
 
-@* A placeholder until the session page is built (plan Task 5); the matrix links here. *@
 <PageTitle>contraqctor QC/@SessionId</PageTitle>
 
-<div class="stub">
-    <p class="crumbs"><a href="@State.Link("")">matrix</a> / session</p>
-    <h1>@SessionId</h1>
-    @if (!string.IsNullOrEmpty(Key))
+<div class="session-page">
+    <p class="crumbs"><a href="@State.HomeLink()">matrix</a> / session</p>
+
+    @if (error is not null)
     {
-        <p>Result <code>@Key</code></p>
+        <h1>@SessionId</h1>
+        <p class="msg error">@error</p>
+        <p class="hint">Data root: <code>@Data.Root</code></p>
     }
-    <p class="hint">The session page is not built yet.</p>
+    else if (file is null || column is null)
+    {
+        <h1>@SessionId</h1>
+        <p class="empty loading">reading the session's results…</p>
+    }
+    else
+    {
+        var header = ResultDisplay.Header(file);
+        <section class="session-head panel">
+            <h1>@SessionId</h1>
+            <dl class="facts">
+                <div><dt>subject</dt><dd>@(header.Subject ?? column.SubjectId ?? "–")</dd></div>
+                <div><dt>session</dt><dd>@(header.SessionName ?? "–")</dd></div>
+                <div><dt>rig</dt><dd>@(header.Rig ?? MatrixDisplay.Rig(column))</dd></div>
+                <div><dt>date</dt><dd>@When(header.Date ?? column.Date)</dd></div>
+                <div><dt>contract</dt><dd>@(header.Contract ?? "–")</dd></div>
+                <div><dt>contraqctor</dt><dd>@(file.ContraqctorVersion.Length > 0 ? file.ContraqctorVersion : "–")</dd></div>
+                @if (column.AssetName != SessionId)
+                {
+                    <div><dt>asset</dt><dd>@column.AssetName</dd></div>
+                }
+            </dl>
+            <p class="counts">
+                @foreach (var (status, n) in Counts(file.Summary))
+                {
+                    <span class="s-@MatrixDisplay.Name(status) @(n == 0 ? "zero" : null)">@MatrixDisplay.Symbol(status) @n @MatrixDisplay.Name(status)</span>
+                }
+            </p>
+        </section>
+
+        @if (file.FormatVersion != ResultsJson.SupportedFormatVersion)
+        {
+            <p class="msg notice">
+                These results have format_version @file.FormatVersion; this browser was written for version
+                @ResultsJson.SupportedFormatVersion, so some of their content may be missing or shown wrongly.
+            </p>
+        }
+
+        @if (file.Results.Count == 0)
+        {
+            <p class="empty">These results hold no checks.</p>
+        }
+        @foreach (var section in sections)
+        {
+            <section class="group">
+                <h2><span class="name">@section.Group</span> <span class="g-counts">@GroupCounts(section.Summary)</span></h2>
+                @foreach (var suite in section.Suites)
+                {
+                    <div class="suite">
+                        <h3>@suite.Suite</h3>
+                        @foreach (var entry in suite.Results)
+                        {
+                            <ResultCard Entry="entry" AssetName="@column.AssetName" Highlight="@(Key is not null && entry.Key == Key)" />
+                        }
+                    </div>
+                }
+            </section>
+        }
+
+        <section class="metadata">
+            <h2>metadata</h2>
+            <details>
+                <summary>session</summary>
+                @if (file.Session is { } session)
+                {
+                    <div class="json"><JsonTree Value="session" /></div>
+                }
+                else
+                {
+                    <p class="hint">The results have no session metadata.</p>
+                }
+            </details>
+            <details>
+                <summary>rig</summary>
+                @if (file.Rig is { } rig)
+                {
+                    <div class="json"><JsonTree Value="rig" /></div>
+                }
+                else
+                {
+                    <p class="hint">The results have no rig metadata.</p>
+                }
+            </details>
+        </section>
+    }
 </div>
 
 @code {
-    /// <summary>The session id.</summary>
+    /// <summary>The session id (the matrix links by it); its asset name is read from the cache.</summary>
     [Parameter] public string SessionId { get; set; } = "";
 
-    /// <summary>The result key to show, if any.</summary>
+    /// <summary>The result key to open, highlight and scroll to, if any.</summary>
     [SupplyParameterFromQuery(Name = "key")] public string? Key { get; set; }
+
+    private string? loaded;
+    private SessionColumn? column;
+    private ResultsFile? file;
+    private IReadOnlyList<ResultSection> sections = [];
+    private string? error;
+    private bool reveal;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (loaded == SessionId)
+        {
+            reveal = Key is not null;
+            return;
+        }
+        loaded = SessionId;
+        (column, file, error, sections) = (null, null, null, []);
+        try
+        {
+            var found = await Cache.SessionAsync(SessionId);
+            if (found is null)
+            {
+                error = $"Session {SessionId} is not in the QC cache at {Cache.ManifestUri}.";
+                return;
+            }
+            var results = await Results.GetAsync(found.AssetName);
+            if (loaded != SessionId) return;
+            (column, file, sections) = (found, results, ResultDisplay.Sections(results.Results));
+            reveal = Key is not null;
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            error = e.Message;
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!reveal || file is null) return;
+        reveal = false;
+        await JS.InvokeVoidAsync("qcReveal");
+    }
+
+    private static string When(DateTimeOffset? date) =>
+        date is { } d
+            ? TimeZoneInfo.ConvertTime(d, Qc.App.Services.AppState.Zone).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)
+            : "unknown";
+
+    private static IEnumerable<(QcStatus Status, int Count)> Counts(Summary s) =>
+    [
+        (QcStatus.Passed, s.Passed), (QcStatus.Failed, s.Failed), (QcStatus.Error, s.Error),
+        (QcStatus.Warning, s.Warning), (QcStatus.Skipped, s.Skipped),
+    ];
+
+    private static string GroupCounts(Summary s) =>
+        string.Join(" · ", Counts(s).Where(c => c.Count > 0).Select(c => $"{c.Count} {MatrixDisplay.Name(c.Status)}"));
 }

@@ -29,8 +29,8 @@ export const appUrl = () => {
 
 export const launch = () => chromium.launch({ executablePath: findChrome(), headless: true });
 
-/** The fixture data root (3 synthetic sessions on 2 rigs), as a ?root= value. */
-export const FIXTURES = 'fixtures/';
+/** The fixture data root (3 synthetic sessions on 2 rigs, and their cache), as a ?root= value. */
+export const FIXTURES = 'fixtures/results/';
 
 /**
  * Opens the app at `route` (for example `?root=fixtures/`) in a fresh context, in UTC, and waits for the matrix or

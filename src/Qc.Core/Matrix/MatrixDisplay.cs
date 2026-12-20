@@ -119,8 +119,18 @@ public static class MatrixDisplay
 
         var when = column.Date is { } date
             ? TimeZoneInfo.ConvertTime(date, zone).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)
-            : "no date";
-        text.Append('\n').Append(column.AssetName).Append(" · ").Append(column.RigName ?? "no rig").Append(" · ").Append(when);
+            : "unknown date";
+        text.Append('\n').Append(column.AssetName).Append(" · ").Append(Rig(column)).Append(" · ").Append(when);
         return text.ToString();
     }
+
+    /// <summary>
+    /// The session's day (<c>MM-dd</c> in <paramref name="zone"/>), or <c>unknown</c> when the session has no
+    /// date (QC could not read its metadata).
+    /// </summary>
+    public static string Day(SessionColumn column, TimeZoneInfo zone) =>
+        column.Date is { } date ? TimeZoneInfo.ConvertTime(date, zone).ToString("MM-dd", CultureInfo.InvariantCulture) : "unknown";
+
+    /// <summary>The session's rig, or a dash when it is not known.</summary>
+    public static string Rig(SessionColumn column) => string.IsNullOrEmpty(column.RigName) ? "–" : column.RigName;
 }

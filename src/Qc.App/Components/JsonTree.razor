@@ -1,0 +1,79 @@
+@using System.Text.Json
+@using Qc.Core.Results
+
+@*
+    A JSON value as a tree: objects and arrays are collapsible (open to OpenDepth levels), values are text.
+    Every string is rendered as text (escaped), never as markup.
+*@
+@switch (Value.ValueKind)
+{
+    case JsonValueKind.Object:
+        var properties = Value.EnumerateObject().ToList();
+        @if (properties.Count == 0)
+        {
+            <span class="j-punct">{}</span>
+        }
+        else
+        {
+            <details class="j-node" open="@(Depth < OpenDepth)">
+                <summary><span class="j-punct">{</span><span class="j-count">@Count(properties.Count, "key")</span><span class="j-punct">}</span></summary>
+                <ul>
+                    @foreach (var property in properties)
+                    {
+                        <li><span class="j-key">@property.Name</span><span class="j-punct">: </span><JsonTree Value="property.Value" Depth="Depth + 1" OpenDepth="OpenDepth" /></li>
+                    }
+                </ul>
+            </details>
+        }
+        break;
+    case JsonValueKind.Array:
+        var items = Value.EnumerateArray().ToList();
+        @if (items.Count == 0)
+        {
+            <span class="j-punct">[]</span>
+        }
+        else if (items.All(i => i.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array)) && items.Count <= 12)
+        {
+            @* a short list of plain values stays on one line *@
+            <span class="j-inline">@ResultDisplay.Cell(Value)</span>
+        }
+        else
+        {
+            <details class="j-node" open="@(Depth < OpenDepth)">
+                <summary><span class="j-punct">[</span><span class="j-count">@Count(items.Count, "item")</span><span class="j-punct">]</span></summary>
+                <ol start="0">
+                    @foreach (var item in items)
+                    {
+                        <li><JsonTree Value="item" Depth="Depth + 1" OpenDepth="OpenDepth" /></li>
+                    }
+                </ol>
+            </details>
+        }
+        break;
+    case JsonValueKind.String:
+        <span class="j-str">"@Value.GetString()"</span>
+        break;
+    case JsonValueKind.Number:
+        <span class="j-num">@Value.GetRawText()</span>
+        break;
+    case JsonValueKind.True:
+    case JsonValueKind.False:
+        <span class="j-bool">@(Value.ValueKind == JsonValueKind.True ? "true" : "false")</span>
+        break;
+    default:
+        <span class="j-null">null</span>
+        break;
+}
+
+@code {
+    /// <summary>The value to show.</summary>
+    [Parameter, EditorRequired] public JsonElement Value { get; set; }
+
+    /// <summary>Nesting level of this value; 0 at the root.</summary>
+    [Parameter] public int Depth { get; set; }
+
+    /// <summary>Levels shown open: objects and arrays deeper than this start collapsed.</summary>
+    [Parameter] public int OpenDepth { get; set; } = 1;
+
+    private static string Count(int n, string noun) => $" {n} {noun}{(n == 1 ? "" : "s")} ";
+}

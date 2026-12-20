@@ -80,14 +80,27 @@ public sealed class CacheClient
     {
         if (!await EnsureLoadedAsync(ct)) return [];
         var rows = await engine.QueryAsync(CacheSql.Sessions(filter), ct);
-        return rows.Select(r => new SessionColumn(
-            Text(r, "session_id") ?? "",
-            Text(r, "run_id") ?? "",
-            Text(r, "asset_name") ?? "",
-            Time(r, "date"),
-            Text(r, "rig_name"),
-            Text(r, "subject_id"))).ToList();
+        return rows.Select(Column).ToList();
     }
+
+    /// <summary>
+    /// The latest run of the session <paramref name="sessionId"/>, which names its asset (the results folder);
+    /// null when it is not in the cache or there is no cache.
+    /// </summary>
+    public async Task<SessionColumn?> SessionAsync(string sessionId, CancellationToken ct = default)
+    {
+        if (!await EnsureLoadedAsync(ct)) return null;
+        var rows = await engine.QueryAsync(CacheSql.Session(sessionId), ct);
+        return rows.Select(Column).FirstOrDefault(c => c.SessionId == sessionId);
+    }
+
+    private static SessionColumn Column(Dictionary<string, object?> r) => new(
+        Text(r, "session_id") ?? "",
+        Text(r, "run_id") ?? "",
+        Text(r, "asset_name") ?? "",
+        Time(r, "date"),
+        Text(r, "rig_name"),
+        Text(r, "subject_id"));
 
     /// <summary>The rigs, subjects and contract versions of the latest sessions; empty without a cache.</summary>
     public async Task<SessionFacets> FacetsAsync(CancellationToken ct = default)

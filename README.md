@@ -27,7 +27,7 @@ Add `?root=<address>` to the page address to read another data root, for example
 `node scripts/serve-published.mjs <folder> 8081 --data --cors` and opened with `?root=http://127.0.0.1:8081/`.
 
 The browser tests (`tests/e2e`, Playwright, Node 22) publish the app and run it against the synthetic fixtures in
-`tests/fixtures` (three sessions on two rigs, made by `tests/fixtures/make-fixtures.py`; never commit real session
+`tests/fixtures/results` (three sessions on two rigs and their cache, made by `tests/fixtures/make-fixtures.py`; never commit real session
 results there, they can hold people's names):
 
 ```

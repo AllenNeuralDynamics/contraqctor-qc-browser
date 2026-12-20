@@ -22,9 +22,9 @@
                 @foreach (var column in Matrix.Columns)
                 {
                     <th class="col" scope="col" title="@ColumnTitle(column)">
-                        <a href="@State.Link("session/" + Uri.EscapeDataString(column.SessionId))">
-                            <span class="rig">@(column.RigName ?? "–")</span>
-                            <span class="day">@Day(column)</span>
+                        <a href="@State.ViewLink("session/" + Uri.EscapeDataString(column.SessionId))">
+                            <span class="rig">@MatrixDisplay.Rig(column)</span>
+                            <span class="day @(column.Date is null ? "unknown" : null)">@MatrixDisplay.Day(column, Qc.App.Services.AppState.Zone)</span>
                         </a>
                     </th>
                 }
@@ -78,7 +78,7 @@
                                         <span class="chev-space"></span>
                                     }
                                     var (suite, test) = MatrixDisplay.SplitKey(row.Key);
-                                    <a class="key" href="@State.Link("test", ("key", row.Key))" title="@row.Key"><span class="test">@test</span> <span class="suite">@suite</span></a>
+                                    <a class="key" href="@State.ViewLink("test", ("key", row.Key))" title="@row.Key"><span class="test">@test</span> <span class="suite">@suite</span></a>
                                 }
                                 <span class="stats">
                                     @if (row.FailRate > 0)
@@ -102,7 +102,7 @@
                                     }
                                     else
                                     {
-                                        <a href="@State.Link("session/" + Uri.EscapeDataString(column.SessionId), ("key", row.Key))"
+                                        <a href="@State.ViewLink("session/" + Uri.EscapeDataString(column.SessionId), ("key", row.Key))"
                                            aria-label="@MatrixDisplay.Name(cell.Status.Value) in @column.AssetName">
                                             <span class="sym">@MatrixDisplay.Symbol(cell.Status)</span>
                                             @if (cell.Instances > 1)
@@ -147,12 +147,9 @@
     private static DateTimeOffset? Local(SessionColumn column) =>
         column.Date is { } date ? TimeZoneInfo.ConvertTime(date, Qc.App.Services.AppState.Zone) : null;
 
-    private static string Day(SessionColumn column) =>
-        Local(column)?.ToString("MM-dd", CultureInfo.InvariantCulture) ?? "–";
-
     private static string ColumnTitle(SessionColumn column) =>
-        $"{column.AssetName}\nrig {column.RigName ?? "–"} · subject {column.SubjectId ?? "–"}\n"
-        + (Local(column)?.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) ?? "no date");
+        $"{column.AssetName}\nrig {MatrixDisplay.Rig(column)} · subject {column.SubjectId ?? "–"}\n"
+        + (Local(column)?.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) ?? "unknown date");
 
     private IEnumerable<(string Year, int Span)> Years()
     {

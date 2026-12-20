@@ -8,7 +8,8 @@
 
 Three sessions on two rigs, made from contraqctor's example results folder
 (tests/test_qc/fixtures/contraqctor_qc_example at the pinned commit), each written to
-``results/<asset>/contraqctor_qc/``, then one cache built from the three into ``cache/``.
+``results/<asset>/contraqctor_qc/``, then one cache built from the three into ``results/cache/``,
+so ``results/`` is a data root laid out as the browser reads it.
 
 Everything here is made up: subjects, rigs, operators and dates. Never copy real session
 results into this folder; the repository is public and session metadata can hold names.
@@ -42,7 +43,7 @@ PLOT = "assets/Behavior.test_event_plot.asset.png"
 
 HERE = Path(__file__).resolve().parent
 RESULTS = HERE / "results"
-CACHE = HERE / "cache"
+CACHE = RESULTS / "cache"
 
 # key -> (status, message) changes, per session; "drop" leaves the result out of the session
 CAMERA = "CameraQc.test_frame_rate @ cameras[*]"

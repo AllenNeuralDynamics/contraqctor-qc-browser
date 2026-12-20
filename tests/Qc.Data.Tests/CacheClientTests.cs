@@ -138,6 +138,34 @@ public class CacheClientTests
     }
 
     [Fact]
+    public async Task SessionFindsOneSessionAndItsAssetName()
+    {
+        var (client, _, engine) = Create(sql => sql == CacheSql.Session("s1")
+            ?
+            [
+                new()
+                {
+                    ["session_id"] = "s1", ["run_id"] = "r1", ["asset_name"] = "behavior_s1",
+                    ["date"] = null, ["rig_name"] = null, ["subject_id"] = "000001",
+                },
+            ]
+            : []);
+
+        Assert.Equal(new SessionColumn("s1", "r1", "behavior_s1", null, null, "000001"), await client.SessionAsync("s1"));
+        Assert.Null(await client.SessionAsync("other"));
+        Assert.Equal(CacheSql.Session("s1"), engine.Queries[1]);
+    }
+
+    [Fact]
+    public async Task SessionIsNullWithoutACache()
+    {
+        var (client, _, engine) = Create(withManifest: false);
+
+        Assert.Null(await client.SessionAsync("s1"));
+        Assert.Empty(engine.Queries);
+    }
+
+    [Fact]
     public async Task FacetsSortsTheValuesOfEachFacet()
     {
         var (client, _, _) = Create(sql => sql == CacheSql.Facets()

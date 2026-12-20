@@ -1,0 +1,141 @@
+@using Qc.Core.Results
+@inject Qc.Data.Results.ResultsClient Results
+
+@*
+    One artifact of a result, shown by its media type. Each artifact fails on its own: a file that cannot
+    be read (or a path that leaves the results folder) gives an error line naming it, never a broken page.
+    Addresses come only from ResultsClient.ArtifactUri (data root, asset name, artifact path).
+*@
+<figure class="artifact @KindClass" data-name="@Artifact.Name">
+    <figcaption>
+        <span class="a-name">@Artifact.Name</span>
+        <span class="a-type">@Artifact.MediaType</span>
+        @if (uri is not null && kind is not ArtifactKind.Html)
+        {
+            <a class="a-open" href="@uri" target="_blank" rel="noopener noreferrer">open</a>
+        }
+    </figcaption>
+
+    @if (error is not null)
+    {
+        <p class="artifact-error">could not show <code>@Artifact.Path</code>: @error</p>
+    }
+    else if (uri is not null)
+    {
+        @switch (kind)
+        {
+            case ArtifactKind.Image:
+                <a href="@uri" target="_blank" rel="noopener noreferrer"><img src="@uri" alt="@Artifact.Name" loading="lazy" @onerror="Failed" /></a>
+                break;
+            case ArtifactKind.Video:
+                <video controls preload="metadata" src="@uri" @onerror="Failed"></video>
+                break;
+            case ArtifactKind.Html:
+                @* no allow-scripts and no allow-same-origin: the page cannot run code or reach the app *@
+                <iframe sandbox="" src="@uri" loading="lazy" title="@Artifact.Name" referrerpolicy="no-referrer"></iframe>
+                break;
+            case ArtifactKind.Text:
+                @if (text is null)
+                {
+                    <p class="a-loading">loading…</p>
+                }
+                else
+                {
+                    <pre class="a-text">@text.Text</pre>
+                    @if (text.Truncated)
+                    {
+                        <p class="a-note">truncated at @(ResultDisplay.TextLimit / 1024) KB; <a href="@uri" target="_blank" rel="noopener noreferrer">open the whole file</a></p>
+                    }
+                }
+                break;
+            case ArtifactKind.Csv:
+                @if (csv is null)
+                {
+                    <p class="a-loading">loading…</p>
+                }
+                else
+                {
+                    <div class="table-wrap">
+                        <table class="data-table">
+                            <thead><tr>@foreach (var name in csv.Header) { <th>@name</th> }</tr></thead>
+                            <tbody>
+                                @foreach (var row in csv.Rows)
+                                {
+                                    <tr>@foreach (var cell in row) { <td>@cell</td> }</tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                    @if (csv.Truncated)
+                    {
+                        <p class="a-note">truncated: the first @csv.Rows.Count rows; <a href="@uri" target="_blank" rel="noopener noreferrer">open the whole file</a></p>
+                    }
+                }
+                break;
+            default:
+                <a class="download" href="@uri" download="@FileName">download @FileName</a>
+                break;
+        }
+    }
+</figure>
+
+@code {
+    /// <summary>Asset (results folder) the artifact belongs to.</summary>
+    [Parameter, EditorRequired] public string AssetName { get; set; } = "";
+
+    /// <summary>The artifact.</summary>
+    [Parameter, EditorRequired] public Artifact Artifact { get; set; } = default!;
+
+    private ArtifactKind kind;
+    private Uri? uri;
+    private string? error;
+    private TextPreview? text;
+    private CsvTable? csv;
+    private Artifact? shown;
+
+    private string KindClass => "a-" + kind.ToString().ToLowerInvariant();
+
+    private string FileName => Artifact.Path.Split('/')[^1];
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (ReferenceEquals(shown, Artifact)) return;
+        shown = Artifact;
+        (uri, error, text, csv) = (null, null, null, null);
+        kind = ResultDisplay.Kind(Artifact.MediaType);
+        try
+        {
+            uri = Results.ArtifactUri(AssetName, Artifact);
+        }
+        catch (InvalidDataException e)
+        {
+            error = e.Message;
+            return;
+        }
+
+        try
+        {
+            if (kind == ArtifactKind.Text)
+            {
+                var bytes = await Results.ReadArtifactAsync(AssetName, Artifact, ResultDisplay.TextLimit);
+                text = ResultDisplay.Text(bytes, Artifact.MediaType);
+            }
+            else if (kind == ArtifactKind.Csv)
+            {
+                var bytes = await Results.ReadArtifactAsync(AssetName, Artifact, ResultDisplay.CsvByteLimit);
+                var cut = bytes.Length > ResultDisplay.CsvByteLimit;
+                var body = System.Text.Encoding.UTF8.GetString(bytes, 0, Math.Min(bytes.Length, ResultDisplay.CsvByteLimit));
+                // a file cut at the byte limit ends inside a row: keep whole lines only
+                if (cut) body = body[..(body.LastIndexOf('\n') + 1)];
+                var table = ResultDisplay.Csv(body);
+                csv = cut ? table with { Truncated = true } : table;
+            }
+        }
+        catch (Exception e) when (e is HttpRequestException or InvalidDataException or TaskCanceledException)
+        {
+            error = e.Message;
+        }
+    }
+
+    private void Failed() => error = $"the file did not load ({uri}).";
+}

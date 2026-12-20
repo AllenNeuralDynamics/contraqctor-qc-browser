@@ -45,7 +45,7 @@ if (!baseUrl) {
   const port = await freePort();
   baseUrl = `http://127.0.0.1:${port}`;
   server = spawn(process.execPath, [path.join(repo, 'scripts/serve-published.mjs'), site, String(port), '--mount', `fixtures=${path.join(repo, 'tests/fixtures')}`], { stdio: 'ignore' });
-  await waitFor(baseUrl + '/fixtures/cache/manifest.json');
+  await waitFor(baseUrl + '/fixtures/results/cache/manifest.json');
 }
 
 const files = process.argv.slice(2).length ? process.argv.slice(2) : ['specs/*.test.mjs'];

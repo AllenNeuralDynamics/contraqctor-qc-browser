@@ -1,0 +1,145 @@
+@using Qc.Core.Matrix
+@using Qc.Core.Results
+@inject Qc.App.Services.AppState State
+
+@*
+    One result of a session: a collapsible card whose summary line gives the status, test, instance and
+    message. Failures and errors start open, as does the highlighted result (?key= on the session page).
+    All data strings are rendered as text, never as markup.
+*@
+<details class="result s-@Status @(Highlight ? "hl" : null)" data-key="@Entry.Key" data-instance="@Instance" open="@(Highlight || ResultDisplay.OpenByDefault(Entry.Status))">
+    <summary>
+        <span class="sym s-@Status" title="@Status">@MatrixDisplay.Symbol(Entry.Status)</span>
+        <span class="test">@Entry.Test</span>
+        @if (Instance is not null)
+        {
+            <span class="inst">@Instance</span>
+        }
+        @if (!string.IsNullOrWhiteSpace(Entry.Message))
+        {
+            <span class="msg-line">@Entry.Message</span>
+        }
+        @if (Entry.Artifacts.Count > 0)
+        {
+            <span class="n-art" title="artifacts">@Entry.Artifacts.Count @(Entry.Artifacts.Count == 1 ? "file" : "files")</span>
+        }
+    </summary>
+
+    <div class="body">
+        @if (Entry.Message is { } message && (message.Length > 100 || message.Contains('\n')))
+        {
+            @* the summary line cuts a long message; the whole of it is here *@
+            <p class="message">@message</p>
+        }
+        <p class="where">
+            <a href="@State.ViewLink("test", ("key", Entry.Key))" title="this check across sessions">@Entry.Key ↗</a>
+            @if (Entry.Stream is { Path.Count: > 0 } stream)
+            {
+                <span title="stream">stream @string.Join("/", stream.Path)</span>
+            }
+        </p>
+        @if (!string.IsNullOrWhiteSpace(Entry.Description))
+        {
+            <details class="description">
+                <summary>description</summary>
+                <p>@Entry.Description</p>
+            </details>
+        }
+
+        @if (Entry.Error is { } error)
+        {
+            <div class="error-info">
+                <p><strong>@error.Type</strong>: @error.Message</p>
+                @if (!string.IsNullOrWhiteSpace(error.Traceback))
+                {
+                    <details class="traceback">
+                        <summary>traceback</summary>
+                        <pre>@error.Traceback</pre>
+                    </details>
+                }
+            </div>
+        }
+
+        @if (metrics.Count > 0)
+        {
+            <table class="metrics">
+                <thead><tr><th>metric</th><th>value</th><th>unit</th><th>min</th><th>max</th></tr></thead>
+                <tbody>
+                    @foreach (var m in metrics)
+                    {
+                        <tr class="@(m.OutOfRange ? "out" : null)">
+                            <td class="m-name">@m.Name</td>
+                            <td class="m-value">@m.Value</td>
+                            <td>@m.Unit</td>
+                            <td>@(m.Min is { } min ? ResultDisplay.Number(min) : "")</td>
+                            <td>@(m.Max is { } max ? ResultDisplay.Number(max) : "")</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+
+        @foreach (var (name, table) in Entry.Tables)
+        {
+            var columns = ResultDisplay.Columns(table);
+            <div class="table-block">
+                <p class="t-name">@name <span class="t-n">@table.Count @(table.Count == 1 ? "row" : "rows")</span></p>
+                @if (table.Count > 0)
+                {
+                    <div class="table-wrap">
+                        <table class="data-table">
+                            <thead><tr>@foreach (var c in columns) { <th>@c</th> }</tr></thead>
+                            <tbody>
+                                @foreach (var record in table.Take(ResultDisplay.CsvRowLimit))
+                                {
+                                    <tr>@foreach (var c in columns) { <td>@(record.TryGetValue(c, out var v) ? ResultDisplay.Cell(v) : "")</td> }</tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                    @if (table.Count > ResultDisplay.CsvRowLimit)
+                    {
+                        <p class="a-note">the first @ResultDisplay.CsvRowLimit of @table.Count rows</p>
+                    }
+                }
+            </div>
+        }
+
+        @if (Entry.Data is { } data)
+        {
+            <details class="data">
+                <summary>data</summary>
+                <div class="json"><JsonTree Value="data" /></div>
+            </details>
+        }
+
+        @if (Entry.Artifacts.Count > 0)
+        {
+            <div class="artifacts">
+                @foreach (var artifact in Entry.Artifacts)
+                {
+                    <ArtifactView AssetName="@AssetName" Artifact="artifact" />
+                }
+            </div>
+        }
+    </div>
+</details>
+
+@code {
+    /// <summary>The result.</summary>
+    [Parameter, EditorRequired] public ResultEntry Entry { get; set; } = default!;
+
+    /// <summary>Asset (results folder) of the session, for the artifacts.</summary>
+    [Parameter, EditorRequired] public string AssetName { get; set; } = "";
+
+    /// <summary>Highlight the card and show it open (the result asked for with ?key=).</summary>
+    [Parameter] public bool Highlight { get; set; }
+
+    private IReadOnlyList<MetricRow> metrics = [];
+
+    private string Status => MatrixDisplay.Name(Entry.Status);
+
+    private string? Instance => Entry.Stream is { Instance.Count: > 0 } s ? string.Join("/", s.Instance) : null;
+
+    protected override void OnParametersSet() => metrics = ResultDisplay.MetricRows(Entry);
+}

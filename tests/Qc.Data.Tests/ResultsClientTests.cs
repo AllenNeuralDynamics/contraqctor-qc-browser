@@ -115,4 +115,28 @@ public class ResultsClientTests
 
         Assert.Throws<InvalidDataException>(() => client.ArtifactUri("asset_1", new Artifact { Path = path }));
     }
+
+    [Fact]
+    public async Task ReadArtifactReturnsAtMostOneByteMoreThanTheLimit()
+    {
+        var url = Root + "asset_1/contraqctor_qc/assets/log.txt";
+        var http = new FakeHandler().Respond(url, new string('x', 50));
+        var client = new ResultsClient(new HttpClient(http), new Uri(Root));
+        var artifact = new Artifact { Path = "assets/log.txt", MediaType = "text/plain" };
+
+        Assert.Equal(11, (await client.ReadArtifactAsync("asset_1", artifact, limit: 10)).Length);
+        Assert.Equal(50, (await client.ReadArtifactAsync("asset_1", artifact, limit: 100)).Length);
+    }
+
+    [Fact]
+    public async Task ReadArtifactReportsAMissingFileWithItsUrl()
+    {
+        var client = new ResultsClient(new HttpClient(new FakeHandler()), new Uri(Root));
+
+        var error = await Assert.ThrowsAsync<HttpRequestException>(
+            () => client.ReadArtifactAsync("asset_1", new Artifact { Path = "assets/gone.csv" }, limit: 10));
+
+        Assert.Contains(Root + "asset_1/contraqctor_qc/assets/gone.csv", error.Message);
+        Assert.Contains("404", error.Message);
+    }
 }

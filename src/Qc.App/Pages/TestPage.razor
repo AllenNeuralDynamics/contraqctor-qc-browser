@@ -1,16 +1,157 @@
 @page "/test"
+@using System.Globalization
+@using Qc.Core.Charts
+@using Qc.Core.Matrix
+@using Qc.Core.View
+@using Qc.App.Components
+@inject Qc.Data.Cache.CacheClient Cache
+@inject Qc.Data.DataRootOptions Data
 @inject Qc.App.Services.AppState State
 
-@* A placeholder until the test page is built (plan Task 5); the matrix links here. *@
 <PageTitle>contraqctor QC/test</PageTitle>
 
-<div class="stub">
-    <p class="crumbs"><a href="@State.Link("")">matrix</a> / test</p>
+<div class="test-page">
+    <p class="crumbs"><a href="@State.HomeLink()">matrix</a> / test</p>
     <h1>@(Key ?? "no test")</h1>
-    <p class="hint">The test page is not built yet.</p>
+
+    @if (error is not null)
+    {
+        <p class="msg error">@error</p>
+        <p class="hint">Data root: <code>@Data.Root</code></p>
+    }
+    else if (string.IsNullOrEmpty(Key))
+    {
+        <p class="empty">No test given: open one from the matrix.</p>
+    }
+    else if (sessions is null)
+    {
+        <p class="empty loading">reading sessions…</p>
+    }
+    else if (sessions.Count == 0)
+    {
+        <p class="empty">No sessions match the matrix filters.</p>
+    }
+    else
+    {
+        <p class="count">@Summary()</p>
+
+        <section class="panel metrics-panel">
+            <h2>metrics</h2>
+            @if (plots.Count == 0)
+            {
+                <p class="empty">This check reports no metrics in these sessions.</p>
+            }
+            else
+            {
+                <div class="charts">
+                    @foreach (var plot in plots)
+                    {
+                        <MetricChart Plot="plot" Key="@Key" />
+                    }
+                </div>
+            }
+        </section>
+
+        <section class="panel failing-panel">
+            <h2>failing sessions <span class="count">@failing.Count</span></h2>
+            @if (failing.Count == 0)
+            {
+                <p class="empty">No session failed this check.</p>
+            }
+            else
+            {
+                var instances = failing.Any(f => f.Result.Instance.Length > 0);
+                <table class="failing">
+                    <thead>
+                        <tr>
+                            <th>date</th><th>rig</th><th>status</th>
+                            @if (instances)
+                            {
+                                <th>instance</th>
+                            }
+                            <th>message</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var (column, result) in failing)
+                        {
+                            <tr>
+                                <td class="date"><a href="@State.ViewLink("session/" + Uri.EscapeDataString(column.SessionId), ("key", Key))" title="@column.AssetName">@Date(column)</a></td>
+                                <td>@MatrixDisplay.Rig(column)</td>
+                                <td class="s-@MatrixDisplay.Name(result.Status)">@MatrixDisplay.Name(result.Status)</td>
+                                @if (instances)
+                                {
+                                    <td>@result.Instance</td>
+                                }
+                                <td class="message">@result.Message</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        </section>
+    }
 </div>
 
 @code {
-    /// <summary>The result key.</summary>
+    /// <summary>The check (result key).</summary>
     [SupplyParameterFromQuery(Name = "key")] public string? Key { get; set; }
+
+    private IReadOnlyList<SessionColumn>? sessions;
+    private IReadOnlyList<MetricPlot> plots = [];
+    private List<(SessionColumn Column, ResultCellInput Result)> failing = [];
+    private int ran;
+    private string? error;
+    private string? loadedView;
+    private int loadId;
+
+    // the router sets the parameters again when the address changes (a filter, or another key)
+    protected override Task OnParametersSetAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        var query = State.Query;
+        var view = Key + "\n" + query.ToQueryString();
+        if (view == loadedView || string.IsNullOrEmpty(Key)) return;
+        loadedView = view;
+        var id = ++loadId;
+        (sessions, error) = (null, null);
+        try
+        {
+            // the sessions the matrix shows with these filters (its page)
+            var page = (await Cache.SessionsAsync(query.ToFilter(Qc.App.Services.AppState.Zone))).Take(MatrixQuery.PageSize).ToList();
+            var ids = page.Select(s => s.SessionId).ToList();
+            var metrics = ids.Count == 0 ? [] : await Cache.MetricsAsync(Key, ids);
+            var results = ids.Count == 0 ? [] : await Cache.ResultsAsync(ids);
+            if (id != loadId) return;
+
+            var byId = page.ToDictionary(s => s.SessionId, StringComparer.Ordinal);
+            var order = page.Select((s, i) => (s.SessionId, i)).ToDictionary(p => p.SessionId, p => p.i, StringComparer.Ordinal);
+            var ofKey = results.Where(r => r.Key == Key).ToList();
+            ran = ofKey.Select(r => r.SessionId).Distinct(StringComparer.Ordinal).Count();
+            failing = ofKey
+                .Where(r => QcStatuses.IsFailing(r.Status))
+                .OrderBy(r => order[r.SessionId])
+                .ThenBy(r => r.Instance, StringComparer.Ordinal)
+                .Select(r => (byId[r.SessionId], r))
+                .ToList();
+            plots = MetricPlot.Build(metrics, page);
+            sessions = page;
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            if (id == loadId) error = e.Message;
+        }
+    }
+
+    private string Summary()
+    {
+        var sessionsFailing = failing.Select(f => f.Column.SessionId).Distinct(StringComparer.Ordinal).Count();
+        return $"{sessions!.Count} {(sessions.Count == 1 ? "session" : "sessions")} in the matrix view · ran in {ran} · failing in {sessionsFailing}";
+    }
+
+    private static string Date(SessionColumn column) =>
+        column.Date is { } d
+            ? TimeZoneInfo.ConvertTime(d, Qc.App.Services.AppState.Zone).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+            : "unknown";
 }

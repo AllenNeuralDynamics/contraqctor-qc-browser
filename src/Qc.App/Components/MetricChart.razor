@@ -1,0 +1,229 @@
+@using System.Globalization
+@using Qc.Core.Charts
+@using Qc.Core.Results
+@inject Qc.App.Services.AppState State
+
+@*
+    One metric of a check across sessions, as inline SVG: x is the session date, y the value. Points are
+    coloured by rig (fixed palette order) and shaped by instance; the expected range is a band. Hovering
+    a point shows its session (js/cell-tip.js), clicking it opens the session at this check.
+*@
+<figure class="chart" data-metric="@Plot.Name">
+    <figcaption>
+        <span class="c-name">@Plot.Name</span>
+        @if (Plot.Unit is not null)
+        {
+            <span class="c-unit">@Plot.Unit</span>
+        }
+        @if (Plot.Min is not null || Plot.Max is not null)
+        {
+            <span class="c-range">expected @Range()</span>
+        }
+    </figcaption>
+
+    @if (Plot.Points.Count == 0)
+    {
+        <p class="empty">No values to plot.</p>
+    }
+    else
+    {
+        <svg viewBox="0 0 @Width @Height" role="img" aria-label="@Plot.Name by session date">
+            @if (band is { } b)
+            {
+                <rect class="band" x="@F(Left)" y="@F(b.Top)" width="@F(PlotWidth)" height="@F(Math.Max(b.Bottom - b.Top, 1))" />
+                @if (Plot.Max is not null)
+                {
+                    <line class="bound" x1="@F(Left)" x2="@F(Left + PlotWidth)" y1="@F(b.Top)" y2="@F(b.Top)" />
+                }
+                @if (Plot.Min is not null)
+                {
+                    <line class="bound" x1="@F(Left)" x2="@F(Left + PlotWidth)" y1="@F(b.Bottom)" y2="@F(b.Bottom)" />
+                }
+            }
+            @foreach (var tick in y.Ticks(5))
+            {
+                var py = Y(tick);
+                <g class="ytick">
+                    <line class="grid" x1="@F(Left)" x2="@F(Left + PlotWidth)" y1="@F(py)" y2="@F(py)" />
+                    <text x="@F(Left - 6)" y="@F(py)" dy="0.32em" text-anchor="end">@ResultDisplay.Number(tick)</text>
+                </g>
+            }
+            @foreach (var (tick, label) in XTicks())
+            {
+                var px = X(tick);
+                <g class="xtick">
+                    <line class="tickmark" x1="@F(px)" x2="@F(px)" y1="@F(Top + PlotHeight)" y2="@F(Top + PlotHeight + 4)" />
+                    <text x="@F(px)" y="@F(Top + PlotHeight + 16)" text-anchor="middle">@label</text>
+                </g>
+            }
+            <line class="axis" x1="@F(Left)" x2="@F(Left + PlotWidth)" y1="@F(Top + PlotHeight)" y2="@F(Top + PlotHeight)" />
+            @foreach (var p in Plot.Points)
+            {
+                var px = X(Days(p.Date)) + Dodge(p.Instance);
+                var py = Y(p.Value);
+                var color = Color(p.Rig);
+                var shape = Shape(p.Instance);
+                <a href="@State.ViewLink("session/" + Uri.EscapeDataString(p.SessionId), ("key", Key))" data-tip="@Tip(p)">
+                    @switch (shape)
+                    {
+                        case 1:
+                            <rect class="pt" x="@F(px - 4)" y="@F(py - 4)" width="8" height="8" fill="@color" />
+                            break;
+                        case 2:
+                            <path class="pt" d="M@(F(px)),@(F(py - 5.2)) L@(F(px + 5)),@(F(py + 3.6)) L@(F(px - 5)),@(F(py + 3.6)) Z" fill="@color" />
+                            break;
+                        case 3:
+                            <path class="pt" d="M@(F(px)),@(F(py - 5.5)) L@(F(px + 5.5)),@(F(py)) L@(F(px)),@(F(py + 5.5)) L@(F(px - 5.5)),@(F(py)) Z" fill="@color" />
+                            break;
+                        default:
+                            <circle class="pt" cx="@F(px)" cy="@F(py)" r="4.5" fill="@color" />
+                            break;
+                    }
+                </a>
+            }
+        </svg>
+        <div class="legend">
+            @foreach (var rig in Plot.Rigs)
+            {
+                <span class="rig"><span class="swatch" style="background: @Color(rig)"></span>@rig</span>
+            }
+            @foreach (var instance in Plot.Instances)
+            {
+                <span class="inst"><svg class="mark" viewBox="-6 -6 12 12" aria-hidden="true">@Marker(instance)</svg>@instance</span>
+            }
+        </div>
+    }
+    @if (Plot.Undated > 0 || Plot.Missing > 0)
+    {
+        <p class="c-note">
+            @if (Plot.Undated > 0)
+            {
+                <span>@Plot.Undated @(Plot.Undated == 1 ? "value" : "values") of sessions with an unknown date not plotted.</span>
+            }
+            @if (Plot.Missing > 0)
+            {
+                <span>@Plot.Missing @(Plot.Missing == 1 ? "session" : "sessions") without a value.</span>
+            }
+        </p>
+    }
+</figure>
+
+@code {
+    /// <summary>The metric to chart.</summary>
+    [Parameter, EditorRequired] public MetricPlot Plot { get; set; } = default!;
+
+    /// <summary>The check the metric belongs to (the points link to the session at it).</summary>
+    [Parameter, EditorRequired] public string Key { get; set; } = "";
+
+    // categorical slots in fixed order (dataviz reference palette, light); a ninth rig and on are grey
+    private static readonly string[] Palette = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"];
+    private const string Other = "#8a8f8b";
+
+    private const double Width = 560, Height = 220, Left = 56, Right = 14, Top = 12, Bottom = 30;
+    private const double PlotWidth = Width - Left - Right, PlotHeight = Height - Top - Bottom;
+
+    private Scale x = Scale.Linear(0, 1, PlotWidth);
+    private Scale y = Scale.Linear(0, 1, PlotHeight);
+    private (double Top, double Bottom)? band;
+
+    protected override void OnParametersSet()
+    {
+        if (Plot.Points.Count == 0) return;
+
+        var days = Plot.Points.Select(p => Days(p.Date)).ToList();
+        var (x0, x1) = (days.Min(), days.Max());
+        var xPad = x1 > x0 ? (x1 - x0) * 0.04 : 0.5;
+        x = Scale.Linear(x0 - xPad, x1 + xPad, PlotWidth);
+
+        var values = Plot.Points.Select(p => p.Value).ToList();
+        if (Plot.Min is { } min) values.Add(min);
+        if (Plot.Max is { } max) values.Add(max);
+        var (y0, y1) = (values.Min(), values.Max());
+        // a little room around the values, then out to round ticks so the top and bottom ticks are the ends
+        var yPad = y1 > y0 ? (y1 - y0) * 0.04 : 0;
+        y = Scale.Linear(y0 - yPad, y1 + yPad, PlotHeight).Nice(5);
+
+        band = Plot.Min is null && Plot.Max is null
+            ? null
+            : (Y(Plot.Max ?? y.Max), Y(Plot.Min ?? y.Min));
+    }
+
+    private double X(double days) => Left + x.Map(days);
+
+    private double Y(double value) => Top + PlotHeight - y.Map(value);
+
+    private static double Days(DateTimeOffset date) => date.ToUnixTimeMilliseconds() / 86_400_000.0;
+
+    private static string F(double v) => v.ToString("0.#", CultureInfo.InvariantCulture);
+
+    private IEnumerable<(double Tick, string Label)> XTicks() =>
+        DateTicks.Between(FromDays(x.Min), FromDays(x.Max), Qc.App.Services.AppState.Zone, 6).Select(t => (Days(t.Date), t.Label));
+
+    private static DateTimeOffset FromDays(double days) => DateTimeOffset.FromUnixTimeMilliseconds((long)Math.Round(days * 86_400_000));
+
+    private static DateTimeOffset Local(DateTimeOffset date) => TimeZoneInfo.ConvertTime(date, Qc.App.Services.AppState.Zone);
+
+    private string Color(string rig)
+    {
+        var i = IndexOf(Plot.Rigs, rig);
+        return i >= 0 && i < Palette.Length ? Palette[i] : Other;
+    }
+
+    private int Shape(string instance)
+    {
+        var i = IndexOf(Plot.Instances, instance);
+        return i < 0 ? 0 : i % 4;
+    }
+
+    private static int IndexOf(IReadOnlyList<string> values, string value)
+    {
+        for (var i = 0; i < values.Count; i++)
+        {
+            if (values[i] == value) return i;
+        }
+        return -1;
+    }
+
+    // instances of one session sit side by side, so equal values do not hide each other
+    private double Dodge(string instance)
+    {
+        var n = Plot.Instances.Count;
+        var i = IndexOf(Plot.Instances, instance);
+        return n < 2 || i < 0 ? 0 : (i - (n - 1) / 2.0) * Math.Min(9, 36.0 / n);
+    }
+
+    private RenderFragment Marker(string instance) => builder =>
+    {
+        var shape = Shape(instance);
+        var (element, attributes) = shape switch
+        {
+            1 => ("rect", new Dictionary<string, object> { ["x"] = -4, ["y"] = -4, ["width"] = 8, ["height"] = 8 }),
+            2 => ("path", new Dictionary<string, object> { ["d"] = "M0,-5.2 L5,3.6 L-5,3.6 Z" }),
+            3 => ("path", new Dictionary<string, object> { ["d"] = "M0,-5.5 L5.5,0 L0,5.5 L-5.5,0 Z" }),
+            _ => ("circle", new Dictionary<string, object> { ["r"] = 4.5 }),
+        };
+        builder.OpenElement(0, element);
+        builder.AddMultipleAttributes(1, attributes);
+        builder.CloseElement();
+    };
+
+    private string Range()
+    {
+        var unit = Plot.Unit is null ? "" : " " + Plot.Unit;
+        return (Plot.Min, Plot.Max) switch
+        {
+            ({ } min, { } max) => $"{ResultDisplay.Number(min)} – {ResultDisplay.Number(max)}{unit}",
+            ({ } min, null) => $"≥ {ResultDisplay.Number(min)}{unit}",
+            (null, { } max) => $"≤ {ResultDisplay.Number(max)}{unit}",
+            _ => "",
+        };
+    }
+
+    private string Tip(PlotPoint p)
+    {
+        var instance = p.Instance.Length > 0 ? $" · {p.Instance}" : "";
+        var unit = Plot.Unit is null ? "" : " " + Plot.Unit;
+        return $"{Plot.Name}{instance}: {ResultDisplay.Number(p.Value)}{unit}\n{p.SessionId} · {p.Rig} · "
+            + Local(p.Date).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+    }
+}

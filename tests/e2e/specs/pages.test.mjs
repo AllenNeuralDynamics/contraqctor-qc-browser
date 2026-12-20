@@ -1,0 +1,221 @@
+import { describe, it, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { launch, openApp, FIXTURES } from '../helpers.mjs';
+
+const ROOT = `root=${encodeURIComponent(FIXTURES)}`;
+const SESSION = 'rig-a_100002_2026-01-06';
+const RATE = 'EventsQc.test_event_rate @ events';
+const PLOT = 'EventsQc.test_event_plot @ events';
+const REGISTER = 'EventsQc.test_register_errors @ events';
+const CAMERA = 'CameraQc.test_frame_rate @ cameras[*]';
+const RESULTS_JSON = `**/fixtures/results/${SESSION}/contraqctor_qc/results.json`;
+const SESSION_READY = '.session-page .result, .session-page .msg.error';
+const TEST_READY = '.test-page .charts, .test-page .empty:not(.loading), .test-page .msg.error';
+
+const sessionUrl = (id, extra = '') => `session/${encodeURIComponent(id)}?${extra}${ROOT}`;
+const testUrl = (key, extra = '') => `test?key=${encodeURIComponent(key)}&${extra}${ROOT}`;
+
+/** Serves a changed copy of the session's results.json. */
+async function patchResults(page, change) {
+  await page.route(RESULTS_JSON, async route => {
+    const response = await route.fetch();
+    const results = await response.json();
+    change(results);
+    await route.fulfill({ response, body: JSON.stringify(results) });
+  });
+}
+
+describe('session page', () => {
+  let browser;
+  before(async () => { browser = await launch(); });
+  after(async () => { await browser.close(); });
+
+  it('shows the header, the results by group and suite, and an image for the PNG', async () => {
+    const { page, context, problems } = await openApp(browser, sessionUrl(SESSION), { wait: SESSION_READY });
+    assert.equal(await page.textContent('h1'), SESSION);
+    const header = await page.innerText('.session-head');
+    assert.match(header, /100002/);
+    assert.match(header, /rig-a/);
+    assert.match(header, /ExampleDataset 1\.0\.0/);
+    assert.match(header, /6 passed/);
+    assert.match(header, /1 failed/);
+
+    const tests = await page.$$eval('.result .test', els => els.map(e => e.textContent));
+    for (const name of ['test_event_rate', 'test_event_plot', 'test_register_errors', 'test_frame_rate', 'test_session_duration']) {
+      assert.ok(tests.includes(name), `${name} in ${tests}`);
+    }
+    assert.deepEqual(await page.$$eval('.group > h2 .name', els => els.map(e => e.textContent)), ['Behavior', 'Cameras', 'Session']);
+
+    const img = page.locator(`.result[data-key="${PLOT}"] img`);
+    assert.match(await img.getAttribute('src'), /\/fixtures\/results\/rig-a_100002_2026-01-06\/contraqctor_qc\/assets\/Behavior\.test_event_plot\.asset\.png$/);
+    assert.equal(await img.getAttribute('loading'), 'lazy');
+
+    // failures open, passed results collapsed
+    assert.equal(await page.$eval('.result.s-failed', e => e.open), true);
+    assert.equal(await page.$eval(`.result[data-key="${RATE}"]`, e => e.open), false);
+    assert.deepEqual(problems, []);
+    await context.close();
+  });
+
+  it('shows the metrics with their unit and range, and tables as HTML tables', async () => {
+    const { page, context } = await openApp(browser, sessionUrl(SESSION), { wait: SESSION_READY });
+    const metrics = await page.$$eval(`.result[data-key="${RATE}"] table.metrics tbody tr`, rows =>
+      rows.map(r => [...r.cells].map(c => c.textContent.trim())));
+    assert.deepEqual(metrics[0], ['rate_hz', '30', 'Hz', '25', '35']);
+    assert.ok(await page.$(`.result[data-key="${REGISTER}"] table.data-table tbody tr`));
+    await context.close();
+  });
+
+  it('opens, highlights and scrolls to the result of ?key=', async () => {
+    const { page, context } = await openApp(browser, sessionUrl(SESSION, `key=${encodeURIComponent(RATE)}&`), { wait: SESSION_READY });
+    const card = page.locator('.result.hl');
+    await card.waitFor();
+    assert.equal(await card.getAttribute('data-key'), RATE);
+    assert.equal(await card.evaluate(e => e.open), true);
+    await page.waitForFunction(() => {
+      const r = document.querySelector('.result.hl').getBoundingClientRect();
+      return r.top >= 0 && r.top < window.innerHeight;
+    }, null, { timeout: 5000 });
+    await context.close();
+  });
+
+  it('a broken artifact shows an error line naming the file, not a broken page', async () => {
+    const context = await browser.newContext({ timezoneId: 'UTC' });
+    const page = await context.newPage();
+    await page.route('**/Behavior.test_event_plot.asset.png', r => r.fulfill({ status: 404, body: '' }));
+    const { appUrl } = await import('../helpers.mjs');
+    await page.goto(appUrl() + sessionUrl(SESSION, `key=${encodeURIComponent(PLOT)}&`));
+    const error = page.locator(`.result[data-key="${PLOT}"] .artifact-error`);
+    await error.waitFor({ timeout: 90000 });
+    assert.match(await error.innerText(), /assets\/Behavior\.test_event_plot\.asset\.png/);
+    assert.ok((await page.$$('.result')).length >= 9);
+    await context.close();
+  });
+
+  it('shows each artifact by media type, data and errors, and a notice for another format version', async () => {
+    const context = await browser.newContext({ timezoneId: 'UTC' });
+    const page = await context.newPage();
+    const problems = [];
+    page.on('pageerror', e => problems.push(e.message));
+    await patchResults(page, results => {
+      results.format_version = 2;
+      const plot = results.results.find(r => r.key === PLOT);
+      plot.artifacts.push(
+        { name: 'log', codec: 'text', media_type: 'text/plain', path: 'assets/log.txt' },
+        { name: 'table', codec: 'csv', media_type: 'text/csv', path: 'assets/table.csv' },
+        { name: 'page', codec: 'html', media_type: 'text/html', path: 'assets/page.html' },
+        { name: 'blob', codec: 'bin', media_type: 'application/octet-stream', path: 'assets/blob.bin' },
+        { name: 'gone', codec: 'json', media_type: 'application/json', path: 'assets/gone.json' },
+        { name: 'escape', codec: 'png', media_type: 'image/png', path: '../../secret.png' });
+      plot.data = { trials: [1, 2, 3], note: '<b>not bold</b>' };
+      const rate = results.results.find(r => r.key === RATE);
+      rate.status = 'error';
+      rate.error = { type: 'ValueError', message: 'bad <input>', traceback: 'Traceback (most recent call last):\n  File "x.py"' };
+    });
+    const files = {
+      'log.txt': ['text/plain', 'line one\n<script>alert(1)</script>'],
+      'table.csv': ['text/csv', 'a,b\n1,"x, y"\n2,z\n'],
+      'page.html': ['text/html', '<p id="inside">hello</p><script>parent.document.title = "pwned"</script>'],
+    };
+    for (const [name, [type, body]] of Object.entries(files)) {
+      await page.route(`**/${SESSION}/contraqctor_qc/assets/${name}`, r => r.fulfill({ status: 200, contentType: type, body }));
+    }
+    const { appUrl } = await import('../helpers.mjs');
+    await page.goto(appUrl() + sessionUrl(SESSION, `key=${encodeURIComponent(PLOT)}&`));
+    await page.waitForSelector(SESSION_READY, { timeout: 90000 });
+    const card = `.result[data-key="${PLOT}"]`;
+
+    assert.match(await page.innerText('.msg.notice'), /format_version 2/);
+    await page.waitForSelector(`${card} .artifact[data-name="log"] pre`);
+    assert.equal(await page.textContent(`${card} .artifact[data-name="log"] pre`), 'line one\n<script>alert(1)</script>');
+    await page.waitForSelector(`${card} .artifact[data-name="table"] table`);
+    assert.deepEqual(
+      await page.$$eval(`${card} .artifact[data-name="table"] tbody tr`, rows => rows.map(r => [...r.cells].map(c => c.textContent))),
+      [['1', 'x, y'], ['2', 'z']]);
+    assert.equal(await page.getAttribute(`${card} .artifact[data-name="page"] iframe`, 'sandbox'), '');
+    assert.match(await page.getAttribute(`${card} .artifact[data-name="blob"] a.download`, 'href'), /assets\/blob\.bin$/);
+    await page.waitForSelector(`${card} .artifact[data-name="gone"] .artifact-error`);
+    assert.match(await page.innerText(`${card} .artifact[data-name="gone"] .artifact-error`), /assets\/gone\.json/);
+    assert.match(await page.innerText(`${card} .artifact[data-name="escape"] .artifact-error`), /\.\.\/\.\.\/secret\.png/);
+    assert.equal(await page.$(`${card} .artifact[data-name="escape"] img`), null);
+
+    // data as a JSON tree, strings escaped
+    assert.match(await page.textContent(`${card} .data .json`), /trials/);
+    assert.equal(await page.$(`${card} .data b`), null);
+    // the error and its collapsed traceback
+    const rate = `.result[data-key="${RATE}"]`;
+    assert.match(await page.innerText(`${rate} .error-info`), /ValueError: bad <input>/);
+    assert.equal(await page.$eval(`${rate} details.traceback`, e => e.open), false);
+    // the html frame ran no script
+    assert.notEqual(await page.title(), 'pwned');
+    assert.deepEqual(problems, []);
+    await context.close();
+  });
+
+  it('puts the session and rig metadata in collapsible trees at the bottom', async () => {
+    const { page, context } = await openApp(browser, sessionUrl(SESSION), { wait: SESSION_READY });
+    const meta = await page.$$eval('.metadata > details > summary', els => els.map(e => e.textContent.trim()));
+    assert.deepEqual(meta, ['session', 'rig']);
+    assert.match(await page.textContent(".metadata"), /Synthetic Operator/);
+    await context.close();
+  });
+
+  it('an unknown session says it is not in the cache', async () => {
+    const { page, context } = await openApp(browser, sessionUrl('nope'), { wait: SESSION_READY });
+    assert.match(await page.innerText('.session-page .msg.error'), /not in the QC cache/);
+    await context.close();
+  });
+});
+
+describe('test page', () => {
+  let browser;
+  before(async () => { browser = await launch(); });
+  after(async () => { await browser.close(); });
+
+  it('draws one chart per metric with one circle per session', async () => {
+    const { page, context, problems } = await openApp(browser, testUrl(RATE), { wait: TEST_READY });
+    assert.equal(await page.textContent('h1'), RATE);
+    assert.deepEqual(await page.$$eval('.chart', els => els.map(e => e.dataset.metric)), ['n_events', 'rate_hz']);
+    assert.equal((await page.$$('.chart[data-metric="rate_hz"] svg circle.pt')).length, 3);
+    assert.ok(await page.$('.chart[data-metric="rate_hz"] svg rect.band'));
+    assert.equal(await page.$('.chart[data-metric="n_events"] svg rect.band'), null);
+    assert.ok((await page.$$('.chart[data-metric="rate_hz"] svg .ytick')).length >= 3);
+    assert.deepEqual(problems, []);
+    await context.close();
+  });
+
+  it('keeps to the sessions of the matrix filters', async () => {
+    const { page, context } = await openApp(browser, testUrl(RATE, 'rig=rig-a&'), { wait: TEST_READY });
+    assert.equal((await page.$$('.chart[data-metric="rate_hz"] svg .pt')).length, 2);
+    assert.match(await page.getAttribute('.crumbs a', 'href'), /rig=rig-a/);
+    await context.close();
+  });
+
+  it('plots each instance with its own marker', async () => {
+    const { page, context } = await openApp(browser, testUrl(CAMERA), { wait: TEST_READY });
+    const chart = '.chart[data-metric="frame_rate_hz"]';
+    assert.equal((await page.$$(`${chart} svg .pt`)).length, 6);
+    assert.deepEqual(new Set(await page.$$eval(`${chart} svg .pt`, els => els.map(e => e.tagName))), new Set(['circle', 'rect']));
+    assert.deepEqual(await page.$$eval(`${chart} .legend .inst`, els => els.map(e => e.textContent.trim())), ['FaceCamera', 'SideCamera']);
+    await context.close();
+  });
+
+  it('lists the failing sessions, linking to the session page at the result', async () => {
+    const { page, context } = await openApp(browser, testUrl(REGISTER), { wait: TEST_READY });
+    const rows = await page.$$eval('table.failing tbody tr', trs => trs.map(r => [...r.cells].map(c => c.textContent.trim())));
+    assert.deepEqual(rows.map(r => r.slice(0, 3)), [['2026-01-07', 'rig-b', 'failed'], ['2026-01-05', 'rig-a', 'failed']]);
+    assert.match(rows[0][3], /Some requests got no response\./);
+    const href = await page.getAttribute('table.failing tbody tr a', 'href');
+    assert.equal(href, `session/rig-b_100001_2026-01-07?key=${encodeURIComponent(REGISTER)}&${ROOT}`);
+    await page.click('table.failing tbody tr a');
+    await page.waitForSelector('.result.hl', { timeout: 90000 });
+    await context.close();
+  });
+
+  it('the matrix links carry its filters to the test and session pages', async () => {
+    const { page, context } = await openApp(browser, `?${ROOT}&rig=rig-a`);
+    const key = await page.getAttribute(`tr.check[data-key="${REGISTER}"] a.key`, 'href');
+    assert.equal(key, `test?key=${encodeURIComponent(REGISTER)}&${ROOT}&rig=rig-a`);
+    await context.close();
+  });
+});

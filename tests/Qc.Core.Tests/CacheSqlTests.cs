@@ -102,7 +102,7 @@ public class CacheSqlTests
     public void SessionsWithoutFiltersPagesTheNewestFirst()
     {
         Assert.Equal(
-            "SELECT session_id, run_id, asset_name, coalesce(session_date, created) AS \"date\", rig_name, subject_id"
+            "SELECT session_id, run_id, asset_name, session_date AS \"date\", rig_name, subject_id"
             + " FROM sessions WHERE true ORDER BY \"date\" DESC NULLS LAST, session_id LIMIT 60 OFFSET 120",
             CacheSql.Sessions(NoFilter(60, 120)));
     }
@@ -120,15 +120,36 @@ public class CacheSqlTests
             0);
 
         Assert.Equal(
-            "SELECT session_id, run_id, asset_name, coalesce(session_date, created) AS \"date\", rig_name, subject_id"
+            "SELECT session_id, run_id, asset_name, session_date AS \"date\", rig_name, subject_id"
             + " FROM sessions"
-            + " WHERE coalesce(session_date, created) >= TIMESTAMPTZ '2026-01-02 11:04:05.000000+00'"
-            + " AND coalesce(session_date, created) <= TIMESTAMPTZ '2026-02-01 00:00:00.000000+00'"
+            + " WHERE session_date >= TIMESTAMPTZ '2026-01-02 11:04:05.000000+00'"
+            + " AND session_date <= TIMESTAMPTZ '2026-02-01 00:00:00.000000+00'"
             + " AND rig_name IN ('rig-1', 'O''Brien''s rig')"
             + " AND subject_id IN ('000''1')"
             + " AND contract_version = '1.0''0'"
             + " ORDER BY \"date\" DESC NULLS LAST, session_id LIMIT 30 OFFSET 0",
             CacheSql.Sessions(filter));
+    }
+
+    [Fact]
+    public void SessionsDateIsTheSessionDateOnlySoUndatedSessionsSortLast()
+    {
+        // a session whose metadata could not be read has no session_date; the time the results were
+        // written (created) is not its date, so it has none and sorts after every dated session
+        var sql = CacheSql.Sessions(NoFilter(60, 0));
+
+        Assert.DoesNotContain("created", sql);
+        Assert.Contains("session_date AS \"date\"", sql);
+        Assert.Contains("ORDER BY \"date\" DESC NULLS LAST", sql);
+    }
+
+    [Fact]
+    public void SessionSelectsOneSessionById()
+    {
+        Assert.Equal(
+            "SELECT session_id, run_id, asset_name, session_date AS \"date\", rig_name, subject_id"
+            + " FROM sessions WHERE session_id = 'O''Brien_1'",
+            CacheSql.Session("O'Brien_1"));
     }
 
     [Theory]

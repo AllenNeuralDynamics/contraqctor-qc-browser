@@ -49,6 +49,21 @@ public sealed class AppState : IDisposable
             : "?" + string.Join("&", pairs.Select(p => Uri.EscapeDataString(p.Key) + "=" + Uri.EscapeDataString(p.Value))));
     }
 
+    /// <summary>
+    /// Like <see cref="Link"/>, followed by the cross-session view of the current address (filters, page,
+    /// expanded and collapsed rows), so the test and session pages keep to the sessions the matrix shows
+    /// and their way back restores it.
+    /// </summary>
+    public string ViewLink(string path, params (string Name, string Value)[] parameters) =>
+        path + Query.ToQueryString(parameters.Select(p => new KeyValuePair<string, string>(p.Name, p.Value)).Concat(Kept()));
+
+    /// <summary>The cross-session page with the view of the current address.</summary>
+    public string HomeLink()
+    {
+        var query = Query.ToQueryString(Kept());
+        return query.Length == 0 ? "./" : query;
+    }
+
     private IReadOnlyList<KeyValuePair<string, string>> Kept() =>
         MatrixQuery.OtherParameters(new Uri(navigation.Uri).Query).Where(p => p.Key == "root").ToList();
 

@@ -133,7 +133,7 @@ public class MatrixDisplayTests
     {
         var tip = MatrixDisplay.Tip(Columns[1], new MatrixCell(null, 0, 0), [], TimeZoneInfo.Utc);
 
-        Assert.Equal("not in this session\nasset_2 · no rig · no date", tip);
+        Assert.Equal("not in this session\nasset_2 · – · unknown date", tip);
     }
 
     [Fact]
@@ -144,5 +144,15 @@ public class MatrixDisplayTests
         var tip = MatrixDisplay.Tip(Columns[0], new MatrixCell(QcStatus.Passed, 1, 0), [Inputs[5]], zone);
 
         Assert.Equal("passed\nasset_1 · rig-a · 2026-01-06 01:30", tip);
+    }
+
+    [Fact]
+    public void AnUndatedSessionShowsUnknownForItsDayAndADashForItsRig()
+    {
+        // Columns[1] has no session date and no rig: its metadata could not be read
+        Assert.Equal("unknown", MatrixDisplay.Day(Columns[1], TimeZoneInfo.Utc));
+        Assert.Equal("–", MatrixDisplay.Rig(Columns[1]));
+        Assert.Equal("01-05", MatrixDisplay.Day(Columns[0], TimeZoneInfo.Utc));
+        Assert.Equal("rig-a", MatrixDisplay.Rig(Columns[0]));
     }
 }

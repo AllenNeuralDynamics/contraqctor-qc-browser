@@ -40,7 +40,11 @@ public static class CacheSql
             ],
         };
 
-    private const string SessionDate = "coalesce(session_date, created)";
+    // The session's own date. A session whose metadata QC could not read has none: the time its results
+    // were written (created) is not its date, so it stays null and sorts after every dated session.
+    private const string SessionDate = "session_date";
+
+    private const string SessionColumns = $"session_id, run_id, asset_name, {SessionDate} AS \"date\", rig_name, subject_id";
 
     /// <summary>
     /// Statements (separated by <c>;</c>) that (re)define the <c>sessions</c>, <c>results</c> and
@@ -86,6 +90,8 @@ public static class CacheSql
     /// <summary>
     /// A page of sessions matching <paramref name="filter"/>, newest first, with the columns
     /// <c>session_id</c>, <c>run_id</c>, <c>asset_name</c>, <c>date</c>, <c>rig_name</c> and <c>subject_id</c>.
+    /// <c>date</c> is the session date, null when the results have none; such sessions come last and a
+    /// date bound leaves them out.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">The limit is below 1 or the offset below 0.</exception>
     public static string Sessions(SessionFilter filter)
@@ -101,10 +107,14 @@ public static class CacheSql
         if (filter.ContractVersion is { } version) conditions.Add($"contract_version = {Literal(version)}");
 
         var where = conditions.Count > 0 ? string.Join(" AND ", conditions) : "true";
-        return $"SELECT session_id, run_id, asset_name, {SessionDate} AS \"date\", rig_name, subject_id FROM sessions"
+        return $"SELECT {SessionColumns} FROM sessions"
             + $" WHERE {where} ORDER BY \"date\" DESC NULLS LAST, session_id"
             + string.Create(CultureInfo.InvariantCulture, $" LIMIT {filter.Limit} OFFSET {filter.Offset}");
     }
+
+    /// <summary>The session <paramref name="sessionId"/>, with the columns of <see cref="Sessions"/>; no row when it is not in the cache.</summary>
+    public static string Session(string sessionId) =>
+        $"SELECT {SessionColumns} FROM sessions WHERE session_id = {Literal(sessionId)}";
 
     /// <summary>
     /// The results of the sessions, with the columns <c>session_id</c>, <c>key</c>, <c>stream_path</c>,

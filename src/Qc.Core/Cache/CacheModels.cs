@@ -9,8 +9,8 @@ namespace Qc.Core.Cache;
 /// <param name="Limit">Number of sessions in the page (at least 1).</param>
 /// <param name="Offset">Number of sessions skipped before the page.</param>
 /// <remarks>
-/// The session date is the session's own date when the results have one, else the time the
-/// results were created.
+/// The session date is the session's own date from its metadata. Sessions without one (QC could not
+/// read the metadata) never match a date bound.
 /// </remarks>
 public sealed record SessionFilter(
     DateTimeOffset? From,

@@ -63,4 +63,33 @@ public sealed class ResultsClient
     /// <exception cref="InvalidDataException">The artifact path leaves the results folder.</exception>
     public Uri ArtifactUri(string assetName, Artifact artifact) =>
         RelativePath.Resolve(FolderUri(assetName), artifact.Path);
+
+    /// <summary>
+    /// Reads an artifact of an asset's results, at most <paramref name="limit"/> + 1 bytes, so the caller can
+    /// tell that it is longer than the limit without downloading all of it.
+    /// </summary>
+    /// <exception cref="HttpRequestException">The file could not be read; the message has its address.</exception>
+    /// <exception cref="InvalidDataException">The artifact path leaves the results folder.</exception>
+    public async Task<byte[]> ReadArtifactAsync(string assetName, Artifact artifact, int limit, CancellationToken ct = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(limit);
+        var uri = ArtifactUri(assetName, artifact);
+        using var response = await http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new HttpRequestException(
+                $"Could not read {uri}: {(int)response.StatusCode} {response.ReasonPhrase}.", null, response.StatusCode);
+        }
+
+        await using var stream = await response.Content.ReadAsStreamAsync(ct);
+        var buffer = new byte[limit + 1];
+        var read = 0;
+        while (read < buffer.Length)
+        {
+            var n = await stream.ReadAsync(buffer.AsMemory(read), ct);
+            if (n == 0) break;
+            read += n;
+        }
+        return buffer[..read];
+    }
 }

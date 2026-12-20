@@ -139,14 +139,14 @@ describe('cross-session matrix', () => {
     const { page, context } = await openApp(browser, ROOT);
     const cell = page.locator(`tr.check[data-key="${REGISTER}"] td.cell a >> nth=0`);
     const href = await cell.getAttribute('href');
-    assert.equal(href, `session/rig-b_100001_2026-01-07?key=${encodeURIComponent(REGISTER)}&root=fixtures%2F`);
+    assert.equal(href, `session/rig-b_100001_2026-01-07?key=${encodeURIComponent(REGISTER)}&root=${encodeURIComponent(FIXTURES)}`);
     await cell.click();
     await page.waitForSelector('h1:has-text("rig-b_100001_2026-01-07")');
 
     await page.goBack();
     await page.waitForSelector('table.matrix');
     const key = page.locator(`tr.check[data-key="${REGISTER}"] a.key`);
-    assert.equal(await key.getAttribute('href'), `test?key=${encodeURIComponent(REGISTER)}&root=fixtures%2F`);
+    assert.equal(await key.getAttribute('href'), `test?key=${encodeURIComponent(REGISTER)}&root=${encodeURIComponent(FIXTURES)}`);
     await key.click();
     await page.waitForSelector(`h1:has-text("${REGISTER}")`);
     await context.close();
@@ -162,7 +162,7 @@ describe('cross-session matrix', () => {
   it('a 403 for the manifest says S3 may mean a missing cache', async () => {
     const context = await browser.newContext({ timezoneId: 'UTC' });
     const page = await context.newPage();
-    await page.route('**/fixtures/cache/manifest.json', r => r.fulfill({ status: 403, body: 'AccessDenied' }));
+    await page.route('**/fixtures/results/cache/manifest.json', r => r.fulfill({ status: 403, body: 'AccessDenied' }));
     await page.goto(appUrl() + ROOT);
     await page.waitForSelector('.msg.error', { timeout: 90000 });
     assert.match(await page.textContent('.msg.error'), /S3 answers 403 for a missing object when listing is not allowed/);
@@ -190,10 +190,10 @@ describe('cross-session matrix', () => {
     const context = await browser.newContext({ timezoneId: 'UTC' });
     const page = await context.newPage();
     const fail = r => r.abort();
-    await page.route('**/fixtures/cache/sessions/**', fail);
+    await page.route('**/fixtures/results/cache/sessions/**', fail);
     await page.goto(appUrl() + ROOT);
     await page.waitForSelector('.msg.error', { timeout: 90000 });
-    await page.unroute('**/fixtures/cache/sessions/**', fail);
+    await page.unroute('**/fixtures/results/cache/sessions/**', fail);
     // navigate inside the app (not a reload), as a filter change does
     await page.evaluate(route => window.Blazor.navigateTo(route), `${ROOT}&rig=rig-a`);
     await waitForColumns(page, 2, 90000);
