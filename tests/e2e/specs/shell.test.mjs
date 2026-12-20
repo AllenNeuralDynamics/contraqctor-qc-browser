@@ -46,6 +46,19 @@ describe('app shell: name, boot screen, status glyphs', () => {
     await context.close();
   });
 
+  it('replaces the boot screen with a message and a Reload link when the runtime cannot load', async () => {
+    const context = await browser.newContext({ timezoneId: 'UTC' });
+    const page = await context.newPage();
+    await page.route('**/_framework/dotnet.native*.wasm', route => route.abort());
+    await page.goto(appUrl() + `?${ROOT}`, { waitUntil: 'commit' });
+    await page.waitForSelector('#app .boot.failed', { timeout: 90000 });
+    assert.equal(await page.getAttribute('#app .boot', 'role'), 'alert');
+    assert.match(await page.innerText('.boot-error'), /could not load/);
+    assert.equal(await page.locator('.boot-bar').count(), 0);
+    assert.equal(await page.getAttribute('.boot-reload', 'href'), '.');
+    await context.close();
+  });
+
   it('keeps the boot bar still with reduced motion', async () => {
     const context = await browser.newContext({ timezoneId: 'UTC', reducedMotion: 'reduce' });
     const page = await context.newPage();

@@ -152,7 +152,7 @@
                                         }
                                         else
                                         {
-                                            <span class="absent" title="@CellTitle(null, row.Statuses[0], i)" aria-label="@CellTitle(null, row.Statuses[0], i)">–</span>
+                                            <span class="absent" title="@CellTitle(null, row.Statuses[0], i)"><span aria-hidden="true">–</span><span class="sr-only">@CellTitle(null, row.Statuses[0], i)</span></span>
                                         }
                                     </td>
                                 }
@@ -266,8 +266,11 @@
     private IReadOnlyList<Qc.Core.Insights.MetricRow> metrics = [];
     private bool showAll;
     private string? error;
-    // the set of sessions read (in id order): making another session the reference reads nothing again
-    private string? loaded;
+    // sets of sessions, each as its ids in id order: the one being read, and the one whose rows `sessions`, `results` and
+    // `metrics` hold. Making another session the reference keeps the set, so it reads nothing again; while a set is
+    // being read nothing is built from the rows of another.
+    private string? requested;
+    private string? loadedView;
 
     protected override async Task OnInitializedAsync()
     {
@@ -285,22 +288,26 @@
     {
         if (!Selection.Ready)
         {
-            (comparison, loaded, error) = (null, null, null);
+            (comparison, requested, error) = (null, null, null);
             return;
         }
         var order = Selection.Sessions.ToList();
         var view = string.Join("\n", order.Order(StringComparer.Ordinal));
-        if (view == loaded)
+        if (view == loadedView)
         {
-            if (error is null) comparison = SessionComparison.Build(order, results, metrics);
+            // the rows of these sessions are read: only the order (the reference) may have changed
+            (requested, error) = (view, null);
+            comparison = SessionComparison.Build(order, results, metrics);
             return;
         }
-        loaded = view;
+        // these sessions are being read: the read builds the comparison in the order shown when it ends
+        if (view == requested) return;
+        requested = view;
         (comparison, error) = (null, null);
         try
         {
             var found = await Insights.CompareSessionsAsync(order) ?? [];
-            if (loaded != view) return;
+            if (requested != view) return;
             var missing = order.Where(id => found.All(s => s.Column.SessionId != id)).ToList();
             if (missing.Count > 0)
             {
@@ -309,14 +316,14 @@
             }
             var read = await Insights.CompareResultsAsync(order) ?? [];
             var values = await Insights.MetricsOfAsync(order) ?? [];
-            if (loaded != view) return;
-            (sessions, results, metrics) = (found.ToDictionary(s => s.Column.SessionId, StringComparer.Ordinal), read, values);
+            if (requested != view) return;
+            (sessions, results, metrics, loadedView) = (found.ToDictionary(s => s.Column.SessionId, StringComparer.Ordinal), read, values, view);
             // the reference may have changed while reading
             comparison = SessionComparison.Build(Selection.Sessions, results, metrics);
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
-            if (loaded == view) error = e.Message;
+            if (requested == view) error = e.Message;
         }
     }
 

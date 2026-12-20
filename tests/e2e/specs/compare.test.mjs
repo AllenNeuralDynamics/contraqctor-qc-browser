@@ -28,7 +28,7 @@ const heads = page => page.$$eval(`${GRID} thead th.sess`, els => els.map(e => e
 /** A row's cells: [status, changed, glyph] per session. */
 const cells = (page, key, instance) =>
   page.$$eval(`${GRID} tbody tr[data-key="${key}"]${instance ? `[data-instance="${instance}"]` : ':not([data-instance])'} td.st`,
-    els => els.map(e => [e.dataset.status, e.classList.contains('changed'), e.textContent.trim()]));
+    els => els.map(e => [e.dataset.status, e.classList.contains('changed'), e.querySelector('[aria-hidden="true"]').textContent.trim()]));
 
 describe('compare sessions', () => {
   let browser;
@@ -61,7 +61,7 @@ describe('compare sessions', () => {
     const side = await cells(page, CAMERA, 'SideCamera');
     assert.deepEqual(side.slice(0, 2), [['passed', false, '✓'], ['failed', true, '✕']]);
     // every cell shows its status glyph, the reference's never differs, a differing cell is marked
-    const all = await page.$$eval(`${GRID} tbody tr:not(.gh)`, trs => trs.map(r => [...r.querySelectorAll('td.st')].map(c => [c.dataset.status, c.classList.contains('changed'), c.textContent.trim()])));
+    const all = await page.$$eval(`${GRID} tbody tr:not(.gh)`, trs => trs.map(r => [...r.querySelectorAll('td.st')].map(c => [c.dataset.status, c.classList.contains('changed'), c.querySelector('[aria-hidden="true"]').textContent.trim()])));
     for (const row of all) {
       assert.equal(row.length, 3);
       assert.equal(row[0][1], false);
@@ -101,6 +101,40 @@ describe('compare sessions', () => {
     assert.equal(route(page), `compare?ref=${A}&${ROOT_ESCAPED}`);
     assert.match(await page.textContent('.compare-page .state.empty'), /Pick another session/);
     assert.deepEqual(problems, []);
+    await context.close();
+  });
+
+  it('making another session the reference while the sessions are still being read shows the new order once read', async () => {
+    // two sessions read first, so the cache's views and the session search are ready
+    const { page, context, problems } = await openApp(browser, `compare?ref=${A}&s=${B}&${ROOT_R}`, { wait: READY });
+    // then hold the cache's results (DuckDB reads them over HTTP) so adding a third session stays in flight
+    let release, arrived;
+    const held = new Promise(resolve => { release = resolve; });
+    const reached = new Promise(resolve => { arrived = resolve; });
+    await context.route('**/cache/results/*.parquet', async route => { arrived(); await held; await route.continue(); });
+    await page.fill('#pick-add', 'rig-b');
+    await page.waitForSelector('#pick-add-list [role=option]');
+    await page.press('#pick-add', 'ArrowDown');
+    await page.press('#pick-add', 'Enter');
+    await Promise.race([reached, new Promise((_, reject) => setTimeout(() => reject(new Error('the results were not read over HTTP again')), 30000))]);
+    assert.equal(await page.locator('.compare-page .state.loading').count(), 1);
+    await page.click(`.compare-list li[data-session="${C}"] .make-ref`);
+    await page.waitForFunction(id => decodeURIComponent(location.search).startsWith(`?ref=${id}&`), C);
+    assert.equal(await page.locator('.compare-page .state.loading').count(), 1, 'still reading, nothing built from other rows');
+    release();
+    await page.waitForSelector(GRID, { timeout: 90000 });
+    assert.deepEqual(await heads(page), [C, A, B]);
+    assert.equal(await page.locator('#blazor-error-ui').isVisible(), false);
+    assert.deepEqual(problems, []);
+    await context.close();
+  });
+
+  it('a check missing from a session is announced, and a changed cell is marked by a bar as well as a tint', async () => {
+    const { page, context } = await openApp(browser, `compare?ref=${A}&s=${C}&${ROOT_R}`, { wait: READY });
+    const absent = page.locator(`${GRID} td.st[data-status="none"] .absent`).first();
+    assert.match(await absent.locator('.sr-only').textContent(), /not in this session/);
+    const bar = await page.$eval(`${GRID} td.st.changed`, e => getComputedStyle(e, '::before').width);
+    assert.equal(bar, '3px');
     await context.close();
   });
 

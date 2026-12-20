@@ -78,7 +78,10 @@ table.compare-grid td.st { text-align: center; padding: 0; font: 13px/1 var(--sa
 table.compare-grid td.st a, table.compare-grid td.st .absent { display: block; padding: 6px 8px; color: inherit; }
 table.compare-grid td.st a:hover { text-decoration: none; box-shadow: inset 0 0 0 1px var(--muted); }
 table.compare-grid td.st .absent { color: var(--skipped); }
-table.compare-grid td.st.changed { background: #e9effb; box-shadow: inset 0 0 0 1px #b9c9ee; }
+/* a changed cell: a faint tint, and a bar down its left edge that reads without colour */
+table.compare-grid td.st.changed { position: relative; background: #e9effb; box-shadow: inset 0 0 0 1px #b9c9ee; }
+table.compare-grid td.st.changed::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--link); }
+table.compare-grid td.st .sr-only { position: absolute; }
 table.compare-grid td.st.s-failed .glyph, table.compare-grid td.st.s-error .glyph, table.compare-grid td.st.s-warning .glyph { font-size: 14px; }
 table.compare-grid td.st.s-passed .glyph, table.compare-grid td.st.s-skipped .glyph { font-size: 12px; }
 table.compare-grid tbody tr.same td.st, table.compare-grid tbody tr.same th[scope="row"] { background: none; }

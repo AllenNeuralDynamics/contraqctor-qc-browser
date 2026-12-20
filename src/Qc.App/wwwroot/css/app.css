@@ -167,6 +167,9 @@ html:not([style*="--blazor-load-percentage"]) .boot-bar > span { width: 30%; ani
 @keyframes boot-drift { from { transform: translateX(-100%); } to { transform: translateX(330%); } }
 .boot-text { font-size: 12px; color: #a3adb8; font-variant-numeric: tabular-nums; }
 .boot-pct::after { content: var(--blazor-load-percentage-text, ""); }
+.boot-error { font-size: var(--t-body); color: #d9dee3; text-align: center; max-width: 32rem; padding: 0 24px; }
+.boot-reload { color: #fff; text-decoration: underline; margin-left: 6px; }
+.boot-reload:focus-visible { outline-color: #8fb0f0; }
 @media (prefers-reduced-motion: reduce) {
     .boot-bar > span { transition: none; }
     html:not([style*="--blazor-load-percentage"]) .boot-bar > span { animation: none; transform: none; }
