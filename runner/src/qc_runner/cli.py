@@ -4,25 +4,43 @@
 the pipeline on each remaining one (writing ``<output>/<asset name>/contraqctor_qc/``), and appends the results to
 the cache every ``--batch-size`` sessions and at the end, so an interrupted pass loses at most one batch of cache rows.
 If a cache append fails the pass stops, and the sessions of that batch (whose results folders were already written)
-are not in the cache, so the next pass runs them again. The cache is compacted when a table has more than
-``--compact-parts`` parts.
+are not in the cache, so the next pass runs them again. After each append, and at the end, the cache is compacted
+when a table has more than ``--compact-parts`` parts.
 
-Exit codes: 0 when the pass ran, even if sessions failed QC or some sessions could not be processed, as long as at
-least one session was processed or none was pending; 1 for a runner failure (unknown pipeline, unreadable session
-table or cache, a cache write that fails, or runner errors with no session processed in the whole pass); 2 when no
-pipelines are installed.
+Before the pass, a probe object is written to and deleted from ``<output>/cache``, and the run lock
+``<output>/cache/runner.lock`` is taken. If another pass holds the lock (its heartbeat is newer than
+``--lock-stale-after``), the pass does nothing and exits 0; an older lock is taken over. The heartbeat is refreshed
+after each batch and the lock is released at the end. With ``--max-runtime``, no session is started once that many
+hours have passed; the pass then appends what it processed, compacts and exits. At the end, the sessions that timed
+out or hit runner errors are listed for ``--retry``.
+
+Exit codes: 0 when the pass ran (even if sessions failed QC or some sessions could not be processed, as long as at
+least one session was processed or none was pending) or another pass holds the lock; 1 for a runner failure (unknown
+pipeline, unreadable session table or cache, an output that cannot be written, a cache write that fails,
+``MAX_CONSECUTIVE_RUNNER_ERRORS`` runner errors in a row, or runner errors with no session processed in the whole
+pass); 2 when no pipelines are installed.
 """
 
 import argparse
+import datetime
 import logging
 import sys
+import time
 from collections import Counter
 from collections.abc import Sequence
+from pathlib import Path
 
 from contraqctor.qc.results import RESULTS_FOLDER, append_to_cache, compact_cache, read_manifest
 
 from qc_runner.child import extra_pipelines
-from qc_runner.discover import mounted_sessions, pending_sessions, processed_session_ids, read_session_table
+from qc_runner.discover import (
+    SessionRow,
+    mounted_sessions,
+    pending_sessions,
+    processed_session_ids,
+    read_session_table,
+)
+from qc_runner.lock import LockLost, RunLock, probe, store_for
 from qc_runner.pipelines import ENTRY_POINT_GROUP, Pipeline, find_pipelines
 from qc_runner.process import Processed, process_session
 
@@ -30,6 +48,9 @@ logger = logging.getLogger(__name__)
 
 NO_PIPELINES = 2
 RUNNER_FAILED = 1
+MAX_CONSECUTIVE_RUNNER_ERRORS = 5
+"""Runner errors in a row after which the pass stops (with exit code 1)."""
+_clock = time.monotonic
 
 
 def _mount(value: str) -> tuple[str, str]:
@@ -44,6 +65,13 @@ def _positive(value: str) -> int:
     number = int(value)
     if number < 1:
         raise argparse.ArgumentTypeError(f"expected a positive integer, got {value!r}")
+    return number
+
+
+def _positive_float(value: str) -> float:
+    number = float(value)
+    if not number > 0 or number == float("inf"):
+        raise argparse.ArgumentTypeError(f"expected a positive number, got {value!r}")
     return number
 
 
@@ -70,7 +98,22 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--limit", type=int, help="process at most this many sessions (newest first)")
     run.add_argument("--retry", nargs="+", action="extend", default=[], metavar="ID", help="session_id to re-run")
     run.add_argument("--batch-size", type=_positive, default=10, help="sessions per cache append (default 10)")
-    run.add_argument("--session-timeout", type=float, default=1800.0, help="seconds one session may run (default 1800)")
+    run.add_argument(
+        "--session-timeout", type=_positive_float, default=1800.0, help="seconds one session may run (default 1800)"
+    )
+    run.add_argument(
+        "--max-runtime",
+        type=_positive_float,
+        metavar="HOURS",
+        help="start no new session after this many hours, then append, compact and exit (default: no limit)",
+    )
+    run.add_argument(
+        "--lock-stale-after",
+        type=_positive_float,
+        default=6.0,
+        metavar="HOURS",
+        help="take over a run lock whose heartbeat is older than this (default 6)",
+    )
     run.add_argument(
         "--compact-parts", type=int, default=50, help="compact the cache when a table has more parts (default 50)"
     )
@@ -137,19 +180,14 @@ def _compact_if_needed(cache: str, limit: int) -> None:
         compact_cache(cache)
 
 
-def _run(args: argparse.Namespace) -> int:
-    pipeline = _select(args.pipeline)
-    if isinstance(pipeline, int):
-        return pipeline
-    mounts = dict(args.mount)
-    cache = args.output.rstrip("/\\") + "/cache"
+def _selection(args: argparse.Namespace, table: list[SessionRow], cache: str) -> list[tuple[SessionRow, Path]] | int:
+    """The sessions to process (pending ones under a mount, newest first, up to ``--limit``), or an exit code."""
     try:
-        table = read_session_table(args.session_table)
         done = processed_session_ids(cache)
     except RuntimeError as error:
         print(error, file=sys.stderr)
         return RUNNER_FAILED
-    pending = mounted_sessions(pending_sessions(table, done, retry=args.retry), mounts)
+    pending = mounted_sessions(pending_sessions(table, done, retry=args.retry), dict(args.mount))
     unmounted = (set(args.retry) & {row.session_id for row in table}) - {row.session_id for row, _ in pending}
     if unmounted:
         logger.warning("Cannot retry session(s) not under any mount: %s.", ", ".join(sorted(unmounted)))
@@ -166,13 +204,72 @@ def _run(args: argparse.Namespace) -> int:
         for row, path in selected:
             date = row.date.date().isoformat() if row.date else "-"
             print(f"{row.session_id}\t{date}\t{row.asset_name}\t{path}")
-        return 0
+    return selected
 
+
+def _run(args: argparse.Namespace) -> int:
+    pipeline = _select(args.pipeline)
+    if isinstance(pipeline, int):
+        return pipeline
+    cache = args.output.rstrip("/\\") + "/cache"
+    try:
+        table = read_session_table(args.session_table)
+    except RuntimeError as error:
+        print(error, file=sys.stderr)
+        return RUNNER_FAILED
+    if args.dry_run:
+        selected = _selection(args, table, cache)
+        return selected if isinstance(selected, int) else 0
+
+    store = store_for(cache)
+    try:
+        probe(store)
+    except Exception as error:
+        print(
+            f"Cannot write to the cache folder {cache} ({type(error).__name__}: {error}). "
+            "Check the --output location and the credentials (AWS permissions on the output prefix).",
+            file=sys.stderr,
+        )
+        return RUNNER_FAILED
+    lock = RunLock(store, datetime.timedelta(hours=args.lock_stale_after))
+    try:
+        if not lock.acquire():
+            return 0
+    except Exception:
+        logger.exception("Could not take the run lock in %s.", cache)
+        return RUNNER_FAILED
+    try:
+        # The pending sessions are read under the lock, after any earlier pass has finished appending.
+        selected = _selection(args, table, cache)
+        if isinstance(selected, int):
+            return selected
+        return _pass(args, selected, cache, lock)
+    finally:
+        try:
+            lock.release()
+        except Exception:
+            logger.exception("Could not release the run lock in %s.", cache)
+
+
+def _pass(args: argparse.Namespace, selected: list[tuple[SessionRow, Path]], cache: str, lock: RunLock) -> int:
+    """Processes the selected sessions, appending (and compacting) every batch; returns the exit code."""
+    deadline = None if args.max_runtime is None else _clock() + args.max_runtime * 3600
     statuses: Counter[str] = Counter()
-    runner_errors = 0
+    runner_errors: list[str] = []
+    timed_out: list[str] = []
+    consecutive_errors = 0
+    stopped = None
     for start in range(0, len(selected), args.batch_size):
         batch: list[Processed] = []
         for row, path in selected[start : start + args.batch_size]:
+            if deadline is not None and _clock() >= deadline:
+                stopped = "max-runtime"
+                logger.warning(
+                    "--max-runtime of %g h reached: starting no new session (%d not started).",
+                    args.max_runtime,
+                    len(selected) - statuses.total() - len(runner_errors),
+                )
+                break
             try:
                 processed = process_session(
                     row,
@@ -185,27 +282,56 @@ def _run(args: argparse.Namespace) -> int:
                 logger.exception(
                     "%s runner-error: could not process the session; left out of the cache.", row.session_id
                 )
-                runner_errors += 1
+                runner_errors.append(row.session_id)
+                consecutive_errors += 1
+                if consecutive_errors >= MAX_CONSECUTIVE_RUNNER_ERRORS:
+                    stopped = "runner-errors"
+                    logger.error("%d runner errors in a row; stopping the pass.", consecutive_errors)
+                    break
                 continue
+            consecutive_errors = 0
+            if processed.timed_out:
+                timed_out.append(row.session_id)
             status = _status(processed)
             statuses[status] += 1
             logger.info("%s %s %s", row.session_id, status, _summary(processed))
             batch.append(processed)
-        if not batch:
-            continue
+        if batch:
+            try:
+                _append(cache, batch)
+            except Exception:
+                # The sessions of this batch are left out of the cache, so the next pass runs them again.
+                logger.exception("Could not append %d sessions to the cache %s; stopping.", len(batch), cache)
+                return RUNNER_FAILED
+            try:
+                _compact_if_needed(cache, args.compact_parts)
+            except Exception:
+                logger.exception("Could not compact the cache %s.", cache)
+                return RUNNER_FAILED
         try:
-            _append(cache, batch)
-        except Exception:
-            # The sessions of this batch are left out of the cache, so the next pass runs them again.
-            logger.exception("Could not append %d sessions to the cache %s; stopping.", len(batch), cache)
+            lock.refresh()
+        except LockLost as error:
+            logger.error("%s Stopping the pass.", error)
             return RUNNER_FAILED
+        except Exception:
+            logger.exception("Could not refresh the heartbeat of the run lock in %s.", cache)
+        if stopped:
+            break
     try:
         _compact_if_needed(cache, args.compact_parts)
     except Exception:
         logger.exception("Could not compact the cache %s.", cache)
         return RUNNER_FAILED
     counts = ", ".join(f"{count} {status}" for status, count in sorted(statuses.items())) or "none"
-    logger.info("%d sessions processed (%s); %d runner errors.", statuses.total(), counts, runner_errors)
+    logger.info("%d sessions processed (%s); %d runner errors.", statuses.total(), counts, len(runner_errors))
+    if timed_out:
+        logger.warning("Sessions that timed out (cached as errors): %s.", " ".join(timed_out))
+    if runner_errors:
+        logger.warning("Sessions with runner errors (not cached): %s.", " ".join(runner_errors))
+    if timed_out or runner_errors:
+        logger.warning("To run them again: --retry %s", " ".join(timed_out + runner_errors))
+    if stopped == "runner-errors":
+        return RUNNER_FAILED
     if runner_errors and not statuses.total():
         logger.error("No session could be processed in the whole pass; the runner itself is failing.")
         return RUNNER_FAILED

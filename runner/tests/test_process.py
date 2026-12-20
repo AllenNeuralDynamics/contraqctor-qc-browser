@@ -152,6 +152,7 @@ def test_hanging_pipeline_times_out(row, session, tmp_path):
     assert time.monotonic() - start < 30
     entry = only_error(processed)
     assert "timed out after 2 s" in entry.message
+    assert processed.timed_out
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the process group is only killed on POSIX")

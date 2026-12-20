@@ -41,11 +41,13 @@ class QCProcessError(Exception):
 
 @dataclass
 class Processed:
-    """A processed session: its row, the URL of its ``contraqctor_qc`` folder, and the results read from it."""
+    """A processed session: its row, the URL of its ``contraqctor_qc`` folder, the results read from it, and whether
+    its QC process timed out."""
 
     row: SessionRow
     location: str
     results: ResultsFile
+    timed_out: bool = False
 
 
 def _tail(stderr: IO[bytes]) -> str:
@@ -162,4 +164,4 @@ def process_session(
         message = f"The QC process exited with code 0 but wrote no results: {reason}"
     logger.warning("Session %s (%s): %s", row.session_id, pipeline, message)
     _write_error(output, message, stderr)
-    return Processed(row=row, location=str(folder), results=read_results(folder))
+    return Processed(row=row, location=str(folder), results=read_results(folder), timed_out=code is None)

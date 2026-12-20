@@ -51,8 +51,19 @@ The runner produces the QC results the browser reads. Each pass reads the sessio
 already in the cache at `<output>/cache`, runs a contraqctor QC pipeline on each remaining raw session (read through a
 mount of its raw bucket), writes `<output>/<asset name>/contraqctor_qc/`, and appends the results to the cache every
 `--batch-size` sessions. A session that fails QC is still a processed session; a session the runner could not process
-stays out of the cache and is tried again on the next pass. The exit code is non-zero only for a runner failure
-(including runner errors with no session processed in the whole pass), so a scheduler can alert on it.
+stays out of the cache and is tried again on the next pass. After each append the cache is compacted once a table has
+more than `--compact-parts` parts. The exit code is non-zero only for a runner failure (an output it cannot write,
+5 runner errors in a row, or runner errors with no session processed in the whole pass), so a scheduler can alert on
+it. Sessions that failed QC still exit 0. At the end of a pass, the sessions that timed out or hit runner errors are
+logged as a `--retry ...` line.
+
+Before it starts, a pass writes and deletes a probe object under `<output>/cache/` (and exits 1 if it cannot), then
+takes the run lock `<output>/cache/runner.lock`, a small JSON file with the host, pid, start time and heartbeat time of
+the pass. The lock is created only if absent (a conditional `PutObject` on S3), its heartbeat is refreshed after each
+batch, and it is deleted at the end. If another pass holds it, with a heartbeat newer than `--lock-stale-after`
+(default 6 hours), the new pass logs that and exits 0 without doing anything; an older lock is taken over with a
+warning. `--max-runtime <hours>` stops a pass from starting new sessions after that long; it then appends what it
+processed, compacts and exits.
 
 It is a Python 3.12 project managed with [uv](https://docs.astral.sh/uv/) (`runner/`). QC pipelines are found through
 the `contraqctor.qc_pipelines` entry point group; VrForaging's `aind-behavior-vr-foraging[data]` registers
@@ -71,9 +82,11 @@ uv run qc-runner run --pipeline vr_foraging --session-table <url> --output <s3 u
 
 ### Docker image
 
-Every push to `main` that touches `runner/` (or a manual run of `.github/workflows/runner-image.yml`) publishes
-`ghcr.io/allenneuraldynamics/contraqctor-qc-runner:latest` and `:<commit sha>`. With no arguments, the image runs the
-VrForaging pass against S3:
+Every push to `main` that touches `runner/` publishes `ghcr.io/allenneuraldynamics/contraqctor-qc-runner:latest` and
+`:<commit sha>`; a manual run of `.github/workflows/runner-image.yml` publishes `:<commit sha>`, and `:latest` only when
+run on `main`. Pull requests only build and smoke-check the image, without permission to publish. The image runs
+`tini` as PID 1, so `docker stop` reaches the runner and leftover pipeline processes are reaped. With no arguments,
+the image runs the VrForaging pass against S3:
 
 ```
 run --pipeline vr_foraging
@@ -104,10 +117,46 @@ ECS the instance or task role is used. The identity needs:
 - read on the session table: the default `https://` URL is read anonymously, so this matters only if you pass it as
   `s3://aind-scratch-data/vr-foraging/vr-foraging-dataset/session.parquet` (`s3:GetObject` on that key);
 - nothing on `aind-open-data`, which is public and read anonymously;
-- `s3:ListBucket` on `aind-scratch-data` for the prefix `vr-foraging/contraqctor-qc/*`, and `s3:GetObject`,
-  `s3:PutObject` and `s3:DeleteObject` on `aind-scratch-data/vr-foraging/contraqctor-qc/*` (delete because
-  compaction removes the cache parts it retires).
+- on `aind-scratch-data`: `s3:ListBucket` for the output prefix, `s3:GetBucketLocation`, and `s3:GetObject`,
+  `s3:PutObject` and `s3:DeleteObject` on the objects under the output prefix. `PutObject` and `DeleteObject` also
+  cover the run lock and the probe object in `cache/` (the lock's conditional create is a `PutObject` with
+  `If-None-Match`), and compaction deletes the cache parts it retires.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::aind-scratch-data",
+      "Condition": {"StringLike": {"s3:prefix": ["vr-foraging/contraqctor-qc", "vr-foraging/contraqctor-qc/*"]}}
+    },
+    {
+      "Effect": "Allow",
+      "Action": "s3:GetBucketLocation",
+      "Resource": "arn:aws:s3:::aind-scratch-data"
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+      "Resource": "arn:aws:s3:::aind-scratch-data/vr-foraging/contraqctor-qc/*"
+    }
+  ]
+}
+```
+
+`s3:GetBucketLocation` is needed because s3fs's `mkdir` checks that the bucket exists: it calls `HeadBucket`, and then
+`GetBucketLocation` if that fails. `HeadBucket` is allowed by `s3:ListBucket` on the bucket itself, which a
+`ListBucket` statement with an `s3:prefix` condition does not grant (a `HeadBucket` request has no prefix), so with the
+policy above the check goes through `GetBucketLocation`.
 
 Schedule it once a night (for example a cron job or an EventBridge scheduled task at 02:00, after the session table
 is refreshed), and alert on a non-zero exit. A pass only processes new sessions, so a missed night is caught up by the
-next one; `--limit` caps a pass, and `--retry <session_id>` re-runs a session.
+next one; `--limit` caps a pass, and `--retry <session_id>` re-runs a session. The run lock keeps a pass that is still
+running from overlapping the next night's.
+
+To work through a large backlog (the first passes have thousands of sessions at about 13 s each, more than a day of
+work), give each nightly pass `--max-runtime 20` so it finishes before the next one starts, and use `--limit` to cap
+the sessions a pass takes on, for example `run --max-runtime 20 --limit 5000`. Each pass picks up where the last one
+stopped.

@@ -1,6 +1,8 @@
 """End-to-end tests of ``qc-runner run`` on a local session table, mount and output folder, with a fake pipeline."""
 
+import dataclasses
 import datetime
+import json
 import logging
 import os
 from pathlib import Path
@@ -13,6 +15,7 @@ from contraqctor.qc.results import RESULTS_FOLDER, read_manifest
 from qc_runner import child, cli
 from qc_runner.cli import main
 from qc_runner.discover import processed_session_ids
+from qc_runner.lock import LOCK_FILE, RunLock, store_for
 
 TESTS = Path(__file__).parent
 UTC = datetime.UTC
@@ -262,7 +265,7 @@ def test_every_session_raising_exits_nonzero_without_writing_the_cache(run, out,
 
     assert run() != 0
 
-    assert not (out / "cache").exists()
+    assert list((out / "cache").iterdir()) == []  # no part or manifest; the probe and the lock are gone
 
 
 def test_nothing_pending_exits_zero(run, out):
@@ -299,5 +302,169 @@ def test_abbreviated_options_are_rejected(table, out, raw, abbreviated):
 
     with pytest.raises(SystemExit) as exc:
         main(argv)
+
+    assert exc.value.code != 0
+
+
+def test_a_pass_while_another_holds_the_lock_does_nothing(run, out, monkeypatch, caplog):
+    held = RunLock(store_for(str(out / "cache")), datetime.timedelta(hours=6))
+    assert held.acquire()
+    called = []
+    monkeypatch.setattr(cli, "process_session", lambda row, **kwargs: called.append(row))
+
+    with caplog.at_level(logging.INFO, logger="qc_runner"):
+        assert run() == 0
+
+    assert called == []
+    assert not (out / "cache" / "manifest.json").exists()
+    assert json.loads((out / "cache" / LOCK_FILE).read_text())["token"] == held.token
+    assert any("holds the run lock" in record.getMessage() for record in caplog.records)
+
+
+def test_a_stale_lock_is_taken_over_and_released(run, out):
+    (out / "cache").mkdir(parents=True)
+    stale = datetime.datetime.now(UTC) - datetime.timedelta(hours=2)
+    (out / "cache" / LOCK_FILE).write_text(json.dumps({"host": "h", "pid": 1, "heartbeat": stale.isoformat()}))
+
+    assert run("--lock-stale-after", "1") == 0
+
+    assert processed_session_ids(out / "cache") == {"s1", "s2", "s3"}
+    assert not (out / "cache" / LOCK_FILE).exists()
+
+
+def test_the_lock_is_released_after_an_exception(run, out, monkeypatch):
+    def interrupted(row, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "process_session", interrupted)
+
+    with pytest.raises(KeyboardInterrupt):
+        run()
+
+    assert not (out / "cache" / LOCK_FILE).exists()
+
+
+def test_the_heartbeat_is_refreshed_after_each_batch(run, out, monkeypatch):
+    refreshes = []
+    real = RunLock.refresh
+
+    def refresh(self):
+        refreshes.append(json.loads((out / "cache" / LOCK_FILE).read_text())["heartbeat"])
+        real(self)
+
+    monkeypatch.setattr(RunLock, "refresh", refresh)
+
+    assert run("--batch-size", "1") == 0
+
+    assert len(refreshes) == 3
+
+
+def test_max_runtime_starts_no_new_session_then_appends_and_exits(run, out, monkeypatch, caplog):
+    now = [0.0]
+    monkeypatch.setattr(cli, "_clock", lambda: now[0])
+    real = cli.process_session
+
+    def slow(row, **kwargs):
+        now[0] += 3600.0  # each session takes an hour
+        return real(row, **kwargs)
+
+    monkeypatch.setattr(cli, "process_session", slow)
+
+    with caplog.at_level(logging.INFO, logger="qc_runner"):
+        assert run("--max-runtime", "1.5", "--batch-size", "10") == 0
+
+    assert processed_session_ids(out / "cache") == {"s3", "s2"}
+    assert any("--max-runtime" in record.getMessage() for record in caplog.records)
+    assert not (out / "cache" / LOCK_FILE).exists()
+
+
+def test_an_output_that_cannot_be_written_exits_nonzero_before_any_session(run, out, monkeypatch, capsys):
+    def broken(store):
+        raise PermissionError("Access Denied")
+
+    monkeypatch.setattr(cli, "probe", broken)
+    called = []
+    monkeypatch.setattr(cli, "process_session", lambda row, **kwargs: called.append(row))
+
+    assert run() == 1
+
+    assert called == []
+    assert "Access Denied" in capsys.readouterr().err
+
+
+def test_runner_errors_in_a_row_stop_the_pass_after_appending_what_succeeded(run, out, monkeypatch):
+    monkeypatch.setattr(cli, "MAX_CONSECUTIVE_RUNNER_ERRORS", 2)
+    real = cli.process_session
+    attempted = []
+
+    def failing_after_first(row, **kwargs):
+        attempted.append(row.session_id)
+        if row.session_id != "s3":
+            raise OSError("ExpiredToken")
+        return real(row, **kwargs)
+
+    monkeypatch.setattr(cli, "process_session", failing_after_first)
+
+    assert run("--batch-size", "10") == 1
+
+    assert attempted == ["s3", "s2", "s1"]
+    assert processed_session_ids(out / "cache") == {"s3"}
+    assert not (out / "cache" / LOCK_FILE).exists()
+
+
+def test_a_success_resets_the_runner_error_count(run, out, monkeypatch):
+    monkeypatch.setattr(cli, "MAX_CONSECUTIVE_RUNNER_ERRORS", 2)
+    real = cli.process_session
+
+    def flaky(row, **kwargs):
+        if row.session_id != "s2":
+            raise OSError("ExpiredToken")
+        return real(row, **kwargs)
+
+    monkeypatch.setattr(cli, "process_session", flaky)
+
+    assert run() == 0
+
+    assert processed_session_ids(out / "cache") == {"s2"}
+
+
+def test_the_cache_is_compacted_after_each_append(run, out, monkeypatch):
+    compactions = []
+    real = cli._compact_if_needed
+
+    def counting(cache, limit):
+        compactions.append(len(read_manifest(cache)["tables"]["sessions"]))
+        real(cache, limit)
+
+    monkeypatch.setattr(cli, "_compact_if_needed", counting)
+
+    assert run("--batch-size", "1", "--compact-parts", "1") == 0
+
+    assert compactions == [1, 2, 2, 1]  # after each of the three appends (compacting 2 parts), then at the end
+    assert len(read_manifest(out / "cache")["tables"]["sessions"]) == 1
+
+
+def test_timed_out_and_failing_sessions_are_listed_for_retry(run, out, monkeypatch, caplog):
+    real = cli.process_session
+
+    def mixed(row, **kwargs):
+        if row.session_id == "s1":
+            raise OSError("unreachable")
+        processed = real(row, **kwargs)
+        return dataclasses.replace(processed, timed_out=row.session_id == "s3")
+
+    monkeypatch.setattr(cli, "process_session", mixed)
+
+    with caplog.at_level(logging.INFO, logger="qc_runner"):
+        assert run() == 0
+
+    assert any(record.getMessage() == "To run them again: --retry s3 s1" for record in caplog.records)
+
+
+@pytest.mark.parametrize("option", ["--session-timeout", "--max-runtime", "--lock-stale-after"])
+@pytest.mark.parametrize("value", ["0", "-1", "nan"])
+def test_durations_must_be_positive(run, option, value):
+    with pytest.raises(SystemExit) as exc:
+        run(option, value)
 
     assert exc.value.code != 0
