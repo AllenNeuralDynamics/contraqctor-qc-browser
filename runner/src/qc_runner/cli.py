@@ -13,7 +13,8 @@ starts, sampled every second; default ``QC_RUNNER_WORKER_MEMORY_GB``, 1.25): ove
 results folder holds an error result ``stopped at <cap> GB``, and it is a runner error (not cached, listed for
 ``--retry``) that does not count toward ``MAX_CONSECUTIVE_RUNNER_ERRORS`` (it says something of the session, not of
 the runner). The cap is on the sum of the RSS of the session's processes, so pages they share count once per process.
-Each session's log line ends with ``seconds=<wall time> peak_rss_mb=<peak memory>``.
+Each session is logged as ``started <session_id>`` when a worker takes it on, and its result line ends with
+``seconds=<wall time> peak_rss_mb=<peak memory>``.
 When the pass stops early (the run lock lost, a cache write that fails, an interrupt or SIGTERM), the running
 sessions' QC processes are killed (nothing is written for them) before the lock is released, and the pass exits 1
 (an interrupt propagates).
@@ -694,6 +695,9 @@ def _pass(
                     )
                     break
                 order, (row, path) = queue.popleft()
+                # A worker is free (fewer than --workers are running), so the session starts now; the service's
+                # status page shows what each worker runs from these lines.
+                logger.info("started %s", row.session_id)
                 future = pool.submit(
                     process_session,
                     row,

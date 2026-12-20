@@ -173,6 +173,32 @@ def failure_reasons(store: Store, platform_id: str, since: datetime.datetime) ->
     return reasons
 
 
+def missing_sessions(platform: Platform, snapshot: Snapshot, store: Store, now: datetime.datetime) -> list[Missing]:
+    """The sessions found that were acquired more than :data:`MISSING_AFTER` before ``now``, that this runner can read
+    and that have no QC, newest first, each with why: its last failure in the runs of the last
+    :data:`REASON_WINDOW`, else its runner error on record (in back-off or flagged), else paused or in the queue."""
+    paused_since = store.paused(platform.id)
+    reasons = failure_reasons(store, platform.id, now - REASON_WINDOW)
+    cutoff = now - MISSING_AFTER
+    missing: dict[str, Missing] = {}
+    for row in snapshot.rows:
+        if (
+            row.date is None
+            or _aware(row.date) >= cutoff
+            or row.session_id in snapshot.cache
+            or row.session_id in snapshot.unsupported
+            or (row.version is not None and not platform.is_supported(row.version))
+            or row.session_id in missing
+        ):
+            continue
+        reason = reasons.get(row.session_id)
+        if reason is None and (entry := snapshot.runner_errors.get(row.session_id)) is not None:
+            reason = f"runner error: {entry.reason}" if entry.reason else "runner error"  # in back-off, or flagged
+        reason = reason or (PAUSED if paused_since is not None else IN_QUEUE)
+        missing[row.session_id] = Missing(row.session_id, _aware(row.date), reason)
+    return sorted(missing.values(), key=lambda item: (-item.acquired.timestamp(), item.session_id))
+
+
 def build_report(
     platform: Platform,
     snapshot: Snapshot,
@@ -211,21 +237,7 @@ def build_report(
     flagged_ids = sorted(snapshot.flagged)
 
     paused_since = store.paused(platform.id)
-    reasons = failure_reasons(store, platform.id, now - REASON_WINDOW)
-    cutoff = now - MISSING_AFTER
-    missing: dict[str, Missing] = {}
-    for row in snapshot.rows:
-        if (
-            row.date is None
-            or _aware(row.date) >= cutoff
-            or row.session_id in snapshot.cache
-            or row.session_id in snapshot.unsupported
-            or (row.version is not None and not platform.is_supported(row.version))
-            or row.session_id in missing
-        ):
-            continue
-        reason = reasons.get(row.session_id) or (PAUSED if paused_since is not None else IN_QUEUE)
-        missing[row.session_id] = Missing(row.session_id, _aware(row.date), reason)
+    missing = missing_sessions(platform, snapshot, store, now)
 
     waiting = len(backlog(platform, snapshot, queued=store.queued(platform.id)))
     if store.setting(platform.id, VERSIONS_BASELINE) == "1":
@@ -245,7 +257,7 @@ def build_report(
         failed_ids=failed,
         runner_error_ids=list(runner_errors),
         flagged_ids=flagged_ids,
-        missing=sorted(missing.values(), key=lambda item: (-item.acquired.timestamp(), item.session_id)),
+        missing=missing,
         backlog=waiting,
         backlog_change=waiting - previous.backlog if previous is not None else None,
         new_versions=new_versions,

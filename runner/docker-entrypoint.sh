@@ -10,9 +10,27 @@
 #
 # `serve <qc-runner-service arguments>` mounts the bucket the same way and starts the runner service, whose runs
 # are `qc-runner run` subprocesses that read the sessions through that mount.
+#
+# Root is used for the mount only. The container starts as root; as root this script only mounts the bucket (FUSE
+# needs it; `--allow-other` lets the other users read the mount), checks that the service user can read the mount,
+# and hands the service's data folder to that user. It then execs the command as `qcrunner` (SERVICE_UID) with no
+# capabilities (setpriv: no inheritable or bounding capabilities), so uvicorn, the MCP endpoint, the scheduler,
+# `qc-runner run` and the QC processes all run unprivileged. Started as another user (`docker run --user ...`), it
+# runs the command as that user.
+#
+# Unmounting: the mount belongs to root and to the container's mount namespace. Nothing unmounts it on stop: once
+# tini (PID 1) exits after `docker stop`, the kernel kills the rest of the container (the mount-s3 daemon included)
+# and drops its mount namespace with the mount in it. Nothing is mounted on the host, so no stale mount is left, and
+# a restarted container mounts afresh.
+#
+# The functions are sourced by the runner's tests (tests/test_entrypoint.py), which stub mount-s3, setpriv and id.
 set -euo pipefail
 
 MOUNT_POINT=/mnt/aind-open-data
+SERVICE_USER=qcrunner
+SERVICE_UID=10001
+SERVICE_GID=10001
+SERVICE_HOME=/home/qcrunner
 
 # Mountpoint's memory target, in MiB (QC_RUNNER_MOUNT_MEMORY_MB, default 512): part of the container's memory budget
 # (see the runner's Memory safety design). The flag the deployment design names, --max-memory-target, does not exist
@@ -33,14 +51,34 @@ mount_memory_args() {
     fi
 }
 
+is_root() {
+    [[ $(id -u) == 0 ]]
+}
+
+# The command line that runs "$@" as the service user with no capabilities, in the array `dropped` (as given when
+# not root). HOME is the service user's, so matplotlib and the other caches write there rather than in /root.
+as_service_user() {
+    if is_root; then
+        dropped=(
+            setpriv --reuid="$SERVICE_UID" --regid="$SERVICE_GID" --init-groups --inh-caps=-all --bounding-set=-all
+            -- env HOME="$SERVICE_HOME" USER="$SERVICE_USER" LOGNAME="$SERVICE_USER" "$@"
+        )
+    else
+        dropped=("$@")
+    fi
+}
+
 mount_raw() {
     if ! mountpoint -q "$MOUNT_POINT"; then
         mkdir -p "$MOUNT_POINT"
         local memory_args errors
         mount_memory_args
         # mount-s3's stderr goes to a file, not a pipe: it daemonizes, and its daemon would hold a pipe open.
+        # --allow-other: the service runs as another user than the one mounting (root); as root it needs no
+        # user_allow_other in /etc/fuse.conf.
         errors=$(mktemp)
-        if ! mount-s3 --read-only --no-sign-request "${memory_args[@]}" aind-open-data "$MOUNT_POINT" 2>"$errors"; then
+        if ! mount-s3 --read-only --no-sign-request --allow-other "${memory_args[@]}" aind-open-data "$MOUNT_POINT" \
+            2>"$errors"; then
             cat >&2 <<EOF
 error: could not mount s3://aind-open-data at $MOUNT_POINT with mount-s3 ${memory_args[*]}. mount-s3 said:
 $(cat "$errors")
@@ -54,6 +92,48 @@ EOF
         cat "$errors" >&2
         rm -f "$errors"
     fi
+    check_mount
+}
+
+# Readiness: the user the command runs as must be able to read the mount (a FUSE mount without allow_other refuses
+# every other user, root included). Only the mount's root is looked at: listing the bucket would take minutes.
+check_mount() {
+    local dropped
+    as_service_user stat -- "$MOUNT_POINT"
+    if ! "${dropped[@]}" >/dev/null 2>&1; then
+        echo "error: $MOUNT_POINT is mounted, but the user the runner runs as cannot read it. A FUSE mount must" \
+            "allow other users (mount-s3 --allow-other); a host bind mount must be readable by uid $SERVICE_UID." >&2
+        exit 1
+    fi
+}
+
+# The service's data folder: --data-dir if given, else $QC_RUNNER_SERVICE_DATA (the image sets /data).
+data_dir() {
+    local previous="" arg
+    for arg in "$@"; do
+        if [[ $previous == --data-dir ]]; then
+            echo "$arg"
+            return
+        fi
+        if [[ $arg == --data-dir=* ]]; then
+            echo "${arg#--data-dir=}"
+            return
+        fi
+        previous=$arg
+    done
+    echo "${QC_RUNNER_SERVICE_DATA:-qc-runner-service}"
+}
+
+# A data folder still owned by root (a volume made by an image that ran the service as root) is handed to the service
+# user, with everything in it. One owned by anyone else (a host bind mount) is left alone.
+own_data_dir() {
+    is_root || return 0
+    local dir
+    dir=$(data_dir "$@")
+    if [[ -d $dir && $(stat -c %u -- "$dir") == 0 ]]; then
+        echo "Giving $dir to $SERVICE_USER (uid $SERVICE_UID): it was owned by root." >&2
+        chown -R "$SERVICE_UID:$SERVICE_GID" -- "$dir"
+    fi
 }
 
 is_help() {
@@ -64,13 +144,7 @@ is_help() {
     return 1
 }
 
-if [[ ${1:-} == serve ]]; then
-    shift
-    is_help "$@" || mount_raw
-    exec qc-runner-service "$@"
-fi
-
-if [[ ${1:-} == run ]] && ! is_help "$@"; then
+run_args() {
     args=("$@")
     has() {
         local arg
@@ -82,9 +156,30 @@ if [[ ${1:-} == run ]] && ! is_help "$@"; then
     has --pipeline || args+=(--pipeline vr_foraging)
     has --output || args+=(--output s3://aind-scratch-data/vr-foraging/contraqctor-qc)
     has --mount || args+=(--mount "s3://aind-open-data/=$MOUNT_POINT")
-    set -- "${args[@]}"
+}
 
-    mount_raw
+main() {
+    local dropped args
+    if [[ ${1:-} == serve ]]; then
+        shift
+        if ! is_help "$@"; then
+            mount_raw
+            own_data_dir "$@"
+        fi
+        as_service_user qc-runner-service "$@"
+        exec "${dropped[@]}"
+    fi
+
+    if [[ ${1:-} == run ]] && ! is_help "$@"; then
+        run_args "$@"
+        set -- "${args[@]}"
+        mount_raw
+    fi
+
+    as_service_user qc-runner "$@"
+    exec "${dropped[@]}"
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    main "$@"
 fi
-
-exec qc-runner "$@"

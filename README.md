@@ -98,8 +98,9 @@ uv run qc-runner run --pipeline vr_foraging --session-table <url> --output <s3 u
 Every push to `main` that touches `runner/` publishes `ghcr.io/allenneuraldynamics/contraqctor-qc-runner:latest` and
 `:<commit sha>`; a manual run of `.github/workflows/runner-image.yml` publishes `:<commit sha>`, and `:latest` only when
 run on `main`. Pull requests only build and smoke-check the image, without permission to publish. The image runs
-`tini` as PID 1, so `docker stop` reaches the runner and leftover pipeline processes are reaped. With no arguments,
-the image runs the VrForaging pass against S3:
+`tini` as PID 1, so `docker stop` reaches the runner and leftover pipeline processes are reaped. The entrypoint mounts
+the raw bucket as root and then runs everything else as the unprivileged user `qcrunner` (uid/gid 10001; see
+[Deployment](#deployment)). With no arguments, the image runs the VrForaging pass against S3:
 
 ```
 run --pipeline vr_foraging
@@ -118,14 +119,14 @@ docker run --rm ghcr.io/allenneuraldynamics/contraqctor-qc-runner pipelines
 docker run --rm --device /dev/fuse --cap-add SYS_ADMIN \
     -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_DEFAULT_REGION=us-west-2 \
     ghcr.io/allenneuraldynamics/contraqctor-qc-runner                      # the nightly pass
-docker run --rm --device /dev/fuse --cap-add SYS_ADMIN -v ~/.aws:/root/.aws:ro -e AWS_PROFILE=<profile> \
+docker run --rm --device /dev/fuse --cap-add SYS_ADMIN -v ~/.aws:/home/qcrunner/.aws:ro -e AWS_PROFILE=<profile> \
     ghcr.io/allenneuraldynamics/contraqctor-qc-runner run --dry-run --limit 3
 ```
 
 AWS credentials are needed only to read and write the output under `s3://aind-scratch-data` (the raw data is read
 without signing). They come from the standard AWS variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
-`AWS_SESSION_TOKEN`, `AWS_PROFILE`, ...) passed with `-e`, or from a `~/.aws` folder mounted at `/root/.aws`; on EC2 or
-ECS the instance or task role is used. The identity needs:
+`AWS_SESSION_TOKEN`, `AWS_PROFILE`, ...) passed with `-e`, or from a `~/.aws` folder mounted at `/home/qcrunner/.aws`
+(its files readable by uid 10001); on EC2 or ECS the instance or task role is used. The identity needs:
 
 - read on the session table: the default `https://` URL is read anonymously, so this matters only if you pass it as
   `s3://aind-scratch-data/vr-foraging/vr-foraging-dataset/session.parquet` (`s3:GetObject` on that key);
@@ -178,11 +179,15 @@ stopped.
 
 `qc-runner-service` (in the same package, `runner/src/qc_runner/service/`) is a small web service around the runner:
 
-- the status page of its platform at `/p/<platform>`: the backlog, the recent runs, the versions and the daily report;
-- Run now, Retry failed and Pause buttons;
-- a pass every `QC_RUNNER_INTERVAL_MINUTES` (15 by default), when none is going and runs are not paused;
+- the status page of its platform at `/p/<platform>`: a headline (catching up, up to date, paused or failing) with
+  Pause/Resume, Retry all flagged and Run now; the progress over the sessions this runner can read; the workers (the
+  session each one runs, for how long, and the peak memory of its last session); the sessions missing after 24 hours;
+  the flagged sessions; the daily Teams report (the notifications toggle, "Send a test" and a preview of the card);
+  the recent runs; the backlog; the versions; and the settings in effect, with the `claude mcp add` line;
+- a pass every `QC_RUNNER_INTERVAL_MINUTES` (15 by default), when none is going and runs are not paused; the page shows
+  when the sessions were last checked and when the next check is;
 - a daily Microsoft Teams report at `QC_RUNNER_REPORT_TIME` (`08:00[America/Los_Angeles]` by default), sent only when
-  a session newly failed QC or hit a runner error since the last report sent;
+  a session newly failed QC or was newly flagged since the last report sent;
 - a read-only MCP endpoint at `/mcp`.
 
 A deployment runs one platform: the single entry of its platform registry, configured by the environment (see
@@ -226,3 +231,100 @@ Notifications go to a Teams channel through a Workflows webhook:
 
 The URL is a secret: it is never logged or shown. Use **Send a test** on the status page to check it; a test is
 always sent, whatever the day's problems.
+
+### Deployment
+
+The image is public on GHCR (the repository stays private):
+`ghcr.io/allenneuraldynamics/contraqctor-qc-runner:<full commit sha>`, published by the runner-image workflow for each
+commit on `main`. A deployment pins one of those tags in `QC_RUNNER_TAG`; it never uses `:latest`.
+
+**Configuration.** Everything is read from the `.env` file next to `runner/compose.service.yaml` (git-ignored; start
+from [`runner/.env.example`](runner/.env.example)), once at start: restart the container to apply a change. The
+status page's Settings section shows the values in effect.
+
+| Variable | Default | What it is |
+|---|---|---|
+| `QC_RUNNER_OUTPUT` | the registry's (`s3://aind-scratch-data/vr-foraging/contraqctor-qc`) | where the results and the cache go (s3:// or a path) |
+| `QC_RUNNER_WORKERS` | the registry's (1) | sessions processed at once |
+| `QC_RUNNER_TEAMS_WEBHOOK` | not set | the Teams Workflows webhook URL; a secret, never logged, stored or shown (the page says set or not set) |
+| `QC_RUNNER_VIEWER_URL` | the public QC browser | the viewer linked from the pages and reports |
+| `QC_RUNNER_QUERY` | the registry's `query_filter` | the metadata-DB filter, a JSON object in single quotes |
+| `QC_RUNNER_INTERVAL_MINUTES` | `15` | minutes between the starts of two passes (at least 5; empty or 0: no automatic pass) |
+| `QC_RUNNER_MAX_RUNTIME_HOURS` | `6` | a pass starts no new session after this many hours |
+| `QC_RUNNER_REPORT_TIME` | `08:00[America/Los_Angeles]` | when the daily report is due; its zone is the "local day" (or `HH:MMZ`, `HH:MM±HH:MM`) |
+| `QC_RUNNER_PUBLIC_URL` | not set | the URL people use, with the base path (report links, the MCP line) |
+| `QC_RUNNER_BASE_PATH` | empty (served at `/`) | the URL prefix behind a reverse proxy that does not strip it |
+| `QC_RUNNER_WORKER_MEMORY_GB` | `1.25` | per-session memory cap |
+| `QC_RUNNER_MOUNT_MEMORY_MB` | `512` | mount-s3's memory target (at least 512) |
+| `QC_RUNNER_PLATFORMS_FILE` | the packaged `platforms.yaml` | a custom platform registry; it must list one platform |
+| `QC_RUNNER_TAG` | required | the image tag compose runs (a full commit sha) |
+| `HOST_AWS_DIR` | required | the host's AWS folder, mounted read-only at the same absolute path |
+| `AWS_PROFILE` | required | the profile of the output credentials (`IAmAnywhere` on the VM) |
+
+**Running it.**
+
+```
+cp runner/.env.example runner/.env      # then edit it
+docker compose -f runner/compose.service.yaml up -d
+docker compose -f runner/compose.service.yaml logs -f
+```
+
+**The container's user.** The container starts as root, and root does only three things: it mounts
+`s3://aind-open-data` with `mount-s3 --read-only --no-sign-request --allow-other` (FUSE needs root and the
+`/dev/fuse` device with `SYS_ADMIN`; `--allow-other` lets other users read the mount, and as root it needs no
+`user_allow_other` in `/etc/fuse.conf`), checks that `qcrunner` can read the mount, and hands the data folder (`/data`)
+to `qcrunner` when it is still owned by root (a volume from an image that ran as root). It then execs the command as
+`qcrunner` (uid/gid 10001) through `setpriv` with no inheritable or bounding capabilities, so uvicorn, the MCP
+endpoint, the scheduler, `qc-runner run` and the QC processes all run unprivileged. On stop, nothing unmounts the
+bucket: when tini exits after `docker stop`, the kernel kills the rest of the container, mount-s3 included, and drops
+the container's mount namespace with the mount in it. Nothing is mounted on the host, so no stale mount is left, and a
+restarted container mounts afresh. `docker compose -f runner/compose.service.yaml top` shows the processes and their
+users: only tini and mount-s3 run as root, everything else as uid 10001.
+
+**AWS on the VM.** The output credentials come from the profile `IAmAnywhere`, an IAM Roles Anywhere
+`credential_process` (the signing helper with a certificate and a private key, all named by absolute paths in the
+AWS config). Compose mounts `HOST_AWS_DIR` read-only at the **same absolute path** in the container and sets
+`AWS_CONFIG_FILE=$HOST_AWS_DIR/config`, so those paths resolve inside the container as on the host. Because the runs
+are made as uid 10001, the config, the helper, the certificate and the private key must be readable by that uid:
+world-readable, as they are on the VM. The raw bucket needs no credentials.
+
+**On the VM.** The service gets its own folder in the VM's infra repository, with this compose file and its `.env`:
+
+1. Pin the image: `QC_RUNNER_TAG=<full commit sha>` in the infra repo's `versions.env`.
+2. Set `QC_RUNNER_BASE_PATH=/qc-runner` and `QC_RUNNER_PUBLIC_URL=https://<vm host>/qc-runner`.
+3. Route `/qc-runner/` and `/qc-runner/mcp` of the reverse proxy to the container's port 8080 without stripping the
+   prefix (the service serves both under its base path).
+4. Set `HOST_AWS_DIR` to the AWS folder of the VM user and `AWS_PROFILE=IAmAnywhere`.
+5. `docker compose up -d`, open `https://<vm host>/qc-runner/`, turn the Teams notifications on when the webhook is
+   set, and use "Send a test".
+
+To upgrade, change `QC_RUNNER_TAG` and run `docker compose up -d` again.
+
+**Connecting an assistant.** The Settings section of the status page shows the line, for example:
+
+```
+claude mcp add --transport http contraqctor-runner https://<vm host>/qc-runner/mcp
+```
+
+**Local test.** Before a deployment, with the image to deploy (or one built with
+`docker build -t ghcr.io/allenneuraldynamics/contraqctor-qc-runner:local runner` and `QC_RUNNER_TAG=local`):
+
+1. In `runner/.env`: `QC_RUNNER_OUTPUT=s3://aind-scratch-data/bruno.cruz/contraqctor-qc-test`,
+   `QC_RUNNER_INTERVAL_MINUTES=` (no automatic pass while testing), `QC_RUNNER_TEAMS_WEBHOOK=<a test channel's
+   webhook>`, and `HOST_AWS_DIR` / `AWS_PROFILE` for credentials that can write that prefix.
+2. `docker compose -f runner/compose.service.yaml up`, then open http://127.0.0.1:8080.
+3. A dry run (lists what a pass would do):
+   `docker compose -f runner/compose.service.yaml exec -u qcrunner qc-runner-service qc-runner run --platform vr-foraging --dry-run --limit 20`
+4. A real run of 20 sessions, with its log kept:
+   `docker compose -f runner/compose.service.yaml exec -u qcrunner qc-runner-service sh -c 'qc-runner run --platform vr-foraging --limit 20 > /data/run-20.log 2>&1'`;
+   while it runs, `docker compose -f runner/compose.service.yaml top` shows the QC processes as uid 10001.
+5. `docker compose -f runner/compose.service.yaml cp qc-runner-service:/data/run-20.log .` and
+   `cd runner && uv run python scripts/measure.py ../run-20.log` for the p50, p95 and maximum time and memory per
+   session; adjust `QC_RUNNER_WORKER_MEMORY_GB` and the compose `mem_limit` if they call for it.
+6. "Send a test" on the status page, and check the card in the test channel.
+7. `claude mcp add --transport http contraqctor-runner http://127.0.0.1:8080/mcp`, then ask for the backlog status.
+
+**Recovering after an outage.** If the runner itself was broken (expired credentials, an output it could not write, a
+broken pipeline), sessions that are fine may have been flagged after their 3 retries. Fix the cause first, then
+click "Retry all flagged" on the status page: it runs them again and clears their flags. Sessions that are still
+broken are flagged again after 4 more failures.

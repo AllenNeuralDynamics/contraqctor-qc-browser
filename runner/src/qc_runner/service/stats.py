@@ -400,6 +400,39 @@ def version_buckets(
     return ordered
 
 
+@dataclass(frozen=True)
+class Coverage:
+    """How far the QC of the sessions found has come: ``done`` of the ``readable`` ones (acquired with a version this
+    runner reads) are QC'd; the rest of the ``sessions`` cannot be read by it."""
+
+    sessions: int
+    readable: int
+    done: int
+
+    @property
+    def unreadable(self) -> int:
+        return self.sessions - self.readable
+
+    @property
+    def share(self) -> float:
+        return self.done / self.readable if self.readable else 0.0
+
+    def as_json(self) -> dict[str, Any]:
+        return {"sessions": self.sessions, "readable": self.readable, "done": self.done, "unreadable": self.unreadable}
+
+
+def coverage(platform: Platform, snapshot: Snapshot) -> Coverage:
+    """The sessions found, those this runner can read (by their version, as in :func:`version_buckets`) and those of
+    them QC'd."""
+    sessions = readable = done = 0
+    for session_id, version in snapshot.session_versions().items():
+        sessions += 1
+        if platform.is_supported(version):
+            readable += 1
+            done += session_id in snapshot.cache
+    return Coverage(sessions, readable, done)
+
+
 @dataclass
 class OlderRunner:
     """Sessions whose latest QC was made by another contraqctor version than the running runner's."""

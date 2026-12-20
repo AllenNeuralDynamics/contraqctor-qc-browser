@@ -44,6 +44,14 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /mnt/aind-open-data
 
+# The user everything but the mount runs as (see docker-entrypoint.sh): a fixed uid/gid, so a host folder or volume
+# can be given to it. /data is the service's data folder (compose mounts a volume there; a new volume takes this
+# ownership). mount-s3 runs as root with --allow-other, which needs no user_allow_other in /etc/fuse.conf.
+RUN groupadd --gid 10001 qcrunner \
+    && useradd --uid 10001 --gid qcrunner --create-home --home-dir /home/qcrunner --shell /usr/sbin/nologin qcrunner \
+    && mkdir -p /data \
+    && chown qcrunner:qcrunner /data
+
 # The commit the image is built from, shown on the service's status page.
 ARG GIT_SHA=""
 
@@ -54,7 +62,8 @@ RUN chmod +x /app/docker-entrypoint.sh
 ENV PATH=/app/.venv/bin:$PATH \
     MPLBACKEND=Agg \
     PYTHONUNBUFFERED=1 \
-    QC_RUNNER_COMMIT=$GIT_SHA
+    QC_RUNNER_COMMIT=$GIT_SHA \
+    QC_RUNNER_SERVICE_DATA=/data
 
 WORKDIR /app
 EXPOSE 8080

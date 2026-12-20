@@ -14,7 +14,7 @@
     <a class="wm" href="{{ base }}/">contraqctor runner<b>/</b></a>
     {% if dry_run %}<span class="dry">Dry run: runs only list what they would process</span>{% endif %}
     <span class="sp"></span>
-    <a href="{{ browser_url }}">Open the QC browser</a>
+    {% if viewer_url %}<a href="{{ viewer_url }}">Open the viewer</a>{% endif %}
   </header>
   <main>
     {% block main %}{% endblock %}

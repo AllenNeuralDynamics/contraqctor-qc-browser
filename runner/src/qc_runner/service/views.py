@@ -114,6 +114,57 @@ def verdict(
     return parts
 
 
+def state(
+    backlog: int | None, last: Run | None, progress: dict | None, paused: bool, stats_error: str | None = None
+) -> Part:
+    """The headline's one word: paused, failing (the sessions cannot be read, or the last run could not start or was
+    stopped), catching up (a run is going or sessions wait), up to date, or reading (the sessions are being read)."""
+    if paused:
+        return Part("Paused", "warning")
+    if stats_error or (progress is None and last is not None and last.status in (FAILED, STOPPED)):
+        return Part("Failing", "failed")
+    if progress is not None or (backlog is not None and backlog > 0):
+        return Part("Catching up", "running")
+    if backlog is None:
+        return Part("Reading", "muted")
+    return Part("Up to date", "ok")
+
+
+def pace(left: int, done: int, elapsed: datetime.timedelta) -> str | None:
+    """``about 19 hours at the current pace`` for ``left`` sessions, from ``done`` sessions in ``elapsed``; None until
+    there is a pace to go by (a session done, a minute gone)."""
+    seconds = elapsed.total_seconds()
+    if left <= 0 or done <= 0 or seconds < 60:
+        return None
+    remaining = left * seconds / done
+    if remaining < 3600:
+        minutes = max(round(remaining / 60), 1)
+        amount = f"{minutes} minute{'' if minutes == 1 else 's'}"
+    elif remaining < 48 * 3600:
+        hours = round(remaining / 3600)
+        amount = f"{hours} hour{'' if hours == 1 else 's'}"
+    else:
+        amount = f"{round(remaining / 86400)} days"
+    return f"about {amount} at the current pace"
+
+
+def duration(seconds: float | None) -> str:
+    """``0:42`` (minutes:seconds), ``1:05:09`` past an hour; ``-`` for None."""
+    if seconds is None:
+        return "-"
+    total = max(int(seconds), 0)
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
+
+
+def megabytes(value: int | None) -> str:
+    """``610 MB``, ``1.4 GB`` from 1,024 MB on (the log gives MiB); ``-`` for None."""
+    if value is None:
+        return "-"
+    return f"{value:,} MB" if value < 1024 else f"{value / 1024:.1f} GB"
+
+
 def plain(parts: list[Part]) -> str:
     return "".join(part.text for part in parts)
 

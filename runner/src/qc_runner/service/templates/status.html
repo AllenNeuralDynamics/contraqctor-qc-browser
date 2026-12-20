@@ -5,121 +5,250 @@
 {% set stats = status.stats %}
 {% set running = status.progress is not none %}
 {% set paused = status.paused is not none %}
+{% set flagged_count = status.flagged | length %}
 <div class="head">
   <div class="t">
     <h1>{{ platform.name }}</h1>
-    <p class="verdict" id="progress" aria-live="polite">
+    <p class="verdict"><span class="state {{ status.state.tone }}">{{ status.state.text }}.</span>
+      <span id="progress" aria-live="polite">
       {%- for part in status.verdict -%}
       {%- if part.tone %}<span class="{{ part.tone }}">{{ part.text }}</span>{% else %}{{ part.text }}{% endif -%}
       {%- endfor -%}
+      </span>
     </p>
     <div class="sub">
       {{ status.sub }}
       {% if status.pins.runner_commit %} Runner image <span class="mono">{{ status.pins.runner_commit }}</span>.{% endif %}
     </div>
-    {% if paused %}<p class="note paused" role="status">Paused since {{ clock.when(status.paused) }}: no run starts until it is resumed. The daily report is still sent.</p>{% endif %}
+    {% if paused %}<p class="note paused" role="status">Paused since {{ clock.when(status.paused) }}: no run starts until it is resumed. The daily report is still evaluated.</p>{% endif %}
     {% if note %}<p class="note" role="status">{{ note }}</p>{% endif %}
   </div>
   <div class="actions">
-    {% set retry_count = status.retry_ids | length %}
     <div class="btns">
-      <form method="post" action="{{ base }}/p/{{ platform.id }}/retry">
+      <form method="post" action="{{ base }}/p/{{ platform.id }}/{{ 'resume' if paused else 'pause' }}">
         <input type="hidden" name="csrf" value="{{ csrf_token }}">
-        <button class="btn" type="submit" {% if running or paused or not retry_count %}disabled{% endif %}
-          title="{% if paused %}Paused{% elif running %}A run is going{% elif not retry_count %}The last run left nothing to retry{% else %}Run the {{ retry_count }} sessions the last run could not process{% endif %}">Retry failed ({{ retry_count }})</button>
+        <button class="btn" type="submit" title="{% if paused %}Let the automatic passes start again{% else %}Stop starting runs (a run going is not stopped); the daily report is still evaluated{% endif %}">{{ "Resume" if paused else "Pause" }}</button>
+      </form>
+      <form method="post" action="{{ base }}/p/{{ platform.id }}/flagged/retry">
+        <input type="hidden" name="csrf" value="{{ csrf_token }}">
+        <button class="btn" type="submit" {% if running or paused or not flagged_count %}disabled{% endif %}
+          title="{% if paused %}Paused{% elif running %}A run is going{% elif not flagged_count %}No session is flagged{% else %}Run the {{ flagged_count }} flagged sessions again and clear their flags{% endif %}">Retry all flagged ({{ flagged_count }})</button>
       </form>
       <form method="post" action="{{ base }}/p/{{ platform.id }}/run">
         <input type="hidden" name="csrf" value="{{ csrf_token }}">
         <button class="btn p" type="submit" {% if running or paused %}disabled{% endif %}>Run now</button>
-      </form>
-      <form method="post" action="{{ base }}/p/{{ platform.id }}/{{ 'resume' if paused else 'pause' }}">
-        <input type="hidden" name="csrf" value="{{ csrf_token }}">
-        <button class="btn" type="submit" title="{% if paused %}Let the automatic passes start again{% else %}Stop starting runs (a run going is not stopped); the daily report is still sent{% endif %}">{{ "Resume" if paused else "Pause" }}</button>
       </form>
     </div>
     {% if running %}<span class="why">Disabled while a run is going. <a href="{{ base }}/p/{{ platform.id }}/runs/{{ status.progress.run_id }}">Follow it</a></span>{% endif %}
   </div>
 </div>
 
+{% set cover = status.coverage %}
+{% if cover is not none and cover.sessions %}
+<div class="progress" role="group" aria-label="QC progress">
+  <span class="bar wide" aria-hidden="true"><i style="width:{{ '%.1f' | format(cover.share * 100) }}%"></i></span>
+  <div class="barlbl">
+    <span>{{ "{:,}".format(cover.done) }} of {{ plural(cover.readable, "session") }} this runner can read {{ "is" if cover.done == 1 else "are" }} QC'd
+      {%- if status["items"] %}; {{ "{:,}".format(status["items"] | length) }} left{% if status.pace %}, {{ status.pace }}{% endif %}{% endif %}.</span>
+    {% if cover.unreadable %}<span>{{ "{:,}".format(cover.unreadable) }} cannot be read by this runner (see Versions)</span>{% endif %}
+  </div>
+</div>
+{% endif %}
+
 <div class="cols">
-  <section aria-labelledby="backlog-h">
-    <h2 id="backlog-h">Backlog</h2>
-    <p class="lead">Sessions in the session table with no QC from this runner, newest first.</p>
-    {% if stats.ready %}
-      {% if backlog_items %}
-      <div class="scroll backlog" tabindex="0" aria-label="The newest {{ backlog_items | length }} sessions waiting"><table>
-        <thead><tr><th>Session</th><th>Acquired</th><th>Version</th><th>Why waiting</th></tr></thead>
+  <div>
+    <section aria-labelledby="workers-h">
+      <h2 id="workers-h">Workers</h2>
+      <p class="lead">Each worker QCs one session at a time{% if worker_memory_gb %}, stopped over {{ "%g" | format(worker_memory_gb) }} GB of memory{% endif %}.</p>
+      {% if running %}
+      <div class="scroll"><table>
+        <thead><tr><th>Worker</th><th>Session</th><th class="n">Time</th><th class="n">Last peak</th></tr></thead>
         <tbody>
-        {% for item in backlog_items %}
+        {% for worker in status.progress.workers %}
+        <tr>
+          <td><span class="dot {% if not worker.session_id %}off{% endif %}" aria-hidden="true"></span>{{ worker.slot }}</td>
+          {% if worker.session_id %}
+          <td class="mono">{{ worker.session_id }}</td>
+          <td class="n">{{ duration(worker.seconds) }}</td>
+          {% else %}
+          <td class="muted">Idle</td><td></td>
+          {% endif %}
+          <td class="n" title="Peak memory of the last session this worker finished">{{ megabytes(worker.last_peak_mb) }}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table></div>
+      {% if status.progress.peak_mb is not none %}<p class="lead after">Highest peak of a session in this run: {{ megabytes(status.progress.peak_mb) }}.</p>{% endif %}
+      {% else %}
+      <p class="muted">No run is going: the {{ plural(status.workers, "worker") }} {{ "is" if status.workers == 1 else "are" }} idle.</p>
+      {% endif %}
+    </section>
+
+    <section aria-labelledby="missing-h">
+      <h2 id="missing-h">Missing after 24 hours</h2>
+      <p class="lead">Acquired more than a day ago, readable by this runner, and still without QC. The daily report lists them.</p>
+      {% if stats.ready %}
+        {% if missing_items %}
+        <div class="scroll"><table>
+          <thead><tr><th>Session</th><th>Acquired</th><th>Why</th></tr></thead>
+          <tbody>
+          {% for item in missing_items %}
+          <tr>
+            <td class="mono">{{ item.session_id }}</td>
+            <td>{{ clock.day(item.acquired) }}</td>
+            <td class="{% if item.reason in missing_waiting %}muted{% elif item.reason.startswith('runner error') %}error{% else %}failed{% endif %}">{{ item.reason[:1] | upper }}{{ item.reason[1:] }}</td>
+          </tr>
+          {% endfor %}
+          </tbody>
+        </table></div>
+        {% if status.missing | length > missing_items | length %}<p class="lead after">And {{ "{:,}".format(status.missing | length - missing_items | length) }} more.</p>{% endif %}
+        {% else %}
+        <p>None.</p>
+        {% endif %}
+      {% else %}
+        <p class="muted">{{ stats.error or "Reading the sessions." }}</p>
+      {% endif %}
+    </section>
+
+    {% if status.flagged %}
+    <section aria-labelledby="flagged-h">
+      <h2 id="flagged-h">Flagged sessions</h2>
+      <p class="lead">Sessions the runner failed on 4 times in a row (retried 15, 30 and 60 minutes after each failure). They are never retried automatically; Retry runs them again and clears the flag.</p>
+      <div class="scroll"><table>
+        <thead><tr><th>Session</th><th>Acquired</th><th class="n">Attempts</th><th>Last attempt</th><th>Last reason</th><th></th></tr></thead>
+        <tbody>
+        {% for item in status.flagged %}
         <tr>
           <td class="mono">{{ item.session_id }}</td>
-          <td>{{ clock.day(item.date) }}</td>
-          <td class="mono">{{ item.version or "-" }}</td>
-          <td class="reason {% if item.reason.startswith('Queued') %}queued{% elif item.reason.startswith('Runner') %}retry{% endif %}">{{ item.reason }}</td>
+          <td>{{ clock.day(item.acquired) if item.acquired else "-" }}</td>
+          <td class="n">{{ item.attempts }}</td>
+          <td>{{ clock.when(item.last) if item.last else "-" }}</td>
+          <td class="failed">{{ item.reason or "-" }}</td>
+          <td><form class="inline" method="post" action="{{ base }}/p/{{ platform.id }}/flagged/{{ item.session_id | urlencode }}/retry"><input type="hidden" name="csrf" value="{{ csrf_token }}"><button class="link-btn" type="submit" {% if running or paused %}disabled{% endif %}>Retry</button></form></td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table></div>
+    </section>
+    {% endif %}
+  </div>
+
+  <div>
+    <section aria-labelledby="report-h">
+      <h2 id="report-h">Daily Teams report</h2>
+      {% set notifications_on = channel.notifications_since is not none %}
+      <p class="lead">Sent at {{ channel.report_time }} only when there are new failures or flagged sessions since the last report sent: one card{% if channel.name %} to <span class="mono">{{ channel.name }}</span>{% endif %}. Missing sessions, the backlog and new versions are in it, but never cause a send on their own.</p>
+      <div class="chan">
+        <span>Teams notifications: <b>{{ "on" if notifications_on else "off" }}</b>{% if notifications_on %} since {{ clock.when(channel.notifications_since) }}{% endif %}</span>
+        <form class="inline" method="post" action="{{ base }}/p/{{ platform.id }}/notifications/{{ 'off' if notifications_on else 'on' }}"><input type="hidden" name="csrf" value="{{ csrf_token }}"><button class="link-btn" type="submit">Turn {{ "off" if notifications_on else "on" }}</button></form>
+      </div>
+      {% if not notifications_on and channel.configured %}
+      <p class="note paused" role="status">Teams notifications are off: a webhook is set, but no daily report is sent until they are turned on.</p>
+      {% elif notifications_on and not channel.configured %}
+      <p class="note paused" role="status">Teams notifications are on, but no webhook is set: nothing can be sent ({{ channel.state }}).</p>
+      {% endif %}
+      <div class="chan">
+        <span>{{ "Teams" if channel.kind == "teams" else channel.kind | capitalize }} channel</span>
+        <span class="{{ channel.tone }}">{{ channel.state }}</span>
+        {% if channel.configured %}
+        <form class="inline" method="post" action="{{ base }}/p/{{ platform.id }}/report/test"><input type="hidden" name="csrf" value="{{ csrf_token }}"><button class="link-btn" type="submit">Send a test</button></form>
+        {% endif %}
+      </div>
+      {% set today = channel.today %}
+      <p class="lead">
+        {%- if today is not none and today.sent_at is not none -%}
+          Today's report was sent at {{ clock.when(today.sent_at) }}.
+        {%- elif today is not none and today.skipped -%}
+          Nothing sent today: {{ today.skipped }}.
+        {%- elif today is not none and today.attempts -%}
+          Today's report could not be sent{% if today.error %} ({{ today.error }}){% endif %}.{% if today.attempts < 2 %} It is tried again an hour later.{% endif %}
+        {%- elif channel.configured and channel.notifications_since is none -%}
+          No report is sent while the Teams notifications are off.
+        {%- elif channel.configured -%}
+          Today's report is not sent yet.
+        {%- else -%}
+          No report is sent while the channel is not connected.
+        {%- endif -%}
+      </p>
+      {% if preview %}
+      <div class="card {{ preview.tone }}" aria-label="Preview of the daily report as it would be sent now">
+        <p class="card-t">{{ preview.title }}</p>
+        <ul>
+          {% for line in preview.lines %}<li>{{ line }}</li>{% endfor %}
+        </ul>
+        {% if preview.facts %}
+        <dl class="card-f">
+          {% for name, value in preview.facts.items() %}<dt>{{ name }}</dt><dd>{{ value }}</dd>{% endfor %}
+        </dl>
+        {% endif %}
+        {% for label, ids in preview.id_groups.items() %}
+        <p class="card-g">{{ label }}</p>
+        <p class="ids">{{ ids[:20] | join(" ") }}{% if ids | length > 20 %} (and {{ ids | length - 20 }} more){% endif %}</p>
+        {% endfor %}
+        {% if preview.links %}
+        <p class="card-l">{% for title, url in preview.links %}<a href="{{ url }}">{{ title }}</a>{% if not loop.last %} · {% endif %}{% endfor %}</p>
+        {% endif %}
+      </div>
+      <p class="lead after">A preview: the report as it would be made now. The one sent at {{ channel.report_time }} covers the period since the last report sent.</p>
+      {% endif %}
+    </section>
+
+    <section aria-labelledby="runs-h">
+      <h2 id="runs-h">Recent runs</h2>
+      <p class="lead">Each pass that had work to do, or one started here. A check that found nothing pending is not listed.</p>
+      {% if runs %}
+      <div class="scroll"><table>
+        <thead><tr><th>Started</th><th class="n">Sessions</th><th class="n">Problems</th><th>Result</th></tr></thead>
+        <tbody>
+        {% for run in runs %}
+        {% set r = result(run) %}
+        <tr>
+          <td><a href="{{ base }}/p/{{ platform.id }}/runs/{{ run.id }}">{{ clock.when(run.started) }}</a></td>
+          <td class="n">{{ "{:,}".format(run.sessions_processed) if not run.dry_run else "-" }}</td>
+          <td class="n">{{ "{:,}".format(run.problems) if not run.dry_run else "-" }}</td>
+          <td class="{{ r.tone }}">{{ r.text }}</td>
         </tr>
         {% endfor %}
         </tbody>
       </table></div>
       {% else %}
-      <p>Nothing waiting.</p>
+      <p class="muted">No run yet.</p>
       {% endif %}
-      <p class="lead after">
-        {%- if status["items"] | length > backlog_items | length %}<a href="{{ base }}/p/{{ platform.id }}/backlog">Show all {{ "{:,}".format(status["items"] | length) }}</a>. {% endif -%}
-        Updated {{ clock.ago(stats.updated) }}. <a href="{{ base }}/p/{{ platform.id }}?refresh=1">Refresh</a></p>
-    {% elif stats.error %}
-      <p class="failed">{{ stats.error }}</p>
-      <p class="lead"><a href="{{ base }}/p/{{ platform.id }}?refresh=1">Try again</a></p>
-    {% else %}
-      <p class="muted">Reading the session table and the cache; this takes about half a minute.</p>
-    {% endif %}
-  </section>
+    </section>
+  </div>
+</div>
 
-  <section aria-labelledby="runs-h">
-    <h2 id="runs-h">Recent runs</h2>
-    <p class="lead">Each pass that had work to do, or one started here. A check that found nothing pending is not listed.</p>
-    {% if runs %}
-    <div class="scroll"><table>
-      <thead><tr><th>Started</th><th class="n">Sessions</th><th class="n">Problems</th><th>Result</th></tr></thead>
+<section aria-labelledby="backlog-h">
+  <h2 id="backlog-h">Backlog</h2>
+  <p class="lead">Sessions in the session table with no QC from this runner, newest first.</p>
+  {% if stats.ready %}
+    {% if backlog_items %}
+    <div class="scroll backlog" tabindex="0" aria-label="The newest {{ backlog_items | length }} sessions waiting"><table>
+      <thead><tr><th>Session</th><th>Acquired</th><th>Version</th><th>Why waiting</th></tr></thead>
       <tbody>
-      {% for run in runs %}
-      {% set r = result(run) %}
+      {% for item in backlog_items %}
       <tr>
-        <td><a href="{{ base }}/p/{{ platform.id }}/runs/{{ run.id }}">{{ clock.when(run.started) }}</a></td>
-        <td class="n">{{ "{:,}".format(run.sessions_processed) if not run.dry_run else "-" }}</td>
-        <td class="n">{{ "{:,}".format(run.problems) if not run.dry_run else "-" }}</td>
-        <td class="{{ r.tone }}">{{ r.text }}</td>
+        <td class="mono">{{ item.session_id }}</td>
+        <td>{{ clock.day(item.date) }}</td>
+        <td class="mono">{{ item.version or "-" }}</td>
+        <td class="reason {% if item.reason.startswith('Queued') %}queued{% elif item.reason.startswith('Runner') %}retry{% endif %}">{{ item.reason }}</td>
       </tr>
       {% endfor %}
       </tbody>
     </table></div>
     {% else %}
-    <p class="muted">No run yet.</p>
+    <p>Nothing waiting.</p>
     {% endif %}
-  </section>
-</div>
-
-{% if status.flagged %}
-<section aria-labelledby="flagged-h">
-  <h2 id="flagged-h">Flagged sessions</h2>
-  <p class="lead">Sessions the runner failed on 4 times in a row (retried 15, 30 and 60 minutes after each failure). They are never retried automatically; Retry runs them again and clears the flag.</p>
-  <div class="scroll"><table>
-    <thead><tr><th>Session</th><th>Acquired</th><th class="n">Attempts</th><th>Last attempt</th><th>Last reason</th><th></th></tr></thead>
-    <tbody>
-    {% for item in status.flagged %}
-    <tr>
-      <td class="mono">{{ item.session_id }}</td>
-      <td>{{ clock.day(item.acquired) if item.acquired else "-" }}</td>
-      <td class="n">{{ item.attempts }}</td>
-      <td>{{ clock.when(item.last) if item.last else "-" }}</td>
-      <td class="failed">{{ item.reason or "-" }}</td>
-      <td><form class="inline" method="post" action="{{ base }}/p/{{ platform.id }}/flagged/{{ item.session_id | urlencode }}/retry"><input type="hidden" name="csrf" value="{{ csrf_token }}"><button class="link-btn" type="submit" {% if running or paused %}disabled{% endif %}>Retry</button></form></td>
-    </tr>
-    {% endfor %}
-    </tbody>
-  </table></div>
-  <div class="lead after"><form class="inline" method="post" action="{{ base }}/p/{{ platform.id }}/flagged/retry"><input type="hidden" name="csrf" value="{{ csrf_token }}"><button class="btn" type="submit" {% if running or paused %}disabled{% endif %}>Retry all flagged ({{ status.flagged | length }})</button></form></div>
+    <p class="lead after">
+      {%- if status["items"] | length > backlog_items | length %}<a href="{{ base }}/p/{{ platform.id }}/backlog">Show all {{ "{:,}".format(status["items"] | length) }}</a>. {% endif -%}
+      Updated {{ clock.ago(stats.updated) }}. <a href="{{ base }}/p/{{ platform.id }}?refresh=1">Refresh</a></p>
+  {% elif stats.error %}
+    <p class="failed">{{ stats.error }}</p>
+    <p class="lead"><a href="{{ base }}/p/{{ platform.id }}?refresh=1">Try again</a></p>
+  {% else %}
+    <p class="muted">Reading the session table and the cache; this takes about half a minute.</p>
+  {% endif %}
 </section>
-{% endif %}
 
 <section aria-labelledby="versions-h">
   <h2 id="versions-h">Versions</h2>
@@ -171,41 +300,16 @@
   {% endif %}
 </section>
 
-<section aria-labelledby="report-h">
-  <h2 id="report-h">Daily report</h2>
-  <p class="lead">At {{ channel.report_time }}, one message on the days with a newly failed or newly flagged session since the last report sent: what was QC'd, failures, flagged sessions, sessions missing after 24 h, the backlog and new versions. Nothing is sent on the other days.</p>
-  {% set notifications_on = channel.notifications_since is not none %}
-  <div class="chan">
-    <span>Teams notifications: <b>{{ "on" if notifications_on else "off" }}</b>{% if notifications_on %} since {{ clock.when(channel.notifications_since) }}{% endif %}</span>
-    <form class="inline" method="post" action="{{ base }}/p/{{ platform.id }}/notifications/{{ 'off' if notifications_on else 'on' }}"><input type="hidden" name="csrf" value="{{ csrf_token }}"><button class="link-btn" type="submit">Turn {{ "off" if notifications_on else "on" }}</button></form>
-  </div>
-  {% if not notifications_on and channel.configured %}
-  <p class="note paused" role="status">Teams notifications are off: a webhook is set, but no daily report is sent until they are turned on.</p>
-  {% elif notifications_on and not channel.configured %}
-  <p class="note paused" role="status">Teams notifications are on, but no webhook is set: nothing can be sent ({{ channel.state }}).</p>
-  {% endif %}
-  <div class="chan">
-    <span>{{ "Teams" if channel.kind == "teams" else channel.kind | capitalize }} channel {% if channel.name %}<span class="mono">{{ channel.name }}</span>{% endif %}</span>
-    <span class="{{ channel.tone }}">{{ channel.state }}</span>
-    {% if channel.configured %}
-    <form class="inline" method="post" action="{{ base }}/p/{{ platform.id }}/report/test"><input type="hidden" name="csrf" value="{{ csrf_token }}"><button class="link-btn" type="submit">Send a test</button></form>
-    {% endif %}
-  </div>
-  {% set today = channel.today %}
-  <p class="lead after">
-    {%- if today is not none and today.sent_at is not none -%}
-      Today's report was sent at {{ clock.when(today.sent_at) }}.
-    {%- elif today is not none and today.skipped -%}
-      Nothing sent today: {{ today.skipped }}.
-    {%- elif today is not none and today.attempts -%}
-      Today's report could not be sent{% if today.error %} ({{ today.error }}){% endif %}.{% if today.attempts < 2 %} It is tried again an hour later.{% endif %}
-    {%- elif channel.configured and channel.notifications_since is none -%}
-      No report is sent while the Teams notifications are off.
-    {%- elif channel.configured -%}
-      Today's report is not sent yet.
-    {%- else -%}
-      No report is sent while the channel is not connected.
-    {%- endif -%}
-  </p>
+<section aria-labelledby="settings-h">
+  <h2 id="settings-h">Settings</h2>
+  <p class="lead">The configuration in effect, read from the <span class="mono">.env</span> file at start: edit it and restart the container to change it. A variable not set takes the platform registry's value or the default.</p>
+  <dl class="kv">
+    {% for item in effective %}
+    <dt class="mono">{{ item.name }}</dt>
+    <dd><span class="mono val">{{ item.value }}</span>{% if item.note %} <span class="tag">{{ item.note }}</span>{% endif %}</dd>
+    {% endfor %}
+    <dt>Connect an assistant (MCP)</dt>
+    <dd><code class="code mono">{{ mcp_line }}</code></dd>
+  </dl>
 </section>
 {% endblock %}

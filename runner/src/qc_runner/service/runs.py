@@ -139,6 +139,28 @@ _UNSUPPORTED = re.compile(r"^unsupported: (\S+) (\S+)(?: seconds=\S+ peak_rss_mb
 _TIMED_OUT = re.compile(r"^Sessions that timed out \(cached as errors\): (.*)\.$")
 _LOCK_HELD = re.compile(r"^Another pass (holds|took) the run lock")
 _ERROR_LINE = re.compile(r" (?:ERROR|CRITICAL) ")
+_STARTED = re.compile(r"^started (\S+)$")
+_PEAK = re.compile(r"\bpeak_rss_mb=(\d+)")
+
+
+@dataclass
+class Worker:
+    """A worker of the run as the log shows it: ``qc-runner run`` starts a session when one of its ``--workers`` is
+    free, so each ``started`` line takes the lowest free slot and each session's result line frees it."""
+
+    slot: int
+    session_id: str | None = None
+    since: datetime.datetime | None = None
+    last_peak_mb: int | None = None
+    """The peak memory of the last session this slot finished (logged with its result); None before one."""
+
+    def as_json(self, at: datetime.datetime) -> dict[str, Any]:
+        return {
+            "slot": self.slot,
+            "session_id": self.session_id,
+            "seconds": (at - self.since).total_seconds() if self.since is not None else None,
+            "last_peak_mb": self.last_peak_mb,
+        }
 
 
 @dataclass
@@ -160,6 +182,11 @@ class LogParser:
     """Why each failing session failed: ``"runner error: <text>"`` or ``"timed out"``."""
     processed_ids: list[str] = field(default_factory=list)
     """The sessions given a QC result (passed, failed, warning or error, timed-out ones included: cached)."""
+    workers: list[Worker] = field(default_factory=list)
+    """The slots seen so far, by the ``started <id>`` lines; see :class:`Worker`."""
+    peak_mb: int | None = None
+    """The highest peak memory of a session of the run so far."""
+    clock: Callable[[], datetime.datetime] = field(default=now, repr=False)
 
     def feed(self, line: str) -> None:
         line = line.rstrip("\r\n")
@@ -170,26 +197,51 @@ class LogParser:
         message = match.group(1)
         if _ERROR_LINE.search(line):
             self.last_error = message
-        if found := _PENDING.match(message):
+        if found := _STARTED.match(message):
+            self._started(found.group(1))
+        elif found := _PENDING.match(message):
             self.pending, self.planned = int(found.group(1)), int(found.group(2))
         elif found := _SESSION.match(message):
             self.done += 1
             self.statuses[found.group(2)] += 1
             self.processed_ids.append(found.group(1))
+            self._finished(found.group(1), message)
         elif found := _RUNNER_ERROR.match(message):
             self.done += 1
             self.runner_errors.append(found.group(1))
             text = found.group(2).strip()
             self.reasons[found.group(1)] = f"runner error: {text[:REASON_CHARS]}" if text else "runner error"
+            self._finished(found.group(1), message)
         elif found := _UNSUPPORTED.match(message):
             self.done += 1
             self.unsupported[found.group(1)] = found.group(2)
+            self._finished(found.group(1), message)
         elif found := _TIMED_OUT.match(message):
             self.timed_out = found.group(1).split()
             for session_id in self.timed_out:
                 self.reasons.setdefault(session_id, "timed out")
         elif _LOCK_HELD.match(message):
             self.lock_held = True
+
+    def _started(self, session_id: str) -> None:
+        free = next((worker for worker in self.workers if worker.session_id is None), None)
+        if free is None:
+            free = Worker(len(self.workers) + 1)
+            self.workers.append(free)
+        free.session_id, free.since = session_id, self.clock()
+
+    def _finished(self, session_id: str, message: str) -> None:
+        """Frees the slot of a session whose result line is ``message`` (its measures give the peak memory)."""
+        peak = _PEAK.search(message)
+        peak_mb = int(peak.group(1)) if peak else None
+        if peak_mb is not None:
+            self.peak_mb = max(self.peak_mb or 0, peak_mb)
+        for worker in self.workers:
+            if worker.session_id == session_id:
+                worker.session_id, worker.since = None, None
+                if peak_mb is not None:
+                    worker.last_peak_mb = peak_mb
+                return
 
     def _stdout(self, line: str) -> None:
         if found := _DRY_PENDING.match(line):
@@ -292,7 +344,32 @@ class RunManager:
         if active is None or active.run_id is None:
             return None
         parser = active.parser
-        return {"run_id": active.run_id, "done": parser.done, "planned": parser.planned, "pending": parser.pending}
+        at = now()
+        workers = [worker.as_json(at) for worker in list(parser.workers)]
+        workers += [Worker(slot).as_json(at) for slot in range(len(workers) + 1, self.workers(platform_id) + 1)]
+        return {
+            "run_id": active.run_id,
+            "done": parser.done,
+            "planned": parser.planned,
+            "pending": parser.pending,
+            "workers": workers,
+            "peak_mb": parser.peak_mb,
+        }
+
+    def workers(self, platform_id: str) -> int:
+        """How many sessions a run of the platform processes at once (its ``--workers``)."""
+        platform = self.platforms[platform_id]
+        args = list(platform.run_args)
+        for index, arg in enumerate(args):
+            value = args[index + 1] if arg == "--workers" and index + 1 < len(args) else None
+            if arg.startswith("--workers="):
+                value = arg.split("=", 1)[1]
+            if value is not None:
+                try:
+                    return max(int(value), 1)
+                except ValueError:
+                    break
+        return platform.workers
 
     def retry_ids(self, platform_id: str) -> list[str]:
         """The sessions the last real run could not process or that timed out: what "Retry failed" runs."""

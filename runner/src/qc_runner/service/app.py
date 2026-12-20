@@ -1,5 +1,6 @@
-"""The web service: the status page of the deployment's platform, run detail pages, the Run now / Retry failed /
-Pause buttons, the versions, the daily report's channel with its "Send a test", and a JSON API with the same data.
+"""The web service: the status page of the deployment's platform (its headline, progress, workers, missing and
+flagged sessions, the daily Teams report's preview with "Send a test", recent runs, versions and settings), run detail
+pages, the Run now / Retry / Pause buttons, and a JSON API with the same data.
 
 There is no login: it is for the internal network only. Every POST checks that it comes from the same origin and
 carries the form token of the page.
@@ -7,8 +8,10 @@ carries the form token of the page.
 
 import datetime
 import hmac
+import json
 import logging
 import math
+import os
 import secrets
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -22,8 +25,9 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Red
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
+from qc_runner import config as env
 from qc_runner.config import Config, deployment_platform
-from qc_runner.platforms import ConfigError, Platform, config_path, load_platforms
+from qc_runner.platforms import PLATFORMS_FILE_ENV, ConfigError, Platform, config_path, load_platforms
 from qc_runner.runner_errors import flagged, read_runner_errors
 from qc_runner.service import views
 from qc_runner.service.events import Events
@@ -31,7 +35,7 @@ from qc_runner.service.mcp_server import create_mcp
 from qc_runner.service.mcp_tools import Tools
 from qc_runner.service.notify import Notifier
 from qc_runner.service.pins import Pins, runner_pins
-from qc_runner.service.report import VERSIONS_BASELINE, Reporter, known_versions
+from qc_runner.service.report import IN_QUEUE, PAUSED, VERSIONS_BASELINE, Reporter, known_versions, missing_sessions
 from qc_runner.service.runs import (
     LAST_CHECKED,
     Busy,
@@ -42,13 +46,22 @@ from qc_runner.service.runs import (
     left_running_note,
     lock_holder,
 )
-from qc_runner.service.stats import Snapshot, Snapshots, backlog, load_snapshot, older_runner, version_buckets
+from qc_runner.service.stats import (
+    Snapshot,
+    Snapshots,
+    backlog,
+    coverage,
+    load_snapshot,
+    older_runner,
+    version_buckets,
+)
 from qc_runner.service.store import MANUAL, RETRY, RUNNING, STOPPED, Store, now
 
 logger = logging.getLogger(__name__)
 
 HERE = Path(__file__).parent
 BACKLOG_ON_PAGE = 50
+MISSING_ON_PAGE = 50
 BACKLOG_PER_PAGE = 100
 RUNS_ON_PAGE = 20
 DEFAULT_BROWSER_URL = "https://allenneuraldynamics.github.io/contraqctor-qc-browser/"
@@ -254,7 +267,15 @@ class Service:
             next_run = None  # the next pass waits for this one
         checked = self.store.setting(platform.id, LAST_CHECKED)
         last_checked = datetime.datetime.fromisoformat(checked) if checked else None
-        parts = views.verdict(len(items) if items is not None else None, last, progress, self.clock, stats["error"])
+        waiting = len(items) if items is not None else None
+        parts = views.verdict(waiting, last, progress, self.clock, stats["error"])
+        paused = self.store.paused(platform.id)
+        pace = None
+        if progress is not None and waiting:
+            active = self.manager.active(platform.id)
+            if active is not None:
+                pace = views.pace(waiting, progress["done"], now() - active.started)
+        snapshot = stats["snapshot"]
         return {
             "stats": stats,
             "items": items,
@@ -267,7 +288,14 @@ class Service:
             "retry_ids": self.manager.retry_ids(platform.id),
             "flagged": self.flagged(platform, stats["snapshot"]) if stats["ready"] else [],
             "pins": self.pins(platform),
-            "paused": self.store.paused(platform.id),
+            "paused": paused,
+            "state": views.state(waiting, last, progress, paused is not None, stats["error"]),
+            "pace": pace,
+            "coverage": coverage(platform, snapshot) if snapshot is not None else None,
+            "missing": missing_sessions(platform, snapshot, self.store, self.clock.now())
+            if snapshot is not None
+            else [],
+            "workers": self.manager.workers(platform.id),
         }
 
     def flagged(self, platform: Platform, snapshot: Snapshot) -> list[dict[str, Any]]:
@@ -297,6 +325,67 @@ class Service:
             "older_queued": sum(session_id in queued for session_id in older.session_ids),
             "queued": len(queued),
         }
+
+    def report_preview(self, platform: Platform, snapshot: Snapshot | None) -> Any:
+        """Today's daily report as it would be sent now (the card), or None while the sessions cannot be read."""
+        if snapshot is None:
+            return None
+        try:
+            report = self.reporter.build(platform.id, now(), snapshot)
+            return self.reporter.message(report) if report is not None else None
+        except Exception:
+            logger.exception("Could not make the preview of the daily report of %s.", platform.id)
+            return None
+
+    def mcp_url(self, request: Request) -> str:
+        """The MCP endpoint's address: under the public URL when there is one, else as this page was reached."""
+        if self.settings.public_url:
+            return f"{self.settings.public_url.rstrip('/')}/mcp"
+        return f"{str(request.base_url).rstrip('/')}{self.settings.base_path}/mcp"
+
+    def effective_settings(self, platform: Platform) -> list[dict[str, str]]:
+        """The configuration in effect, by variable: each value as the service uses it (the registry's when the
+        variable is not set). The Teams webhook is only said to be set or not; the metadata query is shown as JSON
+        (not a secret), but only here, never in an error."""
+        config = self.settings.config
+        notifier = self.events.notifier(platform.id)
+        interval = self.settings.interval_minutes
+        report_time = config.report_time.text if config is not None else self.settings.report_time
+        query = json.dumps(platform.query_filter, separators=(",", ":")) if platform.query_filter else "-"
+        rows = [
+            (PLATFORMS_FILE_ENV, str(self.platforms_path), f"platform {platform.id} ({platform.name})"),
+            (env.OUTPUT, platform.output, "results and the cache"),
+            (env.WORKERS, str(self.manager.workers(platform.id)), "sessions processed at once"),
+            (env.QUERY, query, "the metadata-DB filter that finds the sessions"),
+            (
+                env.INTERVAL_MINUTES,
+                f"{interval}" if interval else "off",
+                "minutes between the starts of two passes" if interval else "no automatic pass",
+            ),
+            (
+                env.MAX_RUNTIME_HOURS,
+                f"{config.max_runtime_hours:g}" if config is not None else "-",
+                "a pass starts no new session after this many hours",
+            ),
+            (env.REPORT_TIME, report_time, "when the daily report is due; its zone is the local day"),
+            (env.TEAMS_WEBHOOK, "set" if notifier.configured else "not set", "a secret: never shown"),
+            (env.VIEWER_URL, platform.viewer_url or self.settings.browser_url, ""),
+            (env.PUBLIC_URL, self.settings.public_url or "not set", "links in the daily report"),
+            (env.BASE_PATH, self.settings.base_path or "not set (served at /)", ""),
+            (
+                env.WORKER_MEMORY_GB,
+                f"{config.worker_memory_gb:g}" if config is not None else "-",
+                "per-session memory cap, in GB",
+            ),
+            (
+                env.MOUNT_MEMORY_MB,
+                f"{config.mount_memory_mb}" if config is not None else "-",
+                "mount-s3 memory target, in MiB",
+            ),
+            ("AWS_PROFILE", os.environ.get("AWS_PROFILE") or "not set", "the profile of the output credentials"),
+            ("AWS_CONFIG_FILE", os.environ.get("AWS_CONFIG_FILE") or "not set", "in HOST_AWS_DIR, at the same path"),
+        ]
+        return [{"name": name, "value": value, "note": note} for name, value, note in rows]
 
     def channel(self, platform: Platform) -> dict[str, Any]:
         notifier = self.events.notifier(platform.id)
@@ -396,6 +485,9 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
         platforms=service.platforms,
         base=base,
         browser_url=settings.browser_url,
+        viewer_url=next(iter(service.platforms.values())).viewer_url or settings.browser_url,
+        duration=views.duration,
+        megabytes=views.megabytes,
         csrf_token=service.csrf_token,
         dry_run=settings.dry_run,
     )
@@ -433,9 +525,15 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
             platform=platform,
             status=status,
             backlog_items=(status["items"] or [])[:BACKLOG_ON_PAGE],
+            missing_items=status["missing"][:MISSING_ON_PAGE],
+            missing_waiting=(IN_QUEUE, PAUSED),
             runs=service.store.runs(platform_id, RUNS_ON_PAGE),
             versions=service.versions(platform, snapshot) if snapshot is not None else None,
             channel=service.channel(platform),
+            preview=service.report_preview(platform, snapshot),
+            effective=service.effective_settings(platform),
+            mcp_line=f"claude mcp add --transport http contraqctor-runner {service.mcp_url(request)}",
+            worker_memory_gb=service.manager.worker_memory_gb,
             note=NOTES.get(note or ""),
         )
 
@@ -618,7 +716,10 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
         status = service.status(platform)
         return {
             "platform": {"id": platform.id, "name": platform.name},
+            "state": status["state"].text,
             "verdict": views.plain(status["verdict"]),
+            "coverage": status["coverage"].as_json() if status["coverage"] is not None else None,
+            "missing_after_24h": len(status["missing"]),
             "running": status["progress"],
             "last_run": status["last"].as_json() if status["last"] is not None else None,
             "next_run": _time(status["next_run"]),

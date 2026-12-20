@@ -3,14 +3,18 @@
 import datetime
 import json
 import threading
+import time
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from markupsafe import escape
 from service_fakes import PINS, FakeNotifier, FakePopen, cached, cli_output, day, platform, row, snapshot
 
+from qc_runner.config import Config
 from qc_runner.runner_errors import read_runner_errors
 from qc_runner.service.app import Settings, create_app
+from qc_runner.service.runs import LogParser
 
 ORIGIN = {"Origin": "http://testserver"}
 RUN_OUTPUT = cli_output(
@@ -87,7 +91,8 @@ def test_the_status_page_renders(app):
     assert "<h1>VR Foraging</h1>" in html
     assert "3 sessions waiting. No run yet." in html
     assert "Next check" in html and 'Runner image <span class="mono">abc1234</span>' in html
-    assert "Retry failed (0)</button>" in html and "Run now</button>" in html
+    assert "Retry all flagged (0)</button>" in html and "Run now</button>" in html
+    assert "Retry failed" not in html  # runner errors are retried by the back-off; flagged ones by hand
     for session_id in ("s-new", "s-rc", "s-also-new"):
         assert f'<td class="mono">{session_id}</td>' in html
     assert "s-too-old" not in html and '<td class="mono">s-done</td>' not in html
@@ -95,12 +100,27 @@ def test_the_status_page_renders(app):
     assert "No (before 1.0)" in html
     assert "1 session was QC'd by an older runner" in html
     assert "Queue them for re-run" in html
-    assert "Daily report" in html and "At 08:00, one message on the days with a newly failed or newly flagged" in html
+    assert "Daily Teams report" in html
+    assert "Sent at 08:00 only when there are new failures or flagged sessions" in html
     assert "Send a test</button>" in html and "Pause</button>" in html
     assert 'name="events"' not in html and "Flagged sessions" not in html
     assert "Teams notifications: <b>off</b>" in html and "/p/vr-foraging/notifications/on" in html
     assert 'data-watch=""' in html
     assert "#vr-foraging-qc" in html and "nothing sent yet" in html
+    # The headline, the progress bar and the sessions missing after a day.
+    assert '<span class="state running">Catching up.</span>' in html
+    assert "2 of 5 sessions this runner can read are QC'd; 3 left." in html
+    assert "1 cannot be read by this runner" in html
+    missing = html[html.index('id="missing-h"') : html.index('id="report-h"')]
+    assert [line for line in ("s-new", "s-rc", "s-also-new") if f'<td class="mono">{line}</td>' in missing] == [
+        "s-new",
+        "s-rc",
+        "s-also-new",
+    ]
+    assert '<td class="muted">In the queue</td>' in missing and "s-too-old" not in missing
+    # The daily report's preview is the card that would be sent.
+    assert "VR Foraging: daily QC report" in html and 'class="card' in html
+    assert "No run is going: the 1 worker is idle." in html
 
 
 def test_the_page_says_it_is_reading_the_sessions_while_they_load(tmp_path):
@@ -144,7 +164,6 @@ def test_run_now_starts_the_subprocess_and_shows_on_the_pages(app):
     html = app.client.get("/p/vr-foraging?note=started").text
     assert "Run started." in html
     assert 'The last run finished with <span class="warning">1 runner error</span>.' in html
-    assert "Retry failed (1)</button>" in html
     assert f'<a href="/p/vr-foraging/runs/{run.id}">' in html
     assert '<td class="error">1 runner error, started by hand</td>' in html
 
@@ -286,7 +305,11 @@ def test_the_backlog_page_pages(tmp_path):
     rows = [row(f"s{index:03d}", "1.3.2", day(1) + datetime.timedelta(minutes=index)) for index in range(120)]
     app = App(tmp_path, rows=rows, cache=[])
     status = app.client.get("/p/vr-foraging").text
-    assert status.count('<td class="mono">s') == 50
+    backlog = status[status.index('id="backlog-h"') : status.index('id="versions-h"')]
+    assert backlog.count('<td class="mono">s') == 50
+    # The same sessions, acquired days ago, are also missing after 24 hours: the newest 50 are listed there.
+    missing = status[status.index('id="missing-h"') : status.index('id="report-h"')]
+    assert missing.count('<td class="mono">s') == 50 and "And 70 more." in missing
     assert '<a href="/p/vr-foraging/backlog">Show all 120</a>' in status
     first = app.client.get("/p/vr-foraging/backlog").text
     assert "120 sessions waiting." in first and "Showing 1 to 100." in first and "Page 1 of 2" in first
@@ -315,10 +338,12 @@ def test_api_shapes(app):
 
     status = app.client.get("/api/p/vr-foraging/status").json()
     assert set(status) == {
-        "platform", "verdict", "running", "last_run", "next_run", "last_checked", "backlog", "retry_ids", "stats",
-        "pins", "paused_since",
+        "platform", "state", "verdict", "coverage", "missing_after_24h", "running", "last_run", "next_run",
+        "last_checked", "backlog", "retry_ids", "stats", "pins", "paused_since",
     }  # fmt: skip
     assert status["platform"] == {"id": "vr-foraging", "name": "VR Foraging"}
+    assert status["state"] == "Catching up" and status["missing_after_24h"] == 3
+    assert status["coverage"] == {"sessions": 6, "readable": 5, "done": 2, "unreadable": 1}
     assert status["verdict"] == "3 sessions waiting. The last run finished with 1 runner error."
     assert status["running"] is None and status["retry_ids"] == ["s2"]
     assert status["backlog"] == {"sessions": 3}
@@ -512,3 +537,173 @@ def test_the_flagged_retries_need_the_form_token_and_same_origin(tmp_path):
         assert app.client.post(path, data={}, headers=ORIGIN).status_code == 403
         assert app.post(path, headers={"origin": "https://evil.example"}).status_code == 403
     assert app.popen.calls == []
+
+
+SECTIONS = (
+    "Workers",
+    "Missing after 24 hours",
+    "Flagged sessions",
+    "Daily Teams report",
+    "Recent runs",
+    "Backlog",
+    "Versions",
+    "Settings",
+)
+
+
+def test_status_sections_present(tmp_path):
+    app = App(tmp_path)
+    _write_runner_errors(app, {"s-new": (4, True)})
+    html = app.client.get("/p/vr-foraging").text
+    missing = html[html.index('id="missing-h"') : html.index('id="flagged-h"')]
+    assert '<td class="error">Runner error: could not process the session</td>' in missing  # s-new, flagged
+    headings = [heading for heading in SECTIONS if f">{heading}</h2>" in html]
+    assert headings == list(SECTIONS)
+    assert sorted(headings, key=lambda heading: html.index(f">{heading}</h2>")) == list(SECTIONS)
+    assert '<form method="post" action="/p/vr-foraging/pause">' in html
+    assert '<form method="post" action="/p/vr-foraging/flagged/retry">' in html
+    assert "Retry all flagged (1)</button>" in html and "Run now</button>" in html
+    # One platform per deployment: no platform switcher; the header links the viewer.
+    assert "<select" not in html and ">Open the viewer</a>" in html
+    # No flagged session: no section.
+    _write_runner_errors(app, {})
+    assert "Flagged sessions" not in app.client.get("/p/vr-foraging").text
+
+
+def test_settings_hide_secrets(tmp_path, monkeypatch):
+    secret = "https://example.invalid/workflows/hook?sig=SYNTHETIC-SECRET-0123"
+    monkeypatch.setenv("QC_RUNNER_TEAMS_WEBHOOK", secret)
+    monkeypatch.setenv("AWS_PROFILE", "SyntheticProfile")
+    test_platform = platform(tmp_path)
+    app = create_app(
+        Settings(
+            data_dir=tmp_path / "data",
+            scheduler=False,
+            timezone="UTC",
+            allowed_hosts=("testserver",),
+            config=Config(webhook_set=True, interval_minutes=15),
+        ),
+        platforms={test_platform.id: test_platform},
+        loader=lambda p: snapshot(_rows(), _cache()),
+        popen=FakePopen(RUN_OUTPUT),
+        lock_check=lambda p: None,
+        pins=lambda p: PINS,
+    )
+    client = TestClient(app, follow_redirects=False)
+    app.state.service.snapshots.load(test_platform.id)
+    html = client.get("/p/vr-foraging").text
+    settings = html[html.index('id="settings-h"') :]
+    assert '<dt class="mono">QC_RUNNER_TEAMS_WEBHOOK</dt>\n    <dd><span class="mono val">set</span>' in settings
+    assert "Send a test</button>" in html
+    # The query is not a secret: it is shown, as JSON.
+    query = json.dumps(test_platform.query_filter, separators=(",", ":"))
+    assert str(escape(query)) in settings
+    assert "QC_RUNNER_REPORT_TIME" in settings and "08:00[America/Los_Angeles]" in settings
+    assert "SyntheticProfile" in settings
+    for path in ("/p/vr-foraging", "/api/p/vr-foraging/status", "/api/p/vr-foraging/runs"):
+        text = client.get(path).text
+        assert secret not in text and "SYNTHETIC-SECRET" not in text
+
+
+@pytest.mark.parametrize(
+    ("public_url", "base", "line"),
+    [
+        (
+            "https://host/qc-runner",
+            "/qc-runner",
+            "claude mcp add --transport http contraqctor-runner https://host/qc-runner/mcp",
+        ),
+        (None, "", "claude mcp add --transport http contraqctor-runner http://testserver/mcp"),
+    ],
+)
+def test_mcp_line_uses_public_url(tmp_path, public_url, base, line):
+    test_platform = platform(tmp_path)
+    app = create_app(
+        Settings(
+            data_dir=tmp_path / "data",
+            scheduler=False,
+            timezone="UTC",
+            allowed_hosts=("testserver",),
+            public_url=public_url,
+            base_path=base,
+        ),
+        platforms={test_platform.id: test_platform},
+        loader=lambda p: snapshot(_rows(), _cache()),
+        popen=FakePopen(RUN_OUTPUT),
+        lock_check=lambda p: None,
+        notifiers={test_platform.id: FakeNotifier()},
+        pins=lambda p: PINS,
+    )
+    html = TestClient(app, follow_redirects=False).get(f"{base}/p/vr-foraging").text
+    assert f'<code class="code mono">{line}</code>' in html
+
+
+class _HeldProcess:
+    """A ``qc-runner run`` that logs ``lines`` and then waits for ``gate`` before it ends."""
+
+    pid = 4243
+
+    def __init__(self, lines: list[str], gate: threading.Event, fed: threading.Event):
+        self.stdout = self._read(lines, gate, fed)
+
+    @staticmethod
+    def _read(lines, gate, fed):
+        yield from lines
+        fed.set()
+        gate.wait(10)
+
+    def poll(self):
+        return None
+
+    def kill(self) -> None:
+        pass
+
+    def terminate(self) -> None:
+        pass
+
+    def wait(self, timeout: float | None = None) -> int:
+        return 0
+
+
+def test_workers_rows_from_active_run(tmp_path):
+    gate, fed = threading.Event(), threading.Event()
+    lines = cli_output(
+        "3 sessions pending (3 in the table, 0 already processed); processing 3.",
+        "started s-worker-a",
+        "started s-worker-b",
+    )
+    app = App(tmp_path, popen=lambda command, **kwargs: _HeldProcess(lines, gate, fed))
+    try:
+        assert app.post("/p/vr-foraging/run").status_code == 303
+        assert fed.wait(10)
+        deadline = time.monotonic() + 10
+        while (
+            len([w for w in (app.service.manager.progress("vr-foraging") or {}).get("workers", []) if w["session_id"]])
+            < 2
+        ):
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        html = app.client.get("/p/vr-foraging").text
+        workers = html[html.index('id="workers-h"') : html.index('id="missing-h"')]
+        assert workers.count("<tr>") == 3  # the header row and one row per worker
+        assert '<td class="mono">s-worker-a</td>' in workers and '<td class="mono">s-worker-b</td>' in workers
+        status = app.client.get("/api/p/vr-foraging/status").json()
+        assert [w["session_id"] for w in status["running"]["workers"]] == ["s-worker-a", "s-worker-b"]
+    finally:
+        gate.set()
+        app.service.manager.wait(1, 10)
+
+
+def test_a_finished_session_frees_its_worker_and_keeps_its_peak():
+    parser = LogParser()
+    for line in cli_output(
+        "started s-a",
+        "started s-b",
+        "s-a passed passed=3 failed=0 warning=0 skipped=0 error=0 seconds=12.0 peak_rss_mb=610",
+        "started s-c",
+        "s-b runner-error: stopped at 1.25 GB; its error results are not cached. seconds=30.0 peak_rss_mb=1300",
+    ):
+        parser.feed(line)
+    rows = [(w.slot, w.session_id, w.last_peak_mb) for w in parser.workers]
+    assert rows == [(1, "s-c", 610), (2, None, 1300)]
+    assert parser.peak_mb == 1300 and parser.done == 2
