@@ -17,7 +17,8 @@ public sealed class AgentOptions
 
     public string Model { get; init; } = Sonnet;
 
-    public string BaseUrl { get; init; } = "https://api.anthropic.com";
+    /// <summary>Where the key and the conversation go: fixed, so no setting can send the key anywhere else.</summary>
+    public const string BaseUrl = "https://api.anthropic.com";
 
     /// <summary>The most model calls one run may make (each tool round is one).</summary>
     public int MaxSteps { get; init; } = 15;
@@ -54,7 +55,7 @@ public sealed class BrowserAnthropicAgent : IAgentSource
         this.view = view;
         this.options = options;
         this.today = today ?? (() => DateOnly.FromDateTime(DateTime.Now));
-        client = new AnthropicMessagesClient(handler ?? new HttpClientHandler(), options.ApiKey, options.BaseUrl, options.MaxRetries);
+        client = new AnthropicMessagesClient(handler ?? new HttpClientHandler(), options.ApiKey, AgentOptions.BaseUrl, options.MaxRetries);
     }
 
     /// <summary>How long to wait before a retry; tests make it instant.</summary>

@@ -44,6 +44,13 @@ public class BrowserAnthropicAgentTests
         Assert.Equal(["claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5-5"], AgentOptions.AllowedModels);
 
     [Fact]
+    public void TheKeyCanOnlyGoToAnthropic()
+    {
+        const string baseUrl = AgentOptions.BaseUrl; // a constant: no option can point the key elsewhere
+        Assert.Equal("https://api.anthropic.com", baseUrl);
+    }
+
+    [Fact]
     public void RefusesOtherModelsAndAMissingKey()
     {
         Assert.Throws<ArgumentException>(() => Create("claude-fable-5-2"));

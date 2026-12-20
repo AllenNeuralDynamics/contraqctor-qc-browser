@@ -13,8 +13,10 @@ public sealed record SqlCheck(string? Statement, string? Problem)
 /// Decides whether SQL the agent wrote may run against the QC cache. Only one <c>SELECT</c> or <c>WITH</c> query over
 /// the cache's views is allowed: no other statement, no statement keyword anywhere (<c>COPY</c>, <c>ATTACH</c>,
 /// <c>INSTALL</c>, <c>LOAD</c>, <c>PRAGMA</c>, <c>SET</c>, <c>CREATE</c>, <c>INSERT</c>, <c>UPDATE</c>, <c>DELETE</c>,
-/// <c>DROP</c>, <c>ALTER</c>, <c>EXPORT</c> and a few more), and no reading of files (the <c>read_*</c> functions, or a
-/// quoted file name after <c>FROM</c> or <c>JOIN</c>). Text inside string literals and quoted names is data, so a filter
+/// <c>DROP</c>, <c>ALTER</c>, <c>EXPORT</c> and a few more), no function that reads files, runs SQL text or exposes the
+/// engine (<c>read_*</c>, <c>duckdb_*</c>, <c>pragma_*</c>, <c>getenv</c>, <c>current_setting</c>, …), and nothing but
+/// the views, the statement's CTEs, subqueries and value-making table functions where a table goes (an allowlist: DuckDB
+/// opens files and URLs named there). Text inside string literals and quoted names is data, so a filter
 /// such as <c>message ILIKE '%drop%'</c> is fine. What cannot be read with certainty (an unterminated string or comment,
 /// <c>$</c> parameters or dollar-quoted strings) is refused.
 /// </summary>
@@ -33,7 +35,7 @@ public static class ReadOnlySql
     private static readonly HashSet<string> FileFunctions = new(StringComparer.OrdinalIgnoreCase)
     {
         "parquet_scan", "parquet_metadata", "parquet_schema", "parquet_file_metadata", "parquet_kv_metadata",
-        "glob", "sniff_csv", "query", "query_table", "iceberg_scan", "delta_scan", "getenv",
+        "glob", "sniff_csv", "query", "query_table", "iceberg_scan", "delta_scan", "getenv", "current_setting", "which_secret",
     };
 
     private enum Kind { Word, QuotedName, String, Symbol }
@@ -70,16 +72,168 @@ public static class ReadOnlySql
                 return Reject($"`{token.Text.ToUpperInvariant()}` is not allowed; queries are read-only.");
 
             var next = i + 1 < tokens.Count ? tokens[i + 1] : default;
-            if (token.Kind is Kind.Word or Kind.QuotedName && next is { Kind: Kind.Symbol, Text: "(" }
-                && (token.Text.StartsWith("read_", StringComparison.OrdinalIgnoreCase) || FileFunctions.Contains(token.Text)))
-                return Reject($"`{token.Text}` reads files or runs other SQL; query the views sessions, results and metrics instead.");
-
-            if (token.Kind == Kind.Word && next.Kind == Kind.String
-                && (token.Text.Equals("FROM", StringComparison.OrdinalIgnoreCase) || token.Text.Equals("JOIN", StringComparison.OrdinalIgnoreCase)))
-                return Reject("reading a file by name is not allowed; query the views sessions, results and metrics instead.");
+            if (token.Kind is Kind.Word or Kind.QuotedName && next is { Kind: Kind.Symbol, Text: "(" } && IsBlockedFunction(token.Text))
+                return Reject($"`{token.Text}` reads files, runs other SQL or exposes the engine; query the views sessions, results and metrics instead.");
         }
 
-        return new SqlCheck(statement, null);
+        return CheckTables(tokens) is { } tableProblem ? Reject(tableProblem) : new SqlCheck(statement, null);
+    }
+
+    private static bool IsBlockedFunction(string name) =>
+        FileFunctions.Contains(name)
+        || name.StartsWith("read_", StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith("duckdb_", StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith("pragma_", StringComparison.OrdinalIgnoreCase);
+
+    // ---- table references --------------------------------------------------------------------------------------
+
+    private static readonly HashSet<string> Views = new(StringComparer.OrdinalIgnoreCase) { "sessions", "results", "metrics" };
+
+    // table functions that only make values, never read anything
+    private static readonly HashSet<string> ValueTableFunctions = new(StringComparer.OrdinalIgnoreCase) { "unnest", "range", "generate_series" };
+
+    // keywords that end a FROM list (its commas no longer separate tables)
+    private static readonly HashSet<string> EndOfFrom = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "WHERE", "GROUP", "HAVING", "QUALIFY", "WINDOW", "ORDER", "LIMIT", "OFFSET", "UNION", "INTERSECT", "EXCEPT", "SELECT", "FETCH",
+    };
+
+    private static bool Is(Token t, string word) => t.Kind == Kind.Word && t.Text.Equals(word, StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsSymbol(Token t, string symbol) => t.Kind == Kind.Symbol && t.Text == symbol;
+
+    /// <summary>
+    /// Every table reference (after FROM, JOIN or TABLE, or after a comma in a FROM list) must name one of the views or a
+    /// CTE of the statement, unqualified, or be a subquery or one of the value-making table functions. DuckDB opens
+    /// files and URLs named in table position (a string, or a quoted name such as <c>"data.csv"</c>), so nothing else
+    /// may stand there.
+    /// </summary>
+    private static string? CheckTables(List<Token> tokens)
+    {
+        var ctes = CteNames(tokens);
+        if (ctes.FirstOrDefault(n => n.IndexOfAny(['.', '/', ':', '\\']) >= 0) is { } odd)
+            return $"`{odd}` cannot name a table (a name with `.`, `/`, `:` or `\\`).";
+
+        // one FROM-list state per parenthesis level
+        var inFrom = new Stack<bool>();
+        inFrom.Push(false);
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            var t = tokens[i];
+            var tablePosition = false;
+            if (IsSymbol(t, "("))
+            {
+                inFrom.Push(false);
+                continue;
+            }
+            if (IsSymbol(t, ")"))
+            {
+                if (inFrom.Count > 1) inFrom.Pop();
+                continue;
+            }
+            if (Is(t, "FROM"))
+            {
+                inFrom.Pop();
+                inFrom.Push(true);
+                tablePosition = true;
+            }
+            else if (Is(t, "JOIN") || Is(t, "TABLE")) tablePosition = true;
+            else if (IsSymbol(t, ",") && inFrom.Peek()) tablePosition = true;
+            else if (t.Kind == Kind.Word && EndOfFrom.Contains(t.Text))
+            {
+                inFrom.Pop();
+                inFrom.Push(false);
+            }
+
+            if (tablePosition && TableReference(tokens, i + 1, ctes) is { } problem) return problem;
+        }
+        return null;
+    }
+
+    /// <summary>Why the table reference starting at <paramref name="at"/> is not allowed, or null when it is.</summary>
+    private static string? TableReference(List<Token> tokens, int at, HashSet<string> ctes)
+    {
+        Token Get(int k) => k < tokens.Count ? tokens[k] : default;
+        while (Is(Get(at), "LATERAL")) at++;
+        var t = Get(at);
+        var next = Get(at + 1);
+
+        if (IsSymbol(t, "("))
+        {
+            // a subquery; its own tables are checked like any others
+            var inner = at + 1;
+            while (IsSymbol(Get(inner), "(")) inner++;
+            return Is(Get(inner), "SELECT") || Is(Get(inner), "WITH")
+                ? null
+                : "only the views sessions, results and metrics, CTEs and (SELECT …) subqueries may be used as a table.";
+        }
+
+        if (t.Kind is Kind.Word or Kind.QuotedName)
+        {
+            if (IsSymbol(next, "("))
+            {
+                return t.Kind == Kind.Word && ValueTableFunctions.Contains(t.Text)
+                    ? null
+                    : $"`{t.Text}(…)` cannot be used as a table; query the views sessions, results and metrics.";
+            }
+            if (IsSymbol(next, "."))
+                return $"`{t.Text}.…` cannot be used as a table; use the views sessions, results and metrics without a schema.";
+            if (t.Text.IndexOfAny(['.', '/', ':', '\\']) < 0 && (Views.Contains(t.Text) || ctes.Contains(t.Text)))
+                return null;
+            return $"`{t.Text}` is not a table here; query the views sessions, results and metrics (or a CTE).";
+        }
+
+        return t.Kind == Kind.String
+            ? "a quoted file name cannot be used as a table; query the views sessions, results and metrics."
+            : "only the views sessions, results and metrics, CTEs and (SELECT …) subqueries may be used as a table.";
+    }
+
+    /// <summary>
+    /// The names the statement's WITH clauses define. Each WITH is followed, at its own parenthesis level, by
+    /// <c>name [(columns)] AS [[NOT] MATERIALIZED] ( … )</c>, separated by commas; anything else ends the list.
+    /// </summary>
+    private static HashSet<string> CteNames(List<Token> tokens)
+    {
+        Token Get(int k) => k < tokens.Count ? tokens[k] : default;
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            if (!Is(tokens[i], "WITH")) continue;
+            var k = i + 1;
+            if (Is(Get(k), "RECURSIVE")) k++;
+            while (true)
+            {
+                var name = Get(k);
+                if (name.Kind is not (Kind.Word or Kind.QuotedName)) break;
+                k++;
+                if (IsSymbol(Get(k), "("))
+                {
+                    // a column list: names and commas only
+                    k++;
+                    while (Get(k).Kind is Kind.Word or Kind.QuotedName || IsSymbol(Get(k), ",")) k++;
+                    if (!IsSymbol(Get(k), ")")) break;
+                    k++;
+                }
+                if (!Is(Get(k), "AS")) break;
+                k++;
+                if (Is(Get(k), "NOT")) k++;
+                if (Is(Get(k), "MATERIALIZED")) k++;
+                if (!IsSymbol(Get(k), "(")) break;
+                names.Add(name.Text);
+
+                // skip the CTE's body to its closing parenthesis
+                var depth = 0;
+                for (; k < tokens.Count; k++)
+                {
+                    if (IsSymbol(tokens[k], "(")) depth++;
+                    else if (IsSymbol(tokens[k], ")") && --depth == 0) break;
+                }
+                k++;
+                if (!IsSymbol(Get(k), ",")) break;
+                k++;
+            }
+        }
+        return names;
     }
 
     /// <summary>The query that runs: <paramref name="statement"/> capped at one row more than <see cref="MaxRows"/>, so a cut can be told.</summary>
