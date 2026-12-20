@@ -63,7 +63,6 @@ public sealed class AgentService(AppState state, CacheClient cache, ResultsClien
     public static string ModelLabel(string model) => model switch
     {
         AgentOptions.Haiku => "haiku 5.5",
-        AgentOptions.Opus => "opus 5.5",
         _ => "sonnet 5.5",
     };
 
@@ -79,7 +78,7 @@ public sealed class AgentService(AppState state, CacheClient cache, ResultsClien
             {
                 ApiKey = string.IsNullOrWhiteSpace(stored.Key) ? null : stored.Key;
                 RememberKey = stored.Remember;
-                if (stored.Model is { } model && AgentOptions.AllowedModels.Contains(model)) Model = model;
+                Model = AgentOptions.AllowedOrDefault(stored.Model);
             }
         }
         catch (JSException)

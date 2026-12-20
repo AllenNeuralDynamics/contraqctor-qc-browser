@@ -51,17 +51,28 @@ describe('the chat', () => {
 
   // ---- settings ------------------------------------------------------------------------------------------------
 
-  it('asks for a key first, and offers sonnet, haiku and opus', async () => {
+  it('asks for a key first, and offers sonnet and haiku only', async () => {
     await openPanel();
     await app.page.waitForSelector('.agent-settings');
     assert.equal((await app.page.$$('.agent textarea')).length, 0, 'no chat until there is a key');
     assert.match(await app.page.textContent('.agent > footer'), /Add your Anthropic API key/);
     const labels = await app.page.$$eval('.agent-settings .models label', ls => ls.map(l => l.textContent.replace(/\s+/g, ' ').trim()));
-    assert.equal(labels.length, 3);
+    assert.equal(labels.length, 2);
     assert.match(labels[0], /sonnet 5\.5/);
     assert.match(labels[1], /haiku 5\.5/);
-    assert.match(labels[2], /opus 5\.5/);
+    assert.doesNotMatch(await app.page.textContent('.agent-settings'), /opus/i);
     assert.match(await app.page.textContent('.agent-settings'), /only to api\.anthropic\.com/);
+  });
+
+  it('a saved model that is no longer offered (opus) falls back to sonnet', async () => {
+    await app.page.evaluate(() => localStorage.setItem('contraqctor-qc.agent.model', 'claude-opus-5-5'));
+    await app.page.reload();
+    await app.page.waitForSelector('table.matrix', { timeout: 90000 });
+    await openPanel();
+    await app.page.waitForSelector('.agent-settings');
+    assert.equal(await app.page.isChecked('.agent-settings label:has-text("sonnet") input[type=radio]'), true);
+    await saveKey();
+    assert.match(await app.page.textContent('.agent > header .model'), /sonnet 5\.5/);
   });
 
   it('keeps the key in sessionStorage by default, the model in localStorage, and forgets the key', async () => {

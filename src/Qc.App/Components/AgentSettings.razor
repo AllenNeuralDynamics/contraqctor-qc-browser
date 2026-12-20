@@ -62,8 +62,7 @@
     private static string Note(string id) => id switch
     {
         AgentOptions.Sonnet => "default: capable and quick",
-        AgentOptions.Haiku => "fastest and cheapest",
-        _ => "most capable, slower and dearer",
+        _ => "fastest and cheapest",
     };
 
     private async Task SaveAsync()

@@ -40,8 +40,21 @@ public class BrowserAnthropicAgentTests
     }
 
     [Fact]
-    public void OffersSonnetHaikuAndOpus() =>
-        Assert.Equal(["claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5-5"], AgentOptions.AllowedModels);
+    public void OffersSonnetAndHaikuOnly() =>
+        Assert.Equal(["claude-sonnet-5-5", "claude-haiku-5-5"], AgentOptions.AllowedModels);
+
+    [Theory]
+    [InlineData("claude-haiku-5-5", "claude-haiku-5-5")]
+    [InlineData("claude-sonnet-5-5", "claude-sonnet-5-5")]
+    [InlineData("claude-opus-5-5", "claude-sonnet-5-5")]
+    [InlineData("something-else", "claude-sonnet-5-5")]
+    [InlineData(null, "claude-sonnet-5-5")]
+    public void ASavedModelThatIsNoLongerAllowedFallsBackToSonnet(string? saved, string used) =>
+        Assert.Equal(used, AgentOptions.AllowedOrDefault(saved));
+
+    [Fact]
+    public void OpusIsRefused() =>
+        Assert.Throws<ArgumentException>(() => Create("claude-opus-5-5"));
 
     [Fact]
     public void TheKeyCanOnlyGoToAnthropic()

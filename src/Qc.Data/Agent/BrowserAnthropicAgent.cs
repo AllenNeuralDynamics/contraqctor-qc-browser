@@ -8,10 +8,15 @@ public sealed class AgentOptions
 {
     public const string Sonnet = "claude-sonnet-5-5";
     public const string Haiku = "claude-haiku-5-5";
-    public const string Opus = "claude-opus-5-5";
 
     /// <summary>The only models the agent may use.</summary>
-    public static readonly IReadOnlyList<string> AllowedModels = [Sonnet, Haiku, Opus];
+    public static readonly IReadOnlyList<string> AllowedModels = [Sonnet, Haiku];
+
+    /// <summary>
+    /// The model to use for a saved setting: the setting when it is allowed, else Sonnet (for example a model saved by
+    /// an earlier version that is no longer offered).
+    /// </summary>
+    public static string AllowedOrDefault(string? model) => model is not null && AllowedModels.Contains(model) ? model : Sonnet;
 
     public string ApiKey { get; init; } = "";
 

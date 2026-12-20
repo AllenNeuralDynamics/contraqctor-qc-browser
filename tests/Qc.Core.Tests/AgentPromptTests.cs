@@ -35,12 +35,45 @@ public class AgentPromptTests
                  {
                      "run_id", "session_id", "asset_name", "location", "created", "contract_name", "contract_version",
                      "contraqctor_version", "passed", "failed", "warning", "skipped", "error", "subject_id", "session_name",
-                     "computer_name", "key", "group", "suite", "test", "instance", "status", "message", "name", "value",
+                     "computer_name", "experimenter", "key", "group", "suite", "test", "instance", "status", "message", "name", "value",
                      "unit", "min", "max",
                  })
         {
             Assert.Contains($"`{column}`", prompt);
         }
+    }
+
+    [Fact]
+    public void TheCacheComesBeforeTheRawResults()
+    {
+        var prompt = AgentPrompt.System();
+        Assert.Contains("Always start with the cache: query_cache first", prompt);
+        Assert.Contains("Only then read the raw QC results of specific sessions with get_session_results", prompt);
+    }
+
+    [Fact]
+    public void NothingIsInferredFromSessionNames()
+    {
+        var prompt = AgentPrompt.System();
+        Assert.Contains("Never infer anything (subject, date, rig, experimenter) from a session id, asset name or session name", prompt);
+        Assert.Contains("When they are null, the value is unknown: say so rather than guessing.", prompt);
+    }
+
+    [Theory]
+    [InlineData("`range`")]
+    [InlineData("`experimenters`")]
+    [InlineData("`sessions`")]
+    [InlineData("`7d`")]
+    public void TheNewShowViewFiltersAreDescribed(string text) => Assert.Contains(text, AgentPrompt.System());
+
+    [Fact]
+    public void TheViewContextDescribesThePresetExperimentersAndSessions()
+    {
+        var query = MatrixQuery.Default with { Range = DateRange.LastWeek, Experimenters = ["Ada Example"], Sessions = ["s1"] };
+        var text = AgentPrompt.ViewContext(query, new DateOnly(2026, 12, 19));
+        Assert.Contains("date range last week (range 7d: 2026-12-13 to 2026-12-19)", text);
+        Assert.Contains("experimenters Ada Example", text);
+        Assert.Contains("sessions s1", text);
     }
 
     [Fact]
