@@ -52,6 +52,17 @@ describe('cross-session matrix', () => {
     await context.close();
   });
 
+  it('shows the tip when a cell link gets keyboard focus, and hides it when focus leaves', async () => {
+    const { page, context } = await openApp(browser, ROOT);
+    await page.focus(`tr.check[data-key="${REGISTER}"] td.cell >> nth=1 >> a`);
+    const tip = page.locator('#cell-tip');
+    await tip.waitFor({ state: 'visible' });
+    assert.match(await tip.innerText(), /^passed/);
+    await page.evaluate(() => document.activeElement.blur());
+    await tip.waitFor({ state: 'hidden' });
+    await context.close();
+  });
+
   it('filtering one rig keeps only its sessions, and the address keeps the filter after a reload', async () => {
     const { page, context } = await openApp(browser, ROOT);
     await page.click('.filters .rigs button:has-text("rig-a")');
