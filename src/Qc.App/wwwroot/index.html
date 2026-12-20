@@ -4,7 +4,10 @@
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>contraqctor QC</title>
+    <title>contraqctor viewer</title>
+    <meta name="application-name" content="contraqctor viewer" />
+    <meta name="description" content="contraqctor viewer: browse contraqctor QC results across sessions, rigs and days." />
+    <meta name="theme-color" content="#141d28" />
     <base href="/" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -22,16 +25,17 @@
 
 <body>
     <div id="app">
-        <!-- Shown while the app downloads; Blazor sets --blazor-load-percentage(-text) as it goes. -->
-        <div class="boot" role="status" aria-label="Loading contraqctor QC">
-            <div class="boot-mark">contraqctor QC<span class="slash">/</span></div>
-            <div class="boot-bar"><span></span></div>
-            <div class="boot-text">Loading <span class="boot-pct"></span></div>
+        <!-- Shown while the app downloads, and gone once it renders (Blazor replaces #app's content). Blazor sets
+             --blazor-load-percentage(-text) on <html> as it goes; until then the bar drifts slowly. -->
+        <div class="boot" role="status" aria-live="polite" aria-label="Loading contraqctor viewer">
+            <div class="boot-mark" aria-hidden="true">contraqctor viewer<span class="slash">/</span></div>
+            <div class="boot-bar" aria-hidden="true"><span></span></div>
+            <div class="boot-text" aria-hidden="true">Loading <span class="boot-pct"></span></div>
         </div>
     </div>
 
     <div id="blazor-error-ui">
-        Something went wrong in contraqctor QC.
+        Something went wrong in contraqctor viewer.
         <a href="." class="reload">Reload</a>
         <span class="dismiss">&#x1F5D9;</span>
     </div>

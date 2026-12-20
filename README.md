@@ -3,16 +3,16 @@
 Browse [contraqctor](https://github.com/AllenNeuralDynamics/contraqctor) QC results across sessions: which tests fail
 often, and on which rigs and days.
 
-- **Browser** (`src/`): a static Blazor WebAssembly app published to GitHub Pages. It reads the QC cache and each
+- **contraqctor viewer** (`src/`): a static Blazor WebAssembly app published to GitHub Pages. It reads the QC cache and each
   session's results folder (`<asset name>/results.json` and `<asset name>/assets/`) straight from S3.
 - **Runner** (`runner/`): a Docker image that finds raw sessions without QC, runs their pipeline's QC, writes the
   results to `s3://aind-scratch-data/vr-foraging/contraqctor-qc/` and appends them to the cache.
 
 The two never talk to each other; S3 is the only interface.
 
-## Browser
+## contraqctor viewer
 
-A .NET 10 Blazor WebAssembly app (`QcBrowser.slnx`): `src/Qc.Core` (models and logic, no IO), `src/Qc.Data` (reading
+The viewer is a .NET 10 Blazor WebAssembly app (`QcBrowser.slnx`): `src/Qc.Core` (models and logic, no IO), `src/Qc.Data` (reading
 the cache and results), `src/Qc.App` (the UI), with xUnit tests in `tests/`. It reads from the `DataRoot` set in
 `src/Qc.App/wwwroot/appsettings.json` (`https://aind-scratch-data.s3.amazonaws.com/vr-foraging/contraqctor-qc/`).
 A session's results folder is the `location` column of the cache's `sessions` table, relative to that root: `<asset
@@ -50,7 +50,7 @@ Every push to `main` publishes the app to GitHub Pages
 
 ## Runner
 
-The runner produces the QC results the browser reads. Each pass reads the session table, leaves out the sessions
+The runner produces the QC results the viewer reads. Each pass reads the session table, leaves out the sessions
 already in the cache at `<output>/cache`, runs a contraqctor QC pipeline on each remaining raw session (read through a
 mount of its raw bucket), writes `results.json` and `assets/` directly into `<output>/<asset name>/` (the cache row's
 `location` is `<asset name>`), and appends the results to the cache every `--batch-size` sessions. A session that fails QC is still a processed session; a session the runner could not process
