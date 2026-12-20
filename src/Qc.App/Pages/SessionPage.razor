@@ -108,17 +108,17 @@
                     @for (var i = 0; i < parts.Count; i++)
                     {
                         var (status, text) = parts[i];
-                        <span class="s-@status">@text</span>@(i < parts.Count - 1 ? ", " : "")
+                        <span class="s-@MatrixDisplay.Name(status)"><Glyph Status="status" /> @text</span>@(i < parts.Count - 1 ? ", " : "")
                     }
                 </p>
             }
             else if (counts.Skipped == 0)
             {
-                <p class="verdict all-passed">All @Plural(file.Results.Count, "check", "checks") passed</p>
+                <p class="verdict all-passed"><span class="s-passed"><Glyph Status="QcStatus.Passed" /></span> All @Plural(file.Results.Count, "check", "checks") passed</p>
             }
             else
             {
-                <p class="verdict all-passed">No problems: @counts.Passed passed and @counts.Skipped skipped</p>
+                <p class="verdict all-passed">No problems: <Glyph Status="QcStatus.Passed" /> @counts.Passed passed and <Glyph Status="QcStatus.Skipped" /> @counts.Skipped skipped</p>
             }
             <div class="sub result-filter">
                 <span class="streams">@Streams()</span>
@@ -189,13 +189,28 @@
     private void SetHidePassed(bool hide) =>
         Navigation.NavigateTo(Navigation.GetUriWithQueryParameter("passed", hide ? null : "show"), new NavigationOptions { ReplaceHistoryEntry = true });
 
-    private static string ShowText(int passed, int skipped, bool nothingElse) =>
-        nothingElse ? "Show them" : (passed, skipped) switch
+    // "Show 6 passed and 1 skipped", each count after its glyph
+    private static RenderFragment ShowText(int passed, int skipped, bool nothingElse) =>
+        @<text>@if (nothingElse)
         {
-            (> 0, > 0) => $"Show {passed} passed and {skipped} skipped",
-            (> 0, _) => $"Show {passed} passed",
-            _ => $"Show {skipped} skipped",
-        };
+            @("Show them")
+        }
+        else
+        {
+            @("Show ")
+            @if (passed > 0)
+            {
+                <Glyph Status="QcStatus.Passed" />@($" {passed} passed")
+            }
+            @if (passed > 0 && skipped > 0)
+            {
+                @(" and ")
+            }
+            @if (skipped > 0)
+            {
+                <Glyph Status="QcStatus.Skipped" />@($" {skipped} skipped")
+            }
+        }</text>;
 
     private string? loaded;
     private SessionColumn? column;
@@ -258,12 +273,12 @@
     private static string Plural(int n, string one, string many) => $"{n} {(n == 1 ? one : many)}";
 
     // the problems by severity: errors, then failed, then warnings
-    private static List<(string Status, string Text)> ProblemParts(Summary s)
+    private static List<(QcStatus Status, string Text)> ProblemParts(Summary s)
     {
-        var parts = new List<(string, string)>();
-        if (s.Error > 0) parts.Add(("error", Plural(s.Error, "error", "errors")));
-        if (s.Failed > 0) parts.Add(("failed", $"{s.Failed} failed"));
-        if (s.Warning > 0) parts.Add(("warning", Plural(s.Warning, "warning", "warnings")));
+        var parts = new List<(QcStatus, string)>();
+        if (s.Error > 0) parts.Add((QcStatus.Error, Plural(s.Error, "error", "errors")));
+        if (s.Failed > 0) parts.Add((QcStatus.Failed, $"{s.Failed} failed"));
+        if (s.Warning > 0) parts.Add((QcStatus.Warning, Plural(s.Warning, "warning", "warnings")));
         return parts;
     }
 
@@ -279,7 +294,21 @@
 
     private static string GroupName(string group) => group == ResultDisplay.NoGroup ? "No group" : Readable.Group(group);
 
-    // a group's header names only its problems
-    private static string GroupCounts(Summary s) =>
-        string.Join(", ", ProblemParts(s).Select(p => p.Text));
+    // a group's header names only its problems, each after its glyph; a group without problems shows a quiet check
+    private static RenderFragment GroupCounts(Summary s)
+    {
+        var parts = ProblemParts(s);
+        return @<text>@if (parts.Count == 0)
+        {
+            <span class="s-passed" title="No problems"><Glyph Status="QcStatus.Passed" /><span class="sr-only">No problems</span></span>
+        }
+        else
+        {
+            @for (var i = 0; i < parts.Count; i++)
+            {
+                var (status, text) = parts[i];
+                <span class="s-@MatrixDisplay.Name(status)"><Glyph Status="status" /> @text</span>@(i < parts.Count - 1 ? ", " : "")
+            }
+        }</text>;
+    }
 }

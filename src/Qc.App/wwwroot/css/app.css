@@ -10,11 +10,13 @@
     --faint: #9aa0a4;
     --rule: #e2e4e1;
     --hover: #eceeeb;
-    --failed: #c8372d;
+    /* status colours: each reads at least 4.5:1 (WCAG AA) on the paper and on a hovered row; the glyph carries the
+       status too (✕ failed, ‼ error, ! warning, ✓ passed, • skipped), so colour is never the only cue */
+    --failed: #c2352b;
     --error: #7a3fd1;
-    --warning: #a8701a;
-    --passed: #7f9a8b;
-    --skipped: var(--faint);
+    --warning: #8f5d12;
+    --passed: #4d725c;
+    --skipped: #656b71;
     --link: #3a6fd8;
     /* the dark header and the lime slash match catalog-browser; lime appears nowhere else but the active nav */
     --dark: #141d28;
@@ -44,7 +46,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline-offs
 .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .spacer { flex: 1; }
 
-/* status marks: shapes as well as colours (✕ failed, ‼ error, ! warning, ✓ passed, ○ skipped) */
+/* status marks: shapes as well as colours (✕ failed, ‼ error, ! warning, ✓ passed, • skipped) */
 .s-failed { color: var(--failed); }
 .s-error { color: var(--error); }
 .s-warning { color: var(--warning); }
@@ -52,6 +54,8 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline-offs
 .s-skipped, .s-none { color: var(--skipped); }
 .mark { display: inline-block; width: 1.1em; text-align: center; font-weight: 700; line-height: 1; }
 .mark.s-passed, .mark.s-skipped { font-weight: 400; font-size: 12px; }
+.glyph { display: inline-block; min-width: .9em; text-align: center; font-weight: 700; line-height: 1; }
+.glyph.s-passed, .glyph.s-skipped { font-weight: 400; }
 
 /* header */
 header.top { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 28px; padding: 10px 24px; background: var(--dark); color: #cfd5da; }

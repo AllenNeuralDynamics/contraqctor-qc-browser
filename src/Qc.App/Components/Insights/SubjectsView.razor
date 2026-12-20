@@ -173,13 +173,8 @@
             : $"{withProblems} of {Count(rows.Count, "subject", "subjects")} have sessions with problems, {Count(sessions, "session", "sessions")} in all.";
     }
 
-    // passed is a small quiet dot, skipped a faint ring; problems keep their symbol
-    private static string Mark(QcStatus? status) => status switch
-    {
-        QcStatus.Passed => "•",
-        QcStatus.Skipped or null => "○",
-        _ => MatrixDisplay.Symbol(status),
-    };
+    // the status symbols the rest of the app uses (passed a light check, skipped a small dot); a ring for no results
+    private static string Mark(QcStatus? status) => status is null ? "○" : MatrixDisplay.Symbol(status);
 
     private static string Tip(SubjectRow row, SubjectDot dot) =>
         $"{(dot.Worst is { } w ? MatrixDisplay.Name(w) : "no results")}, {dot.SessionId}\nsubject {row.Subject ?? "unknown"}, {When(dot.Date)}\nOpens the session";

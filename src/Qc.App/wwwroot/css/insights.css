@@ -62,7 +62,7 @@ table.heat .hc-empty { display: block; height: 22px; border-radius: 3px; box-sha
 .tl-chart .tl-dot.s-warning { fill: var(--warning); }
 .tl-chart .tl-dot.s-failed { fill: var(--failed); }
 .tl-chart .tl-dot.s-error { fill: var(--error); }
-.tl-chart .tl-dot.s-skipped, .tl-chart .tl-dot.s-none { fill: var(--faint); font-size: 10px; font-weight: 400; }
+.tl-chart .tl-dot.s-skipped, .tl-chart .tl-dot.s-none { fill: var(--skipped); font-size: 10px; font-weight: 400; }
 .tl-chart a:hover .tl-dot, .tl-chart a:focus-visible .tl-dot { stroke: #c9d6f3; stroke-width: 5px; }
 .tl-chart .tl-undated { font-size: 11px; }
 

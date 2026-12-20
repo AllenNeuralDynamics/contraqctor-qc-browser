@@ -103,7 +103,7 @@ public class MatrixDisplayTests
     [InlineData(QcStatus.Warning, "!")]
     [InlineData(QcStatus.Failed, "✕")]
     [InlineData(QcStatus.Error, "‼")]
-    [InlineData(QcStatus.Skipped, "○")]
+    [InlineData(QcStatus.Skipped, "•")]
     [InlineData(null, "–")]
     public void EachStatusHasItsSymbol(QcStatus? status, string symbol)
     {
@@ -111,13 +111,13 @@ public class MatrixDisplayTests
     }
 
     [Theory]
-    [InlineData(QcStatus.Passed, "•", false)]
-    [InlineData(QcStatus.Skipped, "", false)]
+    [InlineData(QcStatus.Passed, "✓", false)]
+    [InlineData(QcStatus.Skipped, "•", false)]
     [InlineData(null, "", false)]
     [InlineData(QcStatus.Warning, "!", true)]
     [InlineData(QcStatus.Failed, "✕", true)]
     [InlineData(QcStatus.Error, "‼", true)]
-    public void ACellIsQuietWhenPassedAndLoudForAProblem(QcStatus? status, string symbol, bool problem)
+    public void ACellShowsEveryStatusAndNothingWhenNotRun(QcStatus? status, string symbol, bool problem)
     {
         Assert.Equal(symbol, MatrixDisplay.CellSymbol(status));
         Assert.Equal(problem, MatrixDisplay.IsProblem(status));

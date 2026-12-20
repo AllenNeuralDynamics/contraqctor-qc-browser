@@ -38,7 +38,7 @@ describe('session page', () => {
     assert.match(header, /100002/);
     assert.match(header, /rig-a/);
     assert.match(header, /Bo Sample/);
-    assert.match(await page.innerText('.verdict'), /^2 problems: 1 failed, 1 warning$/);
+    assert.match(await page.innerText('.verdict'), /^2 problems: ✕ 1 failed, ! 1 warning$/);
 
     // versions and details are one click away
     assert.equal(await page.$('#session-details'), null);
@@ -185,7 +185,7 @@ describe('session page', () => {
     const statuses = await page.$$eval('.result', els => els.map(e => [...e.classList].find(c => c.startsWith('s-'))));
     assert.ok(statuses.length > 0);
     assert.ok(statuses.every(s => ['s-failed', 's-error', 's-warning'].includes(s)), statuses.join());
-    assert.match(await page.innerText('button.show-passed'), /^Show 6 passed( and \d+ skipped)?$/);
+    assert.match(await page.innerText('button.show-passed'), /^Show ✓ 6 passed( and • \d+ skipped)?$/);
     assert.deepEqual(problems, []);
     await context.close();
   });
@@ -225,7 +225,7 @@ describe('session page', () => {
     const { appUrl } = await import('../helpers.mjs');
     await page.goto(appUrl() + sessionUrl(SESSION));
     await page.waitForSelector('.all-passed', { timeout: 90000 });
-    assert.equal(await page.innerText('.all-passed'), `All ${total} checks passed`);
+    assert.equal(await page.innerText('.all-passed'), `✓ All ${total} checks passed`);
     assert.equal((await page.$$('.result')).length, 0);
     assert.equal(await page.innerText('button.show-passed'), 'Show them');
     await page.click('button.show-passed');
@@ -336,7 +336,7 @@ describe('test page', () => {
   it('lists the failing sessions, linking to the session page at the result', async () => {
     const { page, context } = await openApp(browser, testUrl(REGISTER), { wait: TEST_READY });
     const rows = await page.$$eval('table.failing tbody tr', trs => trs.map(r => [...r.cells].map(c => c.textContent.trim())));
-    assert.deepEqual(rows.map(r => r.slice(0, 3)), [['2026-01-07', 'rig-b', 'failed'], ['2026-01-05', 'rig-a', 'failed']]);
+    assert.deepEqual(rows.map(r => r.slice(0, 3)), [['2026-01-07', 'rig-b', '✕ failed'], ['2026-01-05', 'rig-a', '✕ failed']]);
     assert.match(rows[0][3], /Some requests got no response\./);
     const href = await page.getAttribute('table.failing tbody tr a', 'href');
     assert.equal(href, `session/rig-b_100001_2026-01-07?key=${encodeURIComponent(REGISTER)}&${ROOT}`);

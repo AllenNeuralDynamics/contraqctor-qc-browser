@@ -1,0 +1,8 @@
+@using Qc.Core.Matrix
+
+@* A status glyph next to text that already names the status (✕ failed, ‼ error, ! warning, ✓ passed, • skipped), so it is hidden from screen readers. *@
+<span class="glyph s-@(Status is { } s ? MatrixDisplay.Name(s) : "none")" aria-hidden="true">@MatrixDisplay.Symbol(Status)</span>
+
+@code {
+    [Parameter, EditorRequired] public QcStatus? Status { get; set; }
+}

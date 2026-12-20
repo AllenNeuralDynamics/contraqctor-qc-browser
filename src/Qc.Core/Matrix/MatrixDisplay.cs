@@ -76,20 +76,15 @@ public static class MatrixDisplay
         QcStatus.Warning => "!",
         QcStatus.Failed => "✕",
         QcStatus.Error => "‼",
-        QcStatus.Skipped => "○",
+        QcStatus.Skipped => "•",
         _ => "–",
     };
 
     /// <summary>
-    /// The symbol of a matrix cell, where passed is quiet and problems are loud: a small dot for passed, nothing for
-    /// skipped or a check that is not in the session, the status symbol for a problem.
+    /// The symbol of a matrix cell: the status symbol (the matrix draws a pass and a skip small and quiet, problems
+    /// loud), nothing for a check that is not in the session.
     /// </summary>
-    public static string CellSymbol(QcStatus? status) => status switch
-    {
-        QcStatus.Passed => "•",
-        QcStatus.Skipped or null => "",
-        _ => Symbol(status),
-    };
+    public static string CellSymbol(QcStatus? status) => status is null ? "" : Symbol(status);
 
     /// <summary>True for a problem: failed, error or warning.</summary>
     public static bool IsProblem(QcStatus? status) => status is QcStatus.Failed or QcStatus.Error or QcStatus.Warning;

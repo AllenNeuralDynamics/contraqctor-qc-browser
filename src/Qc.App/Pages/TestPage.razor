@@ -114,7 +114,7 @@
                             <tr>
                                 <td class="date"><a href="@State.ViewLink("session/" + Uri.EscapeDataString(column.SessionId), ("key", Key))" title="@column.AssetName">@Date(column)</a></td>
                                 <td>@MatrixDisplay.Rig(column)</td>
-                                <td class="text s-@MatrixDisplay.Name(result.Status)">@MatrixDisplay.Name(result.Status)</td>
+                                <td class="text s-@MatrixDisplay.Name(result.Status)"><Glyph Status="result.Status" /> @MatrixDisplay.Name(result.Status)</td>
                                 @if (instances)
                                 {
                                     <td>@result.Instance</td>

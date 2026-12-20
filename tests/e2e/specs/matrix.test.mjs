@@ -23,19 +23,19 @@ describe('cross-session matrix', () => {
     await context.close();
   });
 
-  it('draws a problem with its symbol and a count badge, a pass as a quiet dot, and leaves skipped and missing cells blank', async () => {
+  it('draws a problem with its symbol and a count badge, a pass as a quiet check, a skip as a small dot, and leaves missing cells blank', async () => {
     const { page, context } = await openApp(browser, ROOT);
     const cells = key => page.$$eval(`tr.check[data-key="${key}"]:not([data-instance]) td.cell`, els => els.map(e => ({
       symbol: e.querySelector('.sym')?.textContent ?? '',
       badge: e.querySelector('.badge')?.textContent ?? '',
       status: e.dataset.status,
     })));
-    assert.deepEqual((await cells(VIDEO)).map(c => [c.symbol, c.status]), [['', 'none'], ['', 'skipped'], ['', 'skipped']]);
-    assert.deepEqual((await cells(REGISTER)).map(c => c.symbol), ['✕', '•', '✕']);
+    assert.deepEqual((await cells(VIDEO)).map(c => [c.symbol, c.status]), [['', 'none'], ['•', 'skipped'], ['•', 'skipped']]);
+    assert.deepEqual((await cells(REGISTER)).map(c => c.symbol), ['✕', '✓', '✕']);
     assert.deepEqual(await cells(CAMERA), [
-      { symbol: '•', badge: '', status: 'passed' },
+      { symbol: '✓', badge: '', status: 'passed' },
       { symbol: '✕', badge: '2', status: 'failed' },
-      { symbol: '•', badge: '', status: 'passed' },
+      { symbol: '✓', badge: '', status: 'passed' },
     ]);
     await context.close();
   });
@@ -108,7 +108,7 @@ describe('cross-session matrix', () => {
     assert.deepEqual(shown.slice(0, 3), [CAMERA, `${CAMERA}/FaceCamera`, `${CAMERA}/SideCamera`]);
     assert.deepEqual(
       await page.$$eval(`tr.check[data-instance="SideCamera"] td.cell .sym`, els => els.map(e => e.textContent)),
-      ['•', '✕', '•']);
+      ['✓', '✕', '✓']);
     assert.match(page.url(), /expand=CameraQc/);
 
     await page.reload();
