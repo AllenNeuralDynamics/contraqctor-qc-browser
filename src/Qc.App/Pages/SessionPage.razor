@@ -13,7 +13,8 @@
 <PageTitle>contraqctor QC/@SessionId</PageTitle>
 
 <div class="session-page">
-    <p class="crumbs"><a href="@State.HomeLink()">matrix</a> / session</p>
+    <p class="crumbs"><a href="@State.HomeLink()">matrix</a> / session
+        <a class="compare-with" href="@State.Link("compare", ("a", SessionId))" title="compare this session with another">compare with…</a></p>
 
     @if (error is not null)
     {

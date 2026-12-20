@@ -51,6 +51,20 @@
                     <span><span class="badge">2</span> instances</span>
                 </span>
                 <span class="spacer"></span>
+                @if (picked.Count > 0)
+                {
+                    <span class="compare-picked">
+                        @if (picked.Count == 2)
+                        {
+                            <a class="btn compare-go" href="@State.Link("compare", ("a", picked[0]), ("b", picked[1]))">compare the 2 picked sessions</a>
+                        }
+                        else
+                        {
+                            <span>1 session picked: tick another column to compare</span>
+                        }
+                        <button type="button" class="linkish" @onclick="() => picked = []">clear</button>
+                    </span>
+                }
                 <span class="pager">
                     <button type="button" class="btn newer" disabled="@(query.Page == 0 || stage == Stage.Loading)"
                             @onclick="() => State.Show(query with { Page = query.Page - 1 })">‹ newer</button>
@@ -76,7 +90,7 @@
             {
                 <div class="@(stage == Stage.Loading ? "stale" : null)">
                     <MatrixView Matrix="matrix" Groups="groups" Results="results" Query="query"
-                                OnToggleGroup="ToggleGroup" OnToggleKey="ToggleKey" />
+                                OnToggleGroup="ToggleGroup" OnToggleKey="ToggleKey" Picked="picked" OnPick="Pick" />
                 </div>
             }
         </section>
@@ -183,6 +197,18 @@
         finally
         {
             if (id == loadId) StateHasChanged();
+        }
+    }
+
+    // sessions ticked in the column headers to compare: two at most, a third replaces the first
+    private List<string> picked = [];
+
+    private void Pick(string sessionId)
+    {
+        if (!picked.Remove(sessionId))
+        {
+            picked.Add(sessionId);
+            if (picked.Count > 2) picked.RemoveAt(0);
         }
     }
 

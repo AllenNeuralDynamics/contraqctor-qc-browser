@@ -1,0 +1,100 @@
+@using System.Globalization
+@using Qc.Core.Cache
+@using Qc.Core.View
+
+@* A session search box (autocomplete over session ids, asset names and session names); picking one gives its session id. *@
+<div class="picker">
+    <input id="@Id" type="text" autocomplete="off" spellcheck="false" placeholder="session id, asset or session name…"
+           role="combobox" aria-autocomplete="list" aria-expanded="@(Shown ? "true" : "false")" aria-controls="@(Id + "-list")"
+           aria-activedescendant="@(Shown && active >= 0 ? OptionId(active) : null)" aria-label="@Label"
+           value="@text" @oninput="OnInput" @onkeydown="OnKeyDown" @onfocus="() => open = true" @onblur="() => open = false" />
+    @if (Shown)
+    {
+        <div id="@(Id + "-list")" class="suggest" role="listbox" aria-label="sessions">
+            @for (var i = 0; i < options.Count; i++)
+            {
+                var option = options[i];
+                <div id="@OptionId(i)" role="option" aria-selected="@(i == active ? "true" : "false")" class="suggest-opt @(i == active ? "on" : null)"
+                     @onmousedown:preventDefault @onmousedown="() => PickAsync(option)">
+                    <span class="v">@option.Value</span>
+                </div>
+            }
+        </div>
+    }
+    @if (hint is not null)
+    {
+        <span class="search-hint">@hint</span>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Id { get; set; } = "";
+
+    [Parameter] public string Label { get; set; } = "session";
+
+    [Parameter] public SessionFacets Facets { get; set; } = SessionFacets.Empty;
+
+    /// <summary>Receives the session id picked.</summary>
+    [Parameter] public EventCallback<string> OnPick { get; set; }
+
+    private string text = "";
+    private bool open;
+    private int active = -1;
+    private string? hint;
+    private IReadOnlyList<FacetValue> options = [];
+
+    private bool Shown => open && options.Count > 0;
+
+    // the facets can arrive after the user started typing
+    protected override void OnParametersSet() => Suggest();
+
+    private void OnInput(ChangeEventArgs e)
+    {
+        text = e.Value as string ?? "";
+        hint = null;
+        open = true;
+        active = -1;
+        Suggest();
+    }
+
+    private void Suggest()
+    {
+        options = text.Trim().Length == 0 ? [] : SessionSearch.Rank(Facets.Sessions.Where(v => v.SessionId is not null), text.Trim());
+        if (active >= options.Count) active = options.Count - 1;
+    }
+
+    private async Task OnKeyDown(KeyboardEventArgs e)
+    {
+        switch (e.Key)
+        {
+            case "ArrowDown" when options.Count > 0:
+                open = true;
+                active = (active + 1) % options.Count;
+                break;
+            case "ArrowUp" when options.Count > 0:
+                open = true;
+                active = active <= 0 ? options.Count - 1 : active - 1;
+                break;
+            case "Escape":
+                open = false;
+                break;
+            case "Enter":
+                if (Shown && active >= 0) await PickAsync(options[active]);
+                else if (SessionSearch.ExactSession(Facets, text.Trim()) is { SessionId: { } } exact) await PickAsync(exact);
+                else if (options.Count == 1) await PickAsync(options[0]);
+                else hint = $"no single session matches “{text.Trim()}”";
+                break;
+        }
+    }
+
+    private async Task PickAsync(FacetValue option)
+    {
+        text = "";
+        open = false;
+        active = -1;
+        options = [];
+        if (option.SessionId is { } id) await OnPick.InvokeAsync(id);
+    }
+
+    private string OptionId(int i) => Id + "-opt-" + i.ToString(CultureInfo.InvariantCulture);
+}
