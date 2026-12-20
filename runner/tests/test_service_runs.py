@@ -300,6 +300,71 @@ def test_log_parser_lists_a_session_stopped_for_memory_for_retry():
     assert parser.runner_errors == ["s1"] and parser.failing == ["s1"]
 
 
+def test_log_parser_reads_an_unsupported_line_with_measurements():
+    parser = LogParser()
+    parser.feed(cli_output("unsupported: s2 0.5.0 seconds=3.1 peak_rss_mb=180")[0])
+    assert parser.unsupported == {"s2": "0.5.0"} and parser.done == 1
+
+
+class _Stubborn:
+    """A ``qc-runner run`` that ignores SIGTERM until it is killed."""
+
+    pid = 4242
+
+    def __init__(self, honours_term: bool):
+        self.honours_term = honours_term
+        self.signals: list[str] = []
+
+    def poll(self):
+        return None if not self.signals or self.signals == ["term"] and not self.honours_term else -15
+
+    def terminate(self):
+        self.signals.append("term")
+
+    def kill(self):
+        self.signals.append("kill")
+
+    def wait(self, timeout=None):
+        import subprocess
+
+        if self.signals == ["term"] and not self.honours_term:
+            raise subprocess.TimeoutExpired("qc-runner", timeout)
+        return -15
+
+
+def test_a_run_is_stopped_with_sigterm_first(monkeypatch):
+    from qc_runner.service import runs
+
+    looked_up = []
+    monkeypatch.setattr(runs, "_descendants", lambda pid: looked_up.append(pid) or [])
+    process = _Stubborn(honours_term=True)
+
+    RunManager._kill(process)
+
+    assert process.signals == ["term"]
+    assert looked_up == []
+
+
+def test_a_run_ignoring_sigterm_is_killed_with_its_session_processes(monkeypatch):
+    from qc_runner.service import runs
+
+    class Child:
+        killed = False
+
+        def kill(self):
+            self.killed = True
+
+    children = [Child(), Child()]
+    monkeypatch.setattr(runs, "TERM_GRACE", 0.1)
+    monkeypatch.setattr(runs, "_descendants", lambda pid: children if pid == 4242 else [])
+    process = _Stubborn(honours_term=False)
+
+    RunManager._kill(process)
+
+    assert process.signals == ["term", "kill"]
+    assert all(child.killed for child in children)
+
+
 def test_the_real_python_is_the_default(tmp_path):
     harness = Harness(tmp_path)
     manager = RunManager(harness.store, harness.platforms, harness.events, harness.snapshots, data_dir=tmp_path / "d")

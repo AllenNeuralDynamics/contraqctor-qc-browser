@@ -117,6 +117,19 @@ def _positive_int(name: str, value: str) -> int:
     return number
 
 
+MOUNT_MEMORY_MIN_MB = 512
+"""The smallest ``--memory-target`` (MiB) mount-s3 1.26 accepts."""
+
+
+def _mount_memory(value: str) -> int:
+    number = _positive_int(MOUNT_MEMORY_MB, value)
+    if number < MOUNT_MEMORY_MIN_MB:
+        raise ConfigError(
+            f"{MOUNT_MEMORY_MB}: mount-s3's memory target must be at least {MOUNT_MEMORY_MIN_MB} MiB, got {value!r}"
+        )
+    return number
+
+
 def _http_url(name: str, value: str) -> str:
     parts = urlsplit(value)
     if parts.scheme not in ("http", "https") or not parts.hostname:
@@ -204,7 +217,7 @@ def load_config(environ: Mapping[str, str] = os.environ) -> Config:
         public_url=_http_url(PUBLIC_URL, public_url) if public_url else None,
         base_path=_base_path(_get(environ, BASE_PATH)),
         worker_memory_gb=_positive_float(WORKER_MEMORY_GB, worker_memory) if worker_memory else 1.25,
-        mount_memory_mb=_positive_int(MOUNT_MEMORY_MB, mount_memory) if mount_memory else 512,
+        mount_memory_mb=_mount_memory(mount_memory) if mount_memory else MOUNT_MEMORY_MIN_MB,
         per_platform={platform_id: platform_env(platform_id, environ) for platform_id in platforms},
     )
 

@@ -76,6 +76,7 @@ def test_enabled_platforms_keeps_registry_values_and_applies_the_global_schedule
         ("QC_RUNNER_MAX_RUNTIME_HOURS", "-1"),
         ("QC_RUNNER_WORKER_MEMORY_GB", "nan"),
         ("QC_RUNNER_MOUNT_MEMORY_MB", "0"),
+        ("QC_RUNNER_MOUNT_MEMORY_MB", "511"),  # mount-s3 --memory-target's minimum is 512 MiB
         (f"{P}OUTPUT", "http://example.org/x"),
         (f"{P}VIEWER_URL", "nope"),
     ],

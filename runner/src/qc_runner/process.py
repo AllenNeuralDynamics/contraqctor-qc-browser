@@ -12,7 +12,9 @@ With a memory cap, a watchdog samples the resident memory of the subprocess and 
 ``stopped at <cap> GB``. Every session is measured: its wall time and the peak of those samples.
 
 :func:`process_session` may be called from several threads at once (the runner's workers): each call drives its own
-subprocess, and the forwarding of a child's stdout to the runner's is serialized.
+subprocess, and the forwarding of a child's stdout to the runner's is serialized. A ``cancel`` event set by the caller
+(the pass stopping) kills the subprocess tree at the next watchdog tick; nothing is written for that session and
+:class:`Cancelled` is raised.
 """
 
 import datetime
@@ -57,6 +59,10 @@ _forward_lock = threading.Lock()
 
 class QCProcessError(Exception):
     """Why a session's QC subprocess left no results; recorded as the error of the runner's ``error`` result."""
+
+
+class Cancelled(RuntimeError):
+    """The session was cancelled (its ``cancel`` event set): its QC process was killed and nothing was written."""
 
 
 class ChildSetupError(RuntimeError):
@@ -177,9 +183,14 @@ def _forward(stdout: IO[bytes]) -> None:
     sys.stdout.flush()
 
 
-def _watch(process: subprocess.Popen, timeout_s: float, memory_cap_bytes: int | None) -> tuple[str | None, int]:
-    """Waits for the child, sampling its tree's memory every ``WATCHDOG_INTERVAL`` seconds; returns why it was killed
-    (``"timeout"``, ``"memory"`` or None when it exited by itself) and the peak sample."""
+def _watch(
+    process: subprocess.Popen,
+    timeout_s: float,
+    memory_cap_bytes: int | None,
+    cancel: threading.Event | None = None,
+) -> tuple[str | None, int]:
+    """Waits for the child, sampling its tree's memory every ``WATCHDOG_INTERVAL`` seconds; returns why it must be
+    killed (``"cancelled"``, ``"timeout"``, ``"memory"``, or None when it exited by itself) and the peak sample."""
     try:
         root: psutil.Process | None = psutil.Process(process.pid)
     except psutil.Error:
@@ -187,6 +198,8 @@ def _watch(process: subprocess.Popen, timeout_s: float, memory_cap_bytes: int | 
     deadline = time.monotonic() + timeout_s
     peak = 0
     while True:
+        if cancel is not None and cancel.is_set():
+            return "cancelled", peak
         rss = _tree_rss(root)
         peak = max(peak, rss)
         if memory_cap_bytes is not None and rss > memory_cap_bytes:
@@ -208,10 +221,15 @@ def _run_child(
     timeout_s: float,
     child_args: Sequence[str] = (),
     memory_cap_bytes: int | None = None,
+    cancel: threading.Event | None = None,
 ) -> _Outcome:
     """Runs the child and watches it: its exit code (None when it was killed over the timeout or the memory cap), the
     tail of its stderr, the version it reported as unsupported (only with exit code ``UNSUPPORTED_VERSION``), its
-    wall time and its peak memory."""
+    wall time and its peak memory.
+
+    Raises:
+        Cancelled: If ``cancel`` was set; the child's tree is killed first.
+    """
     command = [sys.executable, "-m", "qc_runner.child", *child_args, pipeline, str(session_path), output]
     env = {**os.environ, "MPLBACKEND": "Agg"}
     with tempfile.TemporaryFile() as stderr, tempfile.TemporaryFile() as stdout:
@@ -225,7 +243,7 @@ def _run_child(
             start_new_session=sys.platform != "win32",
         )
         try:
-            killed, peak = _watch(process, timeout_s, memory_cap_bytes)
+            killed, peak = _watch(process, timeout_s, memory_cap_bytes, cancel)
         except BaseException:
             _kill_tree(process)
             process.wait()
@@ -235,6 +253,8 @@ def _run_child(
             code = None
             _kill_tree(process)
             process.wait()
+            if killed == "cancelled":
+                raise Cancelled(f"The QC process of {session_path} was cancelled.")
         else:
             if sys.platform != "win32":
                 try:  # clear processes the pipeline left behind
@@ -283,6 +303,7 @@ def process_session(
     timeout_s: float,
     child_args: Sequence[str] = (),
     memory_cap_bytes: int | None = None,
+    cancel: threading.Event | None = None,
 ) -> Processed:
     """Runs a pipeline's QC on one session in a subprocess and returns the results it leaves.
 
@@ -302,19 +323,22 @@ def process_session(
         timeout_s: Seconds the subprocess may run.
         child_args: Options of ``qc_runner.child`` put before the positional arguments, for example
             ``["--infer-version", "module:function", "--platform", "id"]``.
-        memory_cap_bytes: Resident memory the subprocess and its own processes may use together; None for no cap.
+        memory_cap_bytes: Resident memory the subprocess and its own processes may use together (the sum of their
+            RSS, so pages they share are counted once per process); None for no cap.
+        cancel: Set by the caller to stop the session: its process tree is killed within ``WATCHDOG_INTERVAL``.
 
     Returns:
         The session, the URL of its results folder (``<output_root>/<asset_name>``) and the results read back from it;
         for a session whose inferred version is unsupported, that version, no results and no folder written.
 
     Raises:
+        Cancelled: If ``cancel`` was set before the subprocess ended; nothing is written.
         ChildSetupError: If the subprocess could not set up (exit code 4); nothing is written.
         Exception: If the error results folder cannot be written or no results can be read back.
     """
     folder = _as_path(output_root) / row.asset_name
     started = datetime.datetime.now(datetime.UTC)
-    outcome = _run_child(pipeline, session_path, str(folder), timeout_s, child_args, memory_cap_bytes)
+    outcome = _run_child(pipeline, session_path, str(folder), timeout_s, child_args, memory_cap_bytes, cancel)
     code, stderr = outcome.code, outcome.stderr
     measured = {"seconds": outcome.seconds, "peak_rss_bytes": outcome.peak_rss_bytes}
     if outcome.unsupported is not None:

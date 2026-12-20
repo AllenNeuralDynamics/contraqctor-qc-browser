@@ -115,6 +115,9 @@ class FakeProcess:
     def kill(self) -> None:
         self.killed = True
 
+    def terminate(self) -> None:
+        self.killed = True
+
     def wait(self, timeout: float | None = None) -> int:
         return -9 if self.killed else self._code
 

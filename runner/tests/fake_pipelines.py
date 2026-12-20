@@ -81,6 +81,13 @@ def allocates_if_marked(session, output):
     return writes_results(session, output)
 
 
+def hangs_unless_marked(session, output):
+    """Writes results for a session folder holding a ``fast`` file, else hangs."""
+    if os.path.exists(f"{session}/fast"):
+        return writes_results(session, output)
+    time.sleep(600)
+
+
 def sleeps_then_writes(session, output):
     """Sleeps 1 s, then writes results."""
     time.sleep(1.0)

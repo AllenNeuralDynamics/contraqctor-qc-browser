@@ -365,3 +365,26 @@ def test_the_session_child_runs_with_the_highest_oom_score_adj(row, session, tmp
     monkeypatch.setenv(child.EXTRA_PIPELINES_ENV, "probe=fake_pipelines:records_oom_score_adj")
     run(row, session, tmp_path / "out", "probe")
     assert (session / "oom_score_adj").read_text().strip() == "1000"
+
+
+def test_cancel_kills_the_child_and_writes_nothing(row, session, tmp_path):
+    import threading
+
+    from qc_runner.process import Cancelled
+
+    cancel = threading.Event()
+    threading.Timer(1.0, cancel.set).start()
+    start = time.monotonic()
+
+    with pytest.raises(Cancelled):
+        process_session(
+            row,
+            pipeline="hangs",
+            session_path=session,
+            output_root=str(tmp_path / "out"),
+            timeout_s=120.0,
+            cancel=cancel,
+        )
+
+    assert time.monotonic() - start < 10
+    assert not (tmp_path / "out").exists()

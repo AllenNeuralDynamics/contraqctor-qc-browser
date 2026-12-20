@@ -597,6 +597,140 @@ def test_the_memory_cap_is_passed_to_each_session(run, monkeypatch):
     assert caps == [int(1.25 * 1024**3), 2 * 1024**3]
 
 
+# Stopping a pass: the running sessions are killed before the lock is released.
+
+
+def _descendants() -> set[int]:
+    import psutil
+
+    alive = set()
+    for process in psutil.Process().children(recursive=True):
+        try:
+            if process.status() != psutil.STATUS_ZOMBIE:
+                alive.add(process.pid)
+        except psutil.NoSuchProcess:
+            pass
+    return alive
+
+
+@pytest.fixture
+def hanging(raw, monkeypatch):
+    """s3 writes results at once; s2 and s1 hang (each a real QC subprocess)."""
+    monkeypatch.setenv(child.EXTRA_PIPELINES_ENV, "writes=fake_pipelines:hangs_unless_marked")
+    (raw / "a_3" / "fast").write_text("")
+    return _descendants()
+
+
+def test_a_lock_lost_mid_pass_kills_the_running_sessions_and_writes_nothing(run, out, hanging, monkeypatch):
+    def lost(self):
+        raise LockLost("taken over")
+
+    monkeypatch.setattr(RunLock, "refresh", lost)
+    start = time.monotonic()
+
+    assert run("--workers", "3", "--session-timeout", "120") == 1
+
+    assert time.monotonic() - start < 30
+    assert _descendants() - hanging == set()
+    assert not (out / "cache" / "manifest.json").exists()
+    assert not (out / "a_2").exists() and not (out / "a_1").exists()
+
+
+def test_an_interrupt_kills_the_running_sessions_before_the_lock_is_released(run, out, hanging, monkeypatch):
+    real_wait = cli.wait
+    lock_seen = []
+
+    def interrupted(futures, **kwargs):
+        done, _ = real_wait(futures, **kwargs)
+        if not done:  # s3 is in; s2 and s1 hang
+            raise KeyboardInterrupt
+        return done, set(futures) - done
+
+    real_release = RunLock.release
+
+    def release(self):
+        lock_seen.append(_descendants() - hanging)
+        real_release(self)
+
+    monkeypatch.setattr(cli, "wait", interrupted)
+    monkeypatch.setattr(RunLock, "release", release)
+    start = time.monotonic()
+
+    with pytest.raises(KeyboardInterrupt):
+        run("--workers", "3", "--session-timeout", "120", "--batch-size", "10")
+
+    assert time.monotonic() - start < 30
+    assert lock_seen == [set()]  # no session process was left when the lock was released
+    assert not (out / "cache" / LOCK_FILE).exists()
+    assert not (out / "cache" / "manifest.json").exists()
+
+
+def test_sigterm_stops_the_pass_and_kills_the_running_sessions(run, out, hanging, caplog):
+    import signal
+
+    threading.Timer(4.0, signal.raise_signal, (signal.SIGTERM,)).start()
+    start = time.monotonic()
+
+    with caplog.at_level(logging.INFO, logger="qc_runner"):
+        assert run("--workers", "2", "--session-timeout", "120", "--batch-size", "10") == 1
+
+    assert time.monotonic() - start < 30
+    assert _descendants() - hanging == set()
+    assert not (out / "cache" / "manifest.json").exists()
+    assert not (out / "cache" / LOCK_FILE).exists()
+    assert "SIGTERM" in caplog.text
+    assert not isinstance(signal.getsignal(signal.SIGTERM), cli._OnSigterm)  # restored
+
+
+def _over_cap(row, *, output_root, **kwargs):
+    from contraqctor.qc.base import Result, Status
+    from contraqctor.qc.results import read_results, write_results
+
+    result = Result(status=Status.ERROR, result=None, test_name="t", suite_name="S", message="stopped")
+    folder = write_results({"runner": [result]}, Path(output_root) / row.asset_name)
+    return Processed(
+        row=row, location=str(folder), results=read_results(folder), stopped_for_memory=True, peak_rss_bytes=2**31
+    )
+
+
+def test_memory_stops_do_not_count_as_consecutive_runner_errors(run, out, monkeypatch, caplog):
+    monkeypatch.setattr(cli, "MAX_CONSECUTIVE_RUNNER_ERRORS", 2)
+    real = cli.process_session
+
+    def big_first(row, **kwargs):
+        return _over_cap(row, **kwargs) if row.session_id in ("s3", "s2") else real(row, **kwargs)
+
+    monkeypatch.setattr(cli, "process_session", big_first)
+
+    with caplog.at_level(logging.INFO, logger="qc_runner"):
+        assert run() == 0
+
+    assert processed_session_ids(out / "cache") == {"s1"}
+    assert "To run them again: --retry s3 s2" in [record.getMessage() for record in caplog.records]
+
+
+def test_a_pass_of_only_memory_stops_is_not_a_runner_failure(run, out, monkeypatch):
+    monkeypatch.setattr(cli, "process_session", _over_cap)
+
+    assert run() == 0
+
+    assert not (out / "cache" / "manifest.json").exists()
+
+
+def test_the_unsupported_line_has_measurements(run, monkeypatch, caplog):
+    def unsupported(row, **kwargs):
+        return Processed(
+            row=row, location="x", results=None, unsupported_version="0.5.0", seconds=2.04, peak_rss_bytes=50 * 2**20
+        )
+
+    monkeypatch.setattr(cli, "process_session", unsupported)
+
+    with caplog.at_level(logging.INFO, logger="qc_runner"):
+        assert run("--limit", "1") == 0
+
+    assert "unsupported: s3 0.5.0 seconds=2.0 peak_rss_mb=50" in [record.getMessage() for record in caplog.records]
+
+
 # Discovery from the metadata database (a fake client, synthetic records) and inferred unsupported versions.
 
 DB_SESSIONS = ("900001_2026-01-05_10-00-00", "900002_2026-01-06_10-00-00")
@@ -666,7 +800,7 @@ def test_cli_records_unsupported_and_skips_next_pass(db, monkeypatch, caplog):
     assert processed_session_ids(cache) == {DB_SESSIONS[0]}
     assert not (output / DB_SESSIONS[1]).exists()
     messages = [record.getMessage() for record in caplog.records]
-    assert f"unsupported: {DB_SESSIONS[1]} 0.5.0" in messages
+    assert any(message.startswith(f"unsupported: {DB_SESSIONS[1]} 0.5.0 seconds=") for message in messages)
     assert not any("runner-error" in message for message in messages)
     assert any("0 runner errors" in message for message in messages)
 

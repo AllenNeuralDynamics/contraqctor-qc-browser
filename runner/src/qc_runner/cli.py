@@ -11,7 +11,12 @@ compacts it, refreshes the run lock and writes the unsupported sidecar, so a ses
 partial write. Each session may use ``--worker-memory-gb`` of resident memory (its QC process and the processes it
 starts, sampled every second; default ``QC_RUNNER_WORKER_MEMORY_GB``, 1.25): over it the session is stopped, its
 results folder holds an error result ``stopped at <cap> GB``, and it is a runner error (not cached, listed for
-``--retry``). Each session's log line ends with ``seconds=<wall time> peak_rss_mb=<peak memory>``.
+``--retry``) that does not count toward ``MAX_CONSECUTIVE_RUNNER_ERRORS`` (it says something of the session, not of
+the runner). The cap is on the sum of the RSS of the session's processes, so pages they share count once per process.
+Each session's log line ends with ``seconds=<wall time> peak_rss_mb=<peak memory>``.
+When the pass stops early (the run lock lost, a cache write that fails, an interrupt or SIGTERM), the running
+sessions' QC processes are killed (nothing is written for them) before the lock is released, and the pass exits 1
+(an interrupt propagates).
 If a cache append fails the pass stops, and the sessions of that batch (whose results folders were already written)
 are not in the cache, so the next pass runs them again. After each append, and at the end, the cache is compacted
 when a table has more than ``--compact-parts`` parts.
@@ -46,7 +51,9 @@ import argparse
 import dataclasses
 import datetime
 import logging
+import signal
 import sys
+import threading
 import time
 from collections import Counter, deque
 from collections.abc import Sequence
@@ -67,7 +74,7 @@ from qc_runner.discover import (
 from qc_runner.lock import LockLost, RunLock, probe, store_for
 from qc_runner.pipelines import ENTRY_POINT_GROUP, Pipeline, find_pipelines
 from qc_runner.platforms import ConfigError, Platform, filter_supported, load_platforms, platform_for
-from qc_runner.process import GB, Processed, process_session
+from qc_runner.process import GB, WATCHDOG_INTERVAL, Processed, process_session
 from qc_runner.unsupported import add_unsupported, read_unsupported, with_unsupported
 
 logger = logging.getLogger(__name__)
@@ -374,6 +381,8 @@ def _run(args: argparse.Namespace) -> int:
     except Exception:
         logger.exception("Could not take the run lock in %s.", cache)
         return RUNNER_FAILED
+    cancel = threading.Event()
+    previous = _on_sigterm(cancel)
     try:
         # The pending sessions are read under the lock, after any earlier pass has finished appending.
         selected = _selection(args, table, cache, platform)
@@ -382,12 +391,44 @@ def _run(args: argparse.Namespace) -> int:
         failed = _resources(args, platform)
         if failed is not None:
             return failed
-        return _pass(args, selected, cache, lock, platform)
+        return _pass(args, selected, cache, lock, platform, cancel)
     finally:
+        if previous is not None:
+            signal.signal(signal.SIGTERM, previous)
         try:
             lock.release()
         except Exception:
             logger.exception("Could not release the run lock in %s.", cache)
+
+
+class _OnSigterm:
+    """The SIGTERM handler of a pass: sets the pass's cancel event, so it stops its sessions and releases the lock."""
+
+    def __init__(self, cancel: threading.Event):
+        self.cancel = cancel
+
+    def __call__(self, signum, frame) -> None:
+        self.cancel.set()
+
+
+def _on_sigterm(cancel: threading.Event):
+    """Installs :class:`_OnSigterm`; returns the previous handler, or None if it cannot be installed (not the main
+    thread). On Windows a SIGTERM is only seen when raised in the process (``TerminateProcess`` is not a signal)."""
+    try:
+        return signal.signal(signal.SIGTERM, _OnSigterm(cancel))
+    except (ValueError, OSError):
+        return None
+
+
+def _shutdown(pool: ThreadPoolExecutor) -> None:
+    """Waits for the worker threads (and so for their QC processes) to end, even through repeated interrupts: the
+    run lock must not be released while a session process runs."""
+    while True:
+        try:
+            pool.shutdown(wait=True, cancel_futures=True)
+            return
+        except KeyboardInterrupt:
+            logger.warning("Waiting for the running sessions to be stopped before releasing the run lock.")
 
 
 def _refresh(lock: RunLock, cache: str) -> bool:
@@ -447,6 +488,7 @@ class _Pass:
         self.lock = lock
         self.statuses: Counter[str] = Counter()
         self.runner_errors: list[str] = []
+        self.memory_stopped: list[str] = []
         self.timed_out: list[str] = []
         self.unsupported: dict[str, str] = {}
         self.consecutive_errors = 0
@@ -470,11 +512,14 @@ class _Pass:
                 self.args.worker_memory_gb,
                 _measures(processed),
             )
-            return self._runner_error(row)
+            # A property of the session, not of the runner: no change to the count of runner errors in a row.
+            self.runner_errors.append(row.session_id)
+            self.memory_stopped.append(row.session_id)
+            return _refresh(self.lock, self.cache)
         self.consecutive_errors = 0
         if processed.unsupported_version is not None:
             self.found[row.session_id] = processed.unsupported_version
-            logger.info("unsupported: %s %s", row.session_id, processed.unsupported_version)
+            logger.info("unsupported: %s %s %s", row.session_id, processed.unsupported_version, _measures(processed))
             return _refresh(self.lock, self.cache)
         if processed.timed_out:
             self.timed_out.append(row.session_id)
@@ -522,22 +567,27 @@ def _pass(
     cache: str,
     lock: RunLock,
     platform: Platform | None = None,
+    cancel: threading.Event | None = None,
 ) -> int:
     """Processes the selected sessions, up to ``--workers`` at once, appending (and compacting) every batch; returns
     the exit code.
 
     Worker threads only run sessions (each a QC subprocess); this thread starts them, takes in each one that finishes
     (in the order they were started when several finish together), and is the only one to write the cache, the
-    unsupported sidecar and the lock. When the pass stops early because the lock was lost or a cache write failed,
-    the sessions still running are waited for, and nothing more is written.
+    unsupported sidecar and the lock. When the pass stops early (the lock lost, a cache write that fails, ``cancel``
+    set by SIGTERM, or an exception such as an interrupt), ``cancel`` is set so the running sessions' QC processes are
+    killed, nothing more is written, and this returns (or raises) only once they are gone.
     """
+    cancel = cancel if cancel is not None else threading.Event()
     deadline = None if args.max_runtime is None else _clock() + args.max_runtime * 3600
     memory_cap = int(args.worker_memory_gb * GB)
     state = _Pass(args, cache, lock)
     queue = deque(enumerate(selected))
     running: dict[Future, tuple[int, SessionRow]] = {}
-    with ThreadPoolExecutor(max_workers=args.workers, thread_name_prefix="qc-session") as pool:
-        while queue or running:
+    pool = ThreadPoolExecutor(max_workers=args.workers, thread_name_prefix="qc-session")
+    completed = False
+    try:
+        while (queue or running) and not cancel.is_set():
             while queue and len(running) < args.workers and state.stopped is None:
                 if deadline is not None and _clock() >= deadline:
                     state.stopped = "max-runtime"
@@ -557,19 +607,33 @@ def _pass(
                     timeout_s=args.session_timeout,
                     child_args=_child_args(args, platform, row),
                     memory_cap_bytes=memory_cap,
+                    cancel=cancel,
                 )
                 running[future] = (order, row)
             if not running:
                 break
-            done, _ = wait(running, return_when=FIRST_COMPLETED)
+            done, _ = wait(running, timeout=WATCHDOG_INTERVAL, return_when=FIRST_COMPLETED)
+            if cancel.is_set():
+                break
             for future in sorted(done, key=lambda item: running[item][0]):
                 _, row = running.pop(future)
                 if not state.handle(row, future):
                     return RUNNER_FAILED
                 if state.in_batch >= args.batch_size and not state.flush():
                     return RUNNER_FAILED
+        if cancel.is_set():
+            logger.error(
+                "Stopping the pass: SIGTERM received. The %d running sessions were stopped; nothing more is written.",
+                len(running),
+            )
+            return RUNNER_FAILED
         if state.in_batch and not state.flush():
             return RUNNER_FAILED
+        completed = True
+    finally:
+        if not completed:
+            cancel.set()
+        _shutdown(pool)
     try:
         _compact_if_needed(cache, args.compact_parts)
     except Exception:
@@ -602,7 +666,7 @@ def _report(state: _Pass) -> int:
         logger.warning("To run them again: --retry %s", " ".join(timed_out + runner_errors))
     if state.stopped == "runner-errors":
         return RUNNER_FAILED
-    if runner_errors and not statuses.total() and not unsupported:
+    if set(runner_errors) - set(state.memory_stopped) and not statuses.total() and not unsupported:
         logger.error("No session could be processed in the whole pass; the runner itself is failing.")
         return RUNNER_FAILED
     return 0

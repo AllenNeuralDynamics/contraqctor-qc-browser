@@ -36,16 +36,23 @@ mount_memory_args() {
 mount_raw() {
     if ! mountpoint -q "$MOUNT_POINT"; then
         mkdir -p "$MOUNT_POINT"
-        local memory_args
+        local memory_args errors
         mount_memory_args
-        if ! mount-s3 --read-only --no-sign-request "${memory_args[@]}" aind-open-data "$MOUNT_POINT"; then
+        # mount-s3's stderr goes to a file, not a pipe: it daemonizes, and its daemon would hold a pipe open.
+        errors=$(mktemp)
+        if ! mount-s3 --read-only --no-sign-request "${memory_args[@]}" aind-open-data "$MOUNT_POINT" 2>"$errors"; then
             cat >&2 <<EOF
-error: could not mount s3://aind-open-data at $MOUNT_POINT with mount-s3.
-Mountpoint needs FUSE inside the container: run it with --device /dev/fuse --cap-add SYS_ADMIN
-(or mount the bucket on the host and bind it with -v <host folder>:$MOUNT_POINT:ro).
+error: could not mount s3://aind-open-data at $MOUNT_POINT with mount-s3 ${memory_args[*]}. mount-s3 said:
+$(cat "$errors")
+If it is FUSE: run the container with --device /dev/fuse --cap-add SYS_ADMIN (or mount the bucket on the host and
+bind it with -v <host folder>:$MOUNT_POINT:ro). If it is the memory target: QC_RUNNER_MOUNT_MEMORY_MB must be at
+least 512 (MiB).
 EOF
+            rm -f "$errors"
             exit 1
         fi
+        cat "$errors" >&2
+        rm -f "$errors"
     fi
 }
 

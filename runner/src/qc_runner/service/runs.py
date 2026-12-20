@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import psutil
 import pyarrow as pa
 import pyarrow.parquet as pq
 
@@ -40,6 +41,8 @@ TAIL_LINES = 400
 PROGRESS_EVERY = 2.0
 """Seconds between progress writes to the state file while a run goes."""
 SKIPPED_NOTE = "Skipped: previous run still going"
+TERM_GRACE = 15.0
+"""Seconds a run is given to stop after SIGTERM (it kills its sessions and releases the lock) before it is killed."""
 
 
 class Busy(RuntimeError):
@@ -65,6 +68,14 @@ def lock_holder(platform: Platform, stale_after: datetime.timedelta = LOCK_STALE
     except (ValueError, KeyError, TypeError):
         return None
     return content if now() - heartbeat < stale_after else None
+
+
+def _descendants(pid: int) -> list[Any]:
+    """The processes started by ``pid``, and by them (psutil), or none if it is gone."""
+    try:
+        return psutil.Process(pid).children(recursive=True)
+    except psutil.Error:
+        return []
 
 
 def running_qc_runner(pid: int | None) -> bool:
@@ -100,7 +111,7 @@ _PENDING = re.compile(r"^(\d+) sessions pending \(.*\); processing (\d+)\.$")
 _DRY_PENDING = re.compile(r"^(\d+) sessions pending; listing (\d+)\.$")
 _SESSION = re.compile(r"^(\S+) (passed|failed|warning|error) passed=")
 _RUNNER_ERROR = re.compile(r"^(\S+) runner-error:")
-_UNSUPPORTED = re.compile(r"^unsupported: (\S+) (\S+)$")
+_UNSUPPORTED = re.compile(r"^unsupported: (\S+) (\S+)(?: seconds=\S+ peak_rss_mb=\d+)?$")
 _TIMED_OUT = re.compile(r"^Sessions that timed out \(cached as errors\): (.*)\.$")
 _LOCK_HELD = re.compile(r"^Another pass (holds|took) the run lock")
 _ERROR_LINE = re.compile(r" (?:ERROR|CRITICAL) ")
@@ -454,11 +465,29 @@ class RunManager:
 
     @staticmethod
     def _kill(process: Any) -> None:
-        """Kills a child whose output can no longer be followed, so it does not run on untracked."""
+        """Stops a child whose output can no longer be followed, so it does not run on untracked.
+
+        It is sent SIGTERM first, on which ``qc-runner run`` kills its sessions' QC processes and releases the run
+        lock. If it has not ended after ``TERM_GRACE`` seconds, it is killed along with the processes it started (the
+        QC processes run in their own sessions, so killing the run alone would leave them running).
+        """
         try:
-            if process.poll() is None:
-                process.kill()
-                process.wait(timeout=30)
+            if process.poll() is not None:
+                return
+            process.terminate()
+            try:
+                process.wait(timeout=TERM_GRACE)
+                return
+            except subprocess.TimeoutExpired:
+                pass
+            descendants = _descendants(process.pid)
+            process.kill()
+            for descendant in descendants:
+                try:
+                    descendant.kill()
+                except Exception:
+                    pass
+            process.wait(timeout=30)
         except Exception:
             logger.exception("Could not kill the run's process %s.", getattr(process, "pid", "?"))
 
