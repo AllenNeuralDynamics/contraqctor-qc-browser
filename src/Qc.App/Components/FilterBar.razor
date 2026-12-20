@@ -3,6 +3,7 @@
 @using Qc.Core.Cache
 @using Qc.Core.View
 @inject Qc.App.Services.AppState State
+@inject IJSRuntime JS
 
 @* The session filters of the cross-session page. Every change goes to OnChange as a new query, back on the first page. *@
 <div class="filters" role="search" aria-label="filter sessions">
@@ -50,7 +51,7 @@
                     @onclick="() => SetRange(r)">@DateRanges.Label(r)</button>
         }
         <button type="button" class="linkish custom-toggle" aria-expanded="@(CustomShown ? "true" : "false")" aria-controls="custom-range"
-                @onclick="() => customOpen = !CustomShown">custom range</button>
+                @onclick="ToggleCustom">custom range</button>
     </div>
     @if (CustomShown)
     {
@@ -118,12 +119,18 @@
     /// <summary>Receives the changed view.</summary>
     [Parameter] public EventCallback<MatrixQuery> OnChange { get; set; }
 
+    /// <summary>
+    /// The day the date presets count back from, as the page read it for its query; the browser's today when not given.
+    /// Read once per render, so the pressed preset and the data shown use the same day.
+    /// </summary>
+    [Parameter] public DateOnly? Today { get; set; }
     private ElementReference box;
     private string text = "";
     private bool open;
     private int active = -1;
     private string? hint;
     private bool customOpen;
+    private bool scrollActive;
     private IReadOnlyList<SuggestionGroup> suggestions = [];
     private List<(SearchField Field, string Value)> options = [];
 
@@ -131,21 +138,31 @@
 
     private bool Filtered => Query.HasSessionFilters || Query.OnlyFailing;
 
-    private DateOnly Today => Qc.App.Services.AppState.Today;
+    private DateOnly today;
 
     // the preset shown as pressed: the address's preset, or the one whose days the address's from and to are
-    private DateRange? ShownRange => Query.Range != DateRange.All ? Query.Range : DateRanges.Match(Query.From, Query.To, Today);
+    private DateRange? ShownRange => Query.Range != DateRange.All ? Query.Range : DateRanges.Match(Query.From, Query.To, today);
 
     // the from/to inputs are hidden until asked for, or when the address has dates that are no preset
     private bool CustomShown => customOpen || ShownRange is null;
 
     protected override void OnInitialized() => State.FindSession += OnFindSession;
 
-    protected override void OnParametersSet() => Refresh();
+    protected override void OnParametersSet()
+    {
+        today = Today ?? Qc.App.Services.AppState.Today;
+        Refresh();
+    }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (State.FindSessionRequested) await StartFindAsync();
+        if (scrollActive && ListShown && active >= 0)
+        {
+            scrollActive = false;
+            // the arrows can move past the visible part of the list
+            await JS.InvokeVoidAsync("qcScrollIntoView", OptionId(active));
+        }
     }
 
     private void OnFindSession() => InvokeAsync(async () =>
@@ -193,13 +210,16 @@
     {
         switch (e.Key)
         {
+            // js/search.js keeps the arrows from moving the caret while the list is open
             case "ArrowDown":
                 open = true;
                 if (options.Count > 0) active = (active + 1) % options.Count;
+                scrollActive = true;
                 break;
             case "ArrowUp":
                 open = true;
                 if (options.Count > 0) active = active <= 0 ? options.Count - 1 : active - 1;
+                scrollActive = true;
                 break;
             case "Escape":
                 open = false;
@@ -262,6 +282,20 @@
     {
         customOpen = false;
         return Set(Query with { Range = range, From = null, To = null });
+    }
+
+    // opening the custom range while a preset is pressed starts from the preset's days
+    private Task ToggleCustom()
+    {
+        if (CustomShown)
+        {
+            customOpen = false;
+            return Task.CompletedTask;
+        }
+        customOpen = true;
+        return DateRanges.Days(Query.Range, today) is { } days
+            ? SetCustom(Query with { From = days.From, To = days.To })
+            : Task.CompletedTask;
     }
 
     private Task SetCustom(MatrixQuery query)

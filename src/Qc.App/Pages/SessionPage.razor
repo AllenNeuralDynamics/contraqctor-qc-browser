@@ -79,7 +79,7 @@
                     <span class="hidden-count">@HiddenText(hiddenPassed, hiddenSkipped)</span>
                 }
             </div>
-            @if (HidePassed && ShownSections.Count == 0)
+            @if (HidePassed && shownSections.Count == 0)
             {
                 <p class="all-passed">
                     @(file.Results.All(r => r.Status == QcStatus.Passed)
@@ -89,7 +89,7 @@
                 </p>
             }
         }
-        @foreach (var section in ShownSections)
+        @foreach (var section in shownSections)
         {
             <section class="group">
                 <h2><span class="name">@section.Group</span> <span class="g-counts">@GroupCounts(section.Summary)</span></h2>
@@ -146,8 +146,13 @@
 
     private bool HidePassed => Passed != "show";
 
-    // the sections as shown: without passed and skipped results (but the ?key= one) while they are hidden
-    private IReadOnlyList<ResultSection> ShownSections => HidePassed ? ResultDisplay.WithoutPassed(sections, Key) : sections;
+    // the sections as shown: without passed and skipped results (but the ?key= one) while they are hidden;
+    // worked out once per render (OnParametersSet), not on every access
+    private IReadOnlyList<ResultSection> shownSections = [];
+
+    protected override void OnParametersSet() => ShowSections();
+
+    private void ShowSections() => shownSections = HidePassed ? ResultDisplay.WithoutPassed(sections, Key) : sections;
 
     private void SetHidePassed(bool hide) =>
         Navigation.NavigateTo(Navigation.GetUriWithQueryParameter("passed", hide ? null : "show"), new NavigationOptions { ReplaceHistoryEntry = true });
@@ -181,6 +186,7 @@
         var id = SessionId;
         loaded = id;
         (column, file, error, sections) = (null, null, null, []);
+        ShowSections();
         try
         {
             var found = await Cache.SessionAsync(id);
@@ -193,6 +199,7 @@
             var results = await Results.GetAsync(found.AssetName);
             if (loaded != id) return;
             (column, file, sections) = (found, results, ResultDisplay.Sections(results.Results));
+            ShowSections();
             reveal = Key is not null;
             revealed = Key;
         }

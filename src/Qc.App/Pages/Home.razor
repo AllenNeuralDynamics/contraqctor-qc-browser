@@ -30,14 +30,14 @@
     {
         @if (facetsLoaded)
         {
-            <FilterBar Query="query" Facets="facets" OnChange="q => State.Show(q)" />
+            <FilterBar Query="query" Facets="facets" Today="today" OnChange="q => State.Show(q)" />
         }
         <p class="msg error">@error</p>
         <p class="hint">Data root: <code>@Data.Root</code></p>
     }
     else
     {
-        <FilterBar Query="query" Facets="facets" OnChange="q => State.Show(q)" />
+        <FilterBar Query="query" Facets="facets" Today="today" OnChange="q => State.Show(q)" />
 
         <section class="panel matrix-panel">
             <div class="panelbar">
@@ -90,6 +90,8 @@
     private string loadingText = "loading the QC cache…";
     private string? error;
     private MatrixQuery query = MatrixQuery.Default;
+    // the day the date presets count back from, read once per load so the filter bar and the data agree
+    private DateOnly today = Qc.App.Services.AppState.Today;
     private MatrixQuery? loadedQuery;
     private SessionFacets facets = SessionFacets.Empty;
     private Matrix? matrix;
@@ -128,6 +130,7 @@
     private async Task LoadAsync()
     {
         query = State.Query;
+        today = Qc.App.Services.AppState.Today;
         // a missing cache stays missing; a failure is retried when the view changes
         if (stage == Stage.NoCache) return;
         if (stage == Stage.Failed && failedView == query.ToQueryString()) return;
@@ -157,7 +160,7 @@
             }
 
             loadingText = "reading sessions…";
-            var page = await Cache.SessionsAsync(query.ToFilter(Qc.App.Services.AppState.Zone, Qc.App.Services.AppState.Today));
+            var page = await Cache.SessionsAsync(query.ToFilter(Qc.App.Services.AppState.Zone, today));
             var columns = page.Take(MatrixQuery.PageSize).ToList();
             var cells = columns.Count == 0 ? [] : await Cache.ResultsAsync(columns.Select(c => c.SessionId).ToList());
             if (id != loadId) return;

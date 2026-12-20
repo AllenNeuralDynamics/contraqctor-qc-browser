@@ -76,7 +76,6 @@ public static class ResultDisplay
         NewLine = "\n",
     };
 
-    /// <summary>The results by group, then suite, each in the order they first ran; ungrouped results last.</summary>
     /// <summary>
     /// The sections with only the results worth a look: passed and skipped results are left out (skipped carry no
     /// signal), except those with the key <paramref name="keep"/>. Suites and groups left empty are dropped; each group
@@ -102,6 +101,7 @@ public static class ResultDisplay
     private static bool Shown(ResultEntry result, string? keep) =>
         result.Status is not (QcStatus.Passed or QcStatus.Skipped) || (keep is not null && result.Key == keep);
 
+    /// <summary>The results by group, then suite, each in the order they first ran; ungrouped results last.</summary>
     public static IReadOnlyList<ResultSection> Sections(IReadOnlyList<ResultEntry> results) =>
         results
             .GroupBy(r => string.IsNullOrEmpty(r.Group) ? NoGroup : r.Group, StringComparer.Ordinal)

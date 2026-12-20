@@ -228,4 +228,39 @@ describe('date presets', () => {
     assert.equal(await preset.page.locator('.filters input.from').count(), 0);
     await preset.context.close();
   });
+
+  it('opening the custom range while a preset is pressed fills in the preset\'s days', async () => {
+    const { page, context } = await openOn(`${ROOT}&range=3d`);
+    await page.click('.custom-toggle');
+    await page.waitForSelector('.filters input.from');
+    await page.waitForFunction(() => /from=2026-01-05/.test(location.search) && /to=2026-01-07/.test(location.search));
+    assert.equal(await page.inputValue('.filters input.from'), '2026-01-05');
+    assert.equal(await page.inputValue('.filters input.to'), '2026-01-07');
+    assert.doesNotMatch(page.url(), /range=/);
+    await waitForColumns(page, 3);
+    await context.close();
+  });
+
+  it('the arrow keys move through the suggestions without moving the caret, scrolling the active one into view', async () => {
+    const { page, context } = await openOn('?root=fixtures/many/');
+    await page.fill(BOX, 'rig');
+    await page.waitForSelector('#search-list');
+    await page.evaluate(sel => document.querySelector(sel).setSelectionRange(1, 1), BOX);
+    await page.press(BOX, 'ArrowDown');
+    await page.press(BOX, 'ArrowDown');
+    await page.waitForFunction(sel => document.querySelector(sel).getAttribute('aria-activedescendant') === 'search-opt-1', BOX);
+    assert.equal(await page.evaluate(sel => document.querySelector(sel).selectionStart, BOX), 1);
+    await page.press(BOX, 'ArrowUp');
+    await page.press(BOX, 'ArrowUp');
+    const last = await page.$$eval('#search-list [role=option]', els => els.length - 1);
+    await page.waitForFunction(([sel, id]) => document.querySelector(sel).getAttribute('aria-activedescendant') === id, [BOX, `search-opt-${last}`]);
+    assert.equal(await page.evaluate(sel => document.querySelector(sel).selectionStart, BOX), 1);
+    const visible = await page.evaluate(id => {
+      const list = document.getElementById('search-list').getBoundingClientRect();
+      const option = document.getElementById(id).getBoundingClientRect();
+      return option.top >= list.top - 1 && option.bottom <= list.bottom + 1;
+    }, `search-opt-${last}`);
+    assert.ok(visible);
+    await context.close();
+  });
 });
