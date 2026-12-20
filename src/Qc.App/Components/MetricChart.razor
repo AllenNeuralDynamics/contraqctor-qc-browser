@@ -6,34 +6,35 @@
 @*
     One metric of a check across sessions, as inline SVG: x is the session date, y the value. Points are
     coloured by rig (fixed palette order) when there are at most eight rigs, else neutral with one rig
-    highlighted (Highlight); they are shaped by instance. The expected range is a band, and values outside
-    it are drawn in the failing style. Hovering or focusing a point shows its session (js/cell-tip.js),
+    highlighted (Highlight); they are shaped by instance. The expected range is a band: the newest session's. A value
+    outside it gets a ring in the failed colour, except a value of an older session that was inside the range its own
+    session recorded: that one is drawn hollow, as it did not fail by its own spec. Hovering or focusing a point shows its session (js/cell-tip.js),
     clicking it opens the session at this check.
 *@
 <figure class="chart" data-metric="@Plot.Name">
     <figcaption>
         <span class="c-name">@Plot.Name</span>
-        @if (Plot.Unit is not null)
+        @if (Plot.Min is not null || Plot.Max is not null)
+        {
+            <span class="c-range">Expected @Range()@(Plot.RangeVaries ? " (the newest range)" : "")</span>
+            @if (outside > 0)
+            {
+                <span class="c-out">@outside outside the newest range@(olderSpec > 0 ? $", {olderSpec} of them inside their own" : "")</span>
+            }
+        }
+        else if (Plot.Unit is not null)
         {
             <span class="c-unit">@Plot.Unit</span>
         }
-        @if (Plot.Min is not null || Plot.Max is not null)
-        {
-            <span class="c-range">expected @Range()</span>
-            @if (Plot.RangeVaries)
-            {
-                <span class="c-vary" title="sessions give different expected ranges; the band is the newest session's">varies: newest shown</span>
-            }
-            @if (outside > 0)
-            {
-                <span class="c-out s-failed">@outside outside</span>
-            }
-        }
     </figcaption>
+    @if (Plot.RangeVaries)
+    {
+        <p class="c-vary">The expected range changed over time; points are judged against the newest one.</p>
+    }
 
     @if (Plot.Points.Count == 0)
     {
-        <p class="empty">No values to plot.</p>
+        <p class="note">No values to draw.</p>
     }
     else
     {
@@ -72,24 +73,26 @@
             {
                 var px = X(Days(p.Date)) + Dodge(p.Instance);
                 var py = Y(p.Value);
-                var out_ = Plot.Outside(p.Value);
+                var own = Plot.InsideItsOwnRange(p);
+                var out_ = Plot.Outside(p.Value) && !own;
                 var color = Color(p.Rig, out_);
                 var shape = Shape(p.Instance);
-                var css = "pt" + (out_ ? " out" : "") + (Dimmed(p.Rig) ? " dim" : "");
+                var css = "pt" + (out_ ? " out" : "") + (own ? " own" : "") + (Dimmed(p.Rig) ? " dim" : "");
+                var fill = own ? "var(--paper)" : color;
                 <a href="@State.ViewLink("session/" + Uri.EscapeDataString(p.SessionId), ("key", Key))" data-tip="@Tip(p)" aria-label="@Tip(p)" data-rig="@p.Rig">
                     @switch (shape)
                     {
                         case 1:
-                            <rect class="@css" x="@F(px - 4)" y="@F(py - 4)" width="8" height="8" fill="@color" />
+                            <rect class="@css" x="@F(px - 4)" y="@F(py - 4)" width="8" height="8" fill="@fill" style="@(own ? "stroke: " + color : null)" />
                             break;
                         case 2:
-                            <path class="@css" d="M@(F(px)),@(F(py - 5.2)) L@(F(px + 5)),@(F(py + 3.6)) L@(F(px - 5)),@(F(py + 3.6)) Z" fill="@color" />
+                            <path class="@css" d="M@(F(px)),@(F(py - 5.2)) L@(F(px + 5)),@(F(py + 3.6)) L@(F(px - 5)),@(F(py + 3.6)) Z" fill="@fill" style="@(own ? "stroke: " + color : null)" />
                             break;
                         case 3:
-                            <path class="@css" d="M@(F(px)),@(F(py - 5.5)) L@(F(px + 5.5)),@(F(py)) L@(F(px)),@(F(py + 5.5)) L@(F(px - 5.5)),@(F(py)) Z" fill="@color" />
+                            <path class="@css" d="M@(F(px)),@(F(py - 5.5)) L@(F(px + 5.5)),@(F(py)) L@(F(px)),@(F(py + 5.5)) L@(F(px - 5.5)),@(F(py)) Z" fill="@fill" style="@(own ? "stroke: " + color : null)" />
                             break;
                         default:
-                            <circle class="@css" cx="@F(px)" cy="@F(py)" r="4.5" fill="@color" />
+                            <circle class="@css" cx="@F(px)" cy="@F(py)" r="4.5" fill="@fill" style="@(own ? "stroke: " + color : null)" />
                             break;
                     }
                 </a>
@@ -111,9 +114,13 @@
                     <span class="rig hl-rig"><span class="swatch" style="background: @Qc.App.Components.Viz.Palette[0]"></span>@h</span>
                 }
             }
-            @if (outside > 0)
+            @if (outside > olderSpec)
             {
-                <span class="inst"><svg class="mark" viewBox="-6 -6 12 12" aria-hidden="true"><circle r="4" fill="none" stroke="var(--s-failed)" stroke-width="2" /></svg>outside the expected range</span>
+                <span class="key-out"><svg class="mark" viewBox="-6 -6 12 12" aria-hidden="true"><circle r="4" fill="var(--faint)" stroke="var(--failed)" stroke-width="2" /></svg>outside the newest range</span>
+            }
+            @if (olderSpec > 0)
+            {
+                <span class="key-own"><svg class="mark" viewBox="-6 -6 12 12" aria-hidden="true"><circle r="4" fill="none" stroke="var(--muted)" stroke-width="1.5" /></svg>outside the newest range, inside its own older one</span>
             }
             @foreach (var instance in Plot.Instances)
             {
@@ -126,7 +133,7 @@
         <p class="c-note">
             @if (Plot.Undated > 0)
             {
-                <span>@Plot.Undated @(Plot.Undated == 1 ? "value" : "values") of sessions with an unknown date not plotted.</span>
+                <span>@Plot.Undated @(Plot.Undated == 1 ? "value" : "values") of sessions with an unknown date not drawn.</span>
             }
             @if (Plot.Missing > 0)
             {
@@ -151,12 +158,14 @@
 
     private bool ByRig => ColoursRigs(Plot.Rigs.Count);
 
+    // values outside the newest range, and how many of those were inside the range their own session recorded
     private int outside;
+    private int olderSpec;
 
     // categorical slots in fixed order (dataviz reference palette, light); past eight rigs no rig gets a hue
     private static readonly string[] Palette = Qc.App.Components.Viz.Palette;
     private const string Other = Qc.App.Components.Viz.Neutral;
-    private const string Failing = "#c2412d";
+    private const string Failing = "#c8372d";
 
     private const double Width = 560, Height = 220, Left = 56, Right = 14, Top = 12, Bottom = 30;
     private const double PlotWidth = Width - Left - Right, PlotHeight = Height - Top - Bottom;
@@ -168,6 +177,7 @@
     protected override void OnParametersSet()
     {
         outside = Plot.Points.Count(p => Plot.Outside(p.Value));
+        olderSpec = Plot.Points.Count(Plot.InsideItsOwnRange);
         if (Plot.Points.Count == 0) return;
 
         var days = Plot.Points.Select(p => Days(p.Date)).ToList();
@@ -216,7 +226,7 @@
 
     private string Label() =>
         $"{Plot.Name} by session date: {Plot.Points.Count} values"
-        + (Plot.Min is not null || Plot.Max is not null ? $", {outside} outside the expected range {Range()}" : "")
+        + (Plot.Min is not null || Plot.Max is not null ? $", {outside} outside the newest expected range {Range()}" : "")
         + ". Each point opens its session.";
 
     private int Shape(string instance)
@@ -257,10 +267,12 @@
         builder.CloseElement();
     };
 
-    private string Range()
+    private string Range() => Range(Plot.Min, Plot.Max);
+
+    private string Range(double? lo, double? hi)
     {
         var unit = Plot.Unit is null ? "" : " " + Plot.Unit;
-        return (Plot.Min, Plot.Max) switch
+        return (lo, hi) switch
         {
             ({ } min, { } max) => $"{ResultDisplay.Number(min)} – {ResultDisplay.Number(max)}{unit}",
             ({ } min, null) => $"≥ {ResultDisplay.Number(min)}{unit}",
@@ -271,9 +283,11 @@
 
     private string Tip(PlotPoint p)
     {
-        var instance = p.Instance.Length > 0 ? $" · {p.Instance}" : "";
+        var instance = p.Instance.Length > 0 ? $" ({p.Instance})" : "";
         var unit = Plot.Unit is null ? "" : " " + Plot.Unit;
-        return $"{Plot.Name}{instance}: {ResultDisplay.Number(p.Value)}{unit}{(Plot.Outside(p.Value) ? " · outside the expected range" : "")}\n{p.SessionId} · {p.Rig} · "
+        var judged = Plot.InsideItsOwnRange(p) ? "\noutside the newest range, inside its own " + Range(p.Min, p.Max)
+            : Plot.Outside(p.Value) ? "\noutside the newest range" : "";
+        return $"{Plot.Name}{instance}: {ResultDisplay.Number(p.Value)}{unit}{judged}\n{p.SessionId}\nrig {p.Rig}, "
             + Local(p.Date).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
     }
 }

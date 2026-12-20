@@ -12,16 +12,12 @@
 *@
 <figure class="chart spread" data-metric="@Spread.Name">
     <figcaption>
-        <span class="c-name">@Spread.Name by rig</span>
-        @if (Plot?.Unit is { } unit)
-        {
-            <span class="c-unit">@unit</span>
-        }
-        <span>sorted by median</span>
+        <span class="c-name">@Spread.Name</span>
+        <span class="c-unit">@(Plot?.Unit is { } unit ? unit + ", " : "")rigs sorted by median</span>
     </figcaption>
     @if (Spread.Rigs.Count == 0)
     {
-        <p class="empty">No values to compare.</p>
+        <p class="note">No values to compare.</p>
     }
     else
     {
@@ -41,7 +37,7 @@
             @if (Spread.Overall is { } all)
             {
                 <line class="overall" x1="@F(X(all.Median))" x2="@F(X(all.Median))" y1="@F(Top - 4)" y2="@F(Top + RowsHeight)" />
-                <g><text x="@F(X(all.Median))" y="@F(Top - 7)" text-anchor="middle">overall median @ResultDisplay.Number(all.Median)</text></g>
+                <g><text x="@F(X(all.Median))" y="@F(Top - 7)" text-anchor="middle">all rigs @Short(all.Median)</text></g>
             }
             @for (var i = 0; i < Spread.Rigs.Count; i++)
             {
@@ -59,21 +55,14 @@
                 </g>
             }
         </svg>
-        <p class="c-note">
-            @if (Spread.Cut)
-            {
-                <span>@Spread.Rigs.Count of @Spread.TotalRigs rigs: the @InsightCaps.RigsShownWhenCut furthest from the overall median@(Query.Rigs.Count > 0 ? ", and the rigs picked in the filter" : "").</span>
-            }
-            else
-            {
-                <span>@Count(Spread.TotalRigs, "rig", "rigs").</span>
-            }
-            <span>Box: middle half of the values; whiskers: least to greatest.</span>
-        </p>
+        @if (Spread.Cut)
+        {
+            <p class="c-note">@Spread.Rigs.Count of @Spread.TotalRigs rigs: the @InsightCaps.RigsShownWhenCut furthest from the overall median@(Query.Rigs.Count > 0 ? ", and the rigs picked in the filter" : "").</p>
+        }
         <details class="as-table">
-            <summary>as a table</summary>
-            <table class="i-table">
-                <thead><tr><th scope="col">rig</th><th scope="col">values</th><th scope="col">median</th><th scope="col">middle half</th><th scope="col">range</th></tr></thead>
+            <summary>Show as a table</summary>
+            <table class="data i-table">
+                <thead><tr><th scope="col">Rig</th><th scope="col">Values</th><th scope="col">Median</th><th scope="col">Middle half</th><th scope="col">Range</th></tr></thead>
                 <tbody>
                     @foreach (var box in Spread.Rigs)
                     {
@@ -122,11 +111,13 @@
 
     private double X(double value) => Left + x.Map(value);
 
+    private static string Short(double value) => value.ToString("G4", System.Globalization.CultureInfo.InvariantCulture);
+
     private bool Picked(string rig) => Query.Rigs.Contains(rig, StringComparer.Ordinal);
 
     private string Tip(SpreadBox box) =>
-        $"{box.Rig} · {box.N} values\nmedian {ResultDisplay.Number(box.Median)} · middle half {ResultDisplay.Number(box.Q1)} – {ResultDisplay.Number(box.Q3)}"
-        + $" · range {ResultDisplay.Number(box.Lo)} – {ResultDisplay.Number(box.Hi)}\nopens the matrix at this rig";
+        $"{box.Rig}, {box.N} values\nmedian {ResultDisplay.Number(box.Median)}, middle half {ResultDisplay.Number(box.Q1)} – {ResultDisplay.Number(box.Q3)}"
+        + $", range {ResultDisplay.Number(box.Lo)} – {ResultDisplay.Number(box.Hi)}\nOpens the matrix at this rig";
 
     private string Label() =>
         $"{Spread.Name} per rig, sorted by median: lowest {Spread.Rigs[0].Rig} ({ResultDisplay.Number(Spread.Rigs[0].Median)}), "

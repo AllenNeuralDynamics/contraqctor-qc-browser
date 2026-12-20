@@ -257,6 +257,32 @@ public class InsightsTests
     }
 
     [Fact]
+    public void APointOutsideTheNewestRangeButInsideItsOwnIsToldApartFromAFailure()
+    {
+        var day = new DateTimeOffset(2026, 9, 7, 9, 0, 0, TimeSpan.Zero);
+        SessionColumn Column(string id, int d) => new(id, id + "@1", id, day.AddDays(d), "rig-01", "s");
+        var sessions = new List<SessionColumn> { Column("new", 3), Column("old", 2), Column("bad", 1) };
+        var plot = MetricPlot.Build(
+        [
+            new MetricPoint("bad", "", "rate", 36, "Hz", 25, 35),
+            new MetricPoint("old", "", "rate", 34.5, "Hz", 25, 35),
+            new MetricPoint("new", "", "rate", 30, "Hz", 26, 34),
+        ], sessions)[0];
+
+        var byId = plot.Points.ToDictionary(p => p.SessionId);
+        Assert.Equal((25.0, 35.0), (byId["old"].Min, byId["old"].Max));
+        // outside the newest 26 – 34, inside its own 25 – 35: an older spec, not a failure
+        Assert.True(plot.Outside(byId["old"].Value));
+        Assert.True(plot.InsideItsOwnRange(byId["old"]));
+        // outside both: a real failure
+        Assert.False(plot.InsideItsOwnRange(byId["bad"]));
+        // inside the newest range: neither
+        Assert.False(plot.InsideItsOwnRange(byId["new"]));
+        // a point without a recorded range of its own is judged by the newest only
+        Assert.False(plot.InsideItsOwnRange(byId["old"] with { Min = null, Max = null }));
+    }
+
+    [Fact]
     public void SubjectStatusesParseTheCacheNames()
     {
         Assert.Equal(QcStatus.Error, SubjectTimeline.ParseStatus("error"));

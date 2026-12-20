@@ -4,13 +4,13 @@
 
 @* A session search box (autocomplete over session ids, asset names and session names); picking one gives its session id. *@
 <div class="picker">
-    <input id="@Id" type="text" autocomplete="off" spellcheck="false" placeholder="session id, asset or session name…"
+    <input id="@Id" type="text" autocomplete="off" spellcheck="false" placeholder="Session id, asset or session name"
            role="combobox" aria-autocomplete="list" aria-expanded="@(Shown ? "true" : "false")" aria-controls="@(Id + "-list")"
            aria-activedescendant="@(Shown && active >= 0 ? OptionId(active) : null)" aria-label="@Label"
            value="@text" @oninput="OnInput" @onkeydown="OnKeyDown" @onfocus="() => open = true" @onblur="() => open = false" />
     @if (Shown)
     {
-        <div id="@(Id + "-list")" class="suggest" role="listbox" aria-label="sessions">
+        <div id="@(Id + "-list")" class="suggest" role="listbox" aria-label="Sessions">
             @for (var i = 0; i < options.Count; i++)
             {
                 var option = options[i];

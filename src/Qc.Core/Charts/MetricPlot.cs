@@ -6,7 +6,9 @@ namespace Qc.Core.Charts;
 /// <summary>A metric value placed on a chart: one session (and instance), at the session's date.</summary>
 /// <param name="Rig">The session's rig, or <c>–</c> when it is not known.</param>
 /// <param name="Instance">Dynamic collection instance; empty when there is none.</param>
-public sealed record PlotPoint(string SessionId, DateTimeOffset Date, string Rig, string Instance, double Value);
+/// <param name="Min">Lower end of the expected range this session recorded; null when it recorded none.</param>
+/// <param name="Max">Upper end of the expected range this session recorded; null when it recorded none.</param>
+public sealed record PlotPoint(string SessionId, DateTimeOffset Date, string Rig, string Instance, double Value, double? Min = null, double? Max = null);
 
 /// <summary>The values of one metric of a check across sessions, ready to chart.</summary>
 /// <param name="Unit">Unit of the newest session that gives one.</param>
@@ -38,6 +40,15 @@ public sealed record MetricPlot(
     public bool Outside(double value) => (Min is { } lo && value < lo) || (Max is { } hi && value > hi);
 
     /// <summary>
+    /// Whether a point is outside the newest range (<see cref="Outside"/>) but inside the range its own session recorded:
+    /// an older session judged by a spec that changed since, not a failure of its own.
+    /// </summary>
+    public bool InsideItsOwnRange(PlotPoint point) =>
+        Outside(point.Value)
+        && (point.Min is not null || point.Max is not null)
+        && !((point.Min is { } lo && point.Value < lo) || (point.Max is { } hi && point.Value > hi));
+
+    /// <summary>
     /// One plot per metric name (sorted, ordinal) of <paramref name="metrics"/>. Values of sessions not in
     /// <paramref name="sessions"/> are ignored.
     /// </summary>
@@ -61,7 +72,7 @@ public sealed record MetricPlot(
                 // NaN and infinities cannot be placed on an axis: they count as no value
                 if (m.Value is not { } value || !double.IsFinite(value)) missing++;
                 else if (column.Date is not { } date) undated++;
-                else points.Add(new PlotPoint(m.SessionId, date, MatrixDisplay.Rig(column), m.Instance, value));
+                else points.Add(new PlotPoint(m.SessionId, date, MatrixDisplay.Rig(column), m.Instance, value, Finite(m.Min), Finite(m.Max)));
             }
             points.Sort((a, b) => a.Date.CompareTo(b.Date));
 
@@ -81,6 +92,8 @@ public sealed record MetricPlot(
         }
         return plots;
     }
+
+    private static double? Finite(double? value) => value is { } v && double.IsFinite(v) ? v : null;
 
     private static int Distinct(IEnumerable<double?> values) =>
         values.OfType<double>().Where(double.IsFinite).Distinct().Count();

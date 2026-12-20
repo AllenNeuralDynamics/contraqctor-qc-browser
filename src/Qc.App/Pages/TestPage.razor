@@ -13,43 +13,47 @@
 <PageTitle>contraqctor QC/test</PageTitle>
 
 <div class="test-page">
-    <p class="crumbs"><a href="@State.HomeLink()">matrix</a> / test</p>
-    <h1>@(Key ?? "no test")</h1>
+    <p class="crumb"><a href="@State.HomeLink()">← Matrix</a></p>
+    <h1 class="title">@(string.IsNullOrEmpty(Key) ? "No check" : Readable.CheckOfKey(Key))</h1>
+    @if (!string.IsNullOrEmpty(Key))
+    {
+        <p class="key-line"><code class="test-key">@Key</code></p>
+    }
 
     @if (error is not null)
     {
-        <p class="msg error">@error</p>
-        <p class="hint">Data root: <code>@Data.Root</code></p>
+        <p class="state problem"><span class="msg error">@error</span> <a class="action" href="@State.HomeLink()">Back to the matrix</a></p>
     }
     else if (string.IsNullOrEmpty(Key))
     {
-        <p class="empty">No test given: open one from the matrix.</p>
+        <p class="state empty">No check given. <a class="action" href="@State.HomeLink()">Open one from the matrix</a></p>
     }
     else if (sessions is null)
     {
-        <p class="empty loading">reading sessions…</p>
+        <p class="state loading">Reading sessions…</p>
     }
     else if (sessions.Count == 0)
     {
-        <p class="empty">No sessions match the matrix filters.</p>
+        <p class="state empty">No sessions match the matrix filters. <a class="action" href="@State.Link("test", ("key", Key))">Look at every session</a></p>
     }
     else
     {
-        <p class="count">@Summary()</p>
+        <p class="verdict">@Verdict()</p>
+        <p class="sub scope">@Scope()</p>
 
-        <section class="panel metrics-panel">
-            <h2>metrics</h2>
+        <section class="section metrics-panel">
+            <h2>Metrics</h2>
             @if (plots.Count == 0)
             {
-                <p class="empty">This check reports no metrics in these sessions.</p>
+                <p class="note">This check reports no metrics in these sessions.</p>
             }
             else
             {
                 @if (plots.Any(p => !MetricChart.ColoursRigs(p.Rigs.Count)))
                 {
                     <label class="rig-pick">
-                        <span>more than eight rigs, so no rig has a colour: highlight one</span>
-                        <input list="rig-options" id="rig-pick" placeholder="rig…" value="@highlight" @onchange="e => highlight = e.Value as string is { Length: > 0 } v ? v : null" />
+                        <span>More than eight rigs, so points are grey. Highlight one:</span>
+                        <input list="rig-options" id="rig-pick" placeholder="Rig" value="@highlight" @onchange="e => highlight = e.Value as string is { Length: > 0 } v ? v : null" />
                         <datalist id="rig-options">
                             @foreach (var rig in plots.SelectMany(p => p.Rigs).Distinct().Order(StringComparer.Ordinal))
                             {
@@ -69,8 +73,9 @@
 
         @if (spreads.Count > 0)
         {
-            <section class="panel spread-panel">
-                <h2>by rig</h2>
+            <section class="section spread-panel">
+                <h2>By rig</h2>
+                <p class="note">The box is the middle half of a rig's values, the line runs from least to greatest, and the tick is the median.</p>
                 <div class="charts">
                     @foreach (var spread in spreads)
                     {
@@ -80,24 +85,27 @@
             </section>
         }
 
-        <section class="panel failing-panel">
-            <h2>failing sessions <span class="count">@failing.Count</span></h2>
+        <section class="section failing-panel">
+            <div class="section-head">
+                <h2>Failing sessions</h2>
+                <span class="note failing-scope">@FailingScope()</span>
+            </div>
             @if (failing.Count == 0)
             {
-                <p class="empty">No session failed this check.</p>
+                <p class="note">No session failed this check.</p>
             }
             else
             {
                 var instances = failing.Any(f => f.Result.Instance.Length > 0);
-                <table class="failing">
+                <table class="data failing">
                     <thead>
                         <tr>
-                            <th>date</th><th>rig</th><th>status</th>
+                            <th>Date</th><th>Rig</th><th>Status</th>
                             @if (instances)
                             {
-                                <th>instance</th>
+                                <th>Instance</th>
                             }
-                            <th>message</th>
+                            <th>Message</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -106,12 +114,12 @@
                             <tr>
                                 <td class="date"><a href="@State.ViewLink("session/" + Uri.EscapeDataString(column.SessionId), ("key", Key))" title="@column.AssetName">@Date(column)</a></td>
                                 <td>@MatrixDisplay.Rig(column)</td>
-                                <td class="s-@MatrixDisplay.Name(result.Status)">@MatrixDisplay.Name(result.Status)</td>
+                                <td class="text s-@MatrixDisplay.Name(result.Status)">@MatrixDisplay.Name(result.Status)</td>
                                 @if (instances)
                                 {
                                     <td>@result.Instance</td>
                                 }
-                                <td class="message">@result.Message</td>
+                                <td class="text message">@result.Message</td>
                             </tr>
                         }
                     </tbody>
@@ -180,15 +188,45 @@
         }
     }
 
-    private string Summary()
+    // the answer first: how often it failed, and how long ago the last failure was
+    private string Verdict()
     {
         var sessionsFailing = failing.Select(f => f.Column.SessionId).Distinct(StringComparer.Ordinal).Count();
-        var which = capped ? $"the newest {InsightCaps.MetricSessions} sessions in the filter" : $"{sessions!.Count} {(sessions.Count == 1 ? "session" : "sessions")} in the filter";
-        return $"{which} · ran in {ran} · failing in {sessionsFailing}";
+        if (ran == 0) return sessions!.Count == 1 ? "Did not run in this session." : $"Did not run in any of the {sessions.Count} sessions.";
+        if (sessionsFailing == 0) return $"No failure in the {Plural(ran, "session", "sessions")} it ran in.";
+        var what = failing.Any(f => f.Result.Status == QcStatus.Error) ? "Failed or errored" : "Failed";
+        var last = failing.Select(f => f.Column.Date).FirstOrDefault(d => d is not null);
+        return $"{what} in {sessionsFailing} of {Plural(ran, "session", "sessions")}" + (last is { } d ? $"; last failure {Ago(d)}." : ".");
     }
+
+    private static string Ago(DateTimeOffset date)
+    {
+        var day = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(date, Qc.App.Services.AppState.Zone).DateTime);
+        var days = Qc.App.Services.AppState.Today.DayNumber - day.DayNumber;
+        return days switch
+        {
+            <= 0 => "today",
+            1 => "yesterday",
+            <= 60 => $"{days} days ago",
+            _ => "on " + day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+        };
+    }
+
+    private string Scope() =>
+        capped
+            ? $"Read from the newest {InsightCaps.MetricSessions} sessions in the filter."
+            : $"Read from {(sessions!.Count == 1 ? "the one session" : $"all {sessions.Count} sessions")} in the filter.";
+
+    // the table covers the same sessions as the charts: the newest 500 in the filter at most
+    private string FailingScope() =>
+        capped
+            ? $"In the newest {InsightCaps.MetricSessions} sessions in the filter"
+            : $"In all {Plural(sessions!.Count, "session", "sessions")} in the filter (the newest {InsightCaps.MetricSessions} at most)";
+
+    private static string Plural(int n, string one, string many) => $"{n} {(n == 1 ? one : many)}";
 
     private static string Date(SessionColumn column) =>
         column.Date is { } d
             ? TimeZoneInfo.ConvertTime(d, Qc.App.Services.AppState.Zone).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
-            : "unknown";
+            : "unknown date";
 }

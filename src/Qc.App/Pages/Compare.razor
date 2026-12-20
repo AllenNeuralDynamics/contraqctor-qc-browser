@@ -17,78 +17,90 @@
     change first) and every metric that differs, with the change and whether each value is inside the expected range.
 *@
 <div class="compare-page">
-    <p class="crumbs"><a href="@State.HomeLink()">matrix</a> / <a href="@State.ViewLink("insights")">insights</a> / compare</p>
-    <h1>compare two sessions</h1>
+    <p class="crumb"><a href="@State.ViewLink("insights")">← Insights</a></p>
+    <h1 class="title">Compare two sessions</h1>
 
     <div class="compare-pick">
         <label>
-            <span class="f-name">session A @(A is null ? "" : "· " + A)</span>
-            <SessionPicker Id="pick-a" Label="session A" Facets="facets" OnPick="id => Go(id, B)" />
+            <span class="f-name">Session A</span>
+            @if (A is not null)
+            {
+                <span class="picked mono">@A</span>
+            }
+            <SessionPicker Id="pick-a" Label="Session A" Facets="facets" OnPick="id => Go(id, B)" />
         </label>
         <label>
-            <span class="f-name">session B @(B is null ? "" : "· " + B)</span>
-            <SessionPicker Id="pick-b" Label="session B" Facets="facets" OnPick="id => Go(A, id)" />
+            <span class="f-name">Session B</span>
+            @if (B is not null)
+            {
+                <span class="picked mono">@B</span>
+            }
+            <SessionPicker Id="pick-b" Label="Session B" Facets="facets" OnPick="id => Go(A, id)" />
         </label>
         @if (A is not null && B is not null)
         {
-            <button type="button" class="btn swap" @onclick="() => Go(B, A)">swap A and B</button>
+            <button type="button" class="link-btn swap" @onclick="() => Go(B, A)">Swap A and B</button>
         }
     </div>
 
     @if (error is not null)
     {
-        <p class="msg error">@error</p>
+        <p class="state problem"><span class="msg error">@error</span></p>
     }
     else if (A is null || B is null)
     {
-        <p class="empty">Pick @(A is null && B is null ? "two sessions" : "a second session") to compare: type part of a session id, asset name or session name above. You can also tick two session columns in the matrix, or use "compare with…" on a session page.</p>
+        <p class="state empty">Pick @(A is null && B is null ? "two sessions" : "a second session") to compare: type part of a session id, asset name or session name above.</p>
     }
     else if (comparison is null)
     {
-        <p class="empty loading">reading both sessions…</p>
+        <p class="state loading">Reading both sessions…</p>
     }
     else
     {
-        <section class="panel insight">
-            <h2>sessions</h2>
-            <table class="i-table compare-meta">
+        var checksDiffer = comparison.Statuses.Count(s => s.Changed);
+        var metricsDiffer = comparison.Metrics.Count(m => m.Changed);
+        <p class="verdict">@CompareVerdict(checksDiffer, metricsDiffer)</p>
+        <div class="sub">
+            <label class="check"><input type="checkbox" class="show-unchanged" checked="@showUnchanged" @onchange="e => showUnchanged = e.Value is true" /> Show unchanged</label>
+        </div>
+
+        <section class="section">
+            <h2>Sessions</h2>
+            <table class="data compare-meta">
                 <thead><tr><th scope="col"></th><th scope="col">A</th><th scope="col">B</th></tr></thead>
                 <tbody>
                     <tr>
-                        <th scope="row">session</th>
+                        <th scope="row">Session</th>
                         <td><a href="@State.Link("session/" + Uri.EscapeDataString(A))">@A</a></td>
                         <td><a href="@State.Link("session/" + Uri.EscapeDataString(B))">@B</a></td>
                     </tr>
-                    @foreach (var (name, a, b) in Meta())
+                    @foreach (var (name, label, a, b) in Meta())
                     {
-                        <tr class="@(a != b ? "differs" : null)" data-field="@name"><th scope="row">@name</th><td>@a</td><td>@b</td></tr>
+                        <tr class="@(a != b ? "differs" : null)" data-field="@name"><th scope="row">@label</th><td>@a</td><td>@b</td></tr>
                     }
                 </tbody>
             </table>
         </section>
 
-        <section class="panel insight">
-            <div class="i-head">
-                <h2>checks <span class="count">@Changed(comparison.Statuses.Count(s => s.Changed), "differ")</span></h2>
-                <label class="f check"><input type="checkbox" class="show-unchanged" checked="@showUnchanged" @onchange="e => showUnchanged = e.Value is true" /> show unchanged</label>
-            </div>
+        <section class="section">
+            <h2>Checks <span class="count">@Changed(checksDiffer)</span></h2>
             @{ var statuses = comparison.Statuses.Where(s => showUnchanged || s.Changed).ToList(); }
             @if (statuses.Count == 0)
             {
-                <p class="empty">Every check has the same status in both sessions.</p>
+                <p class="note">Every check has the same status in both sessions.</p>
             }
             else
             {
-                <table class="i-table status-diff">
-                    <thead><tr><th scope="col">check</th><th scope="col">instance</th><th scope="col">A</th><th scope="col">B</th></tr></thead>
+                <table class="data status-diff">
+                    <thead><tr><th scope="col">Check</th><th scope="col">Instance</th><th scope="col">A</th><th scope="col">B</th></tr></thead>
                     <tbody>
                         @foreach (var s in statuses)
                         {
                             <tr class="@(s.Changed ? "changed" : "same")" data-key="@s.Key">
-                                <th scope="row"><a href="@State.Link("test", ("key", s.Key))" title="@s.Key">@s.Key</a></th>
+                                <th scope="row"><a href="@State.Link("test", ("key", s.Key))" title="@s.Key">@Readable.CheckOfKey(s.Key)</a></th>
                                 <td>@s.Instance</td>
-                                <td class="st @StatusClass(s.A)"><a href="@State.Link("session/" + Uri.EscapeDataString(A), ("key", s.Key))">@Status(s.A)</a></td>
-                                <td class="st @StatusClass(s.B)"><a href="@State.Link("session/" + Uri.EscapeDataString(B), ("key", s.Key))">@Status(s.B)</a></td>
+                                <td class="st text @StatusClass(s.A)"><a href="@State.Link("session/" + Uri.EscapeDataString(A), ("key", s.Key))">@Status(s.A)</a></td>
+                                <td class="st text @StatusClass(s.B)"><a href="@State.Link("session/" + Uri.EscapeDataString(B), ("key", s.Key))">@Status(s.B)</a></td>
                             </tr>
                         }
                     </tbody>
@@ -96,26 +108,26 @@
             }
         </section>
 
-        <section class="panel insight">
-            <h2>metrics <span class="count">@Changed(comparison.Metrics.Count(m => m.Changed), "differ")</span></h2>
+        <section class="section">
+            <h2>Metrics <span class="count">@Changed(metricsDiffer)</span></h2>
             @{ var metrics = comparison.Metrics.Where(m => showUnchanged || m.Changed).ToList(); }
             @if (metrics.Count == 0)
             {
-                <p class="empty">@(comparison.Metrics.Count == 0 ? "Neither session reports metrics." : "Every metric has the same value in both sessions.")</p>
+                <p class="note">@(comparison.Metrics.Count == 0 ? "Neither session reports metrics." : "Every metric has the same value in both sessions.")</p>
             }
             else
             {
-                <table class="i-table metric-diff">
-                    <thead><tr><th scope="col">check</th><th scope="col">metric</th><th scope="col">A</th><th scope="col">B</th><th scope="col">B − A</th><th scope="col">expected</th></tr></thead>
+                <table class="data metric-diff">
+                    <thead><tr><th scope="col">Check</th><th scope="col">Metric</th><th scope="col" class="num">A</th><th scope="col" class="num">B</th><th scope="col" class="num">B − A</th><th scope="col">Expected</th></tr></thead>
                     <tbody>
                         @foreach (var m in metrics)
                         {
                             <tr class="@(m.Changed ? "changed" : "same")" data-metric="@m.Name">
-                                <td title="@m.Key">@CoFailMatrix.Abbreviate(m.Key)@(m.Instance.Length > 0 ? " · " + m.Instance : "")</td>
-                                <th scope="row">@m.Name</th>
-                                <td>@Value(m.A, m.Inside(m.A))</td>
-                                <td>@Value(m.B, m.Inside(m.B))</td>
-                                <td>@(m.Delta is { } d ? (d > 0 ? "+" : "") + ResultDisplay.Number(d) : "")</td>
+                                <td class="text" title="@m.Key">@Readable.CheckOfKey(m.Key)@(m.Instance.Length > 0 ? " (" + m.Instance + ")" : "")</td>
+                                <th scope="row" class="mono">@m.Name</th>
+                                <td class="num">@Value(m.A, m.Inside(m.A))</td>
+                                <td class="num">@Value(m.B, m.Inside(m.B))</td>
+                                <td class="num">@(m.Delta is { } d ? (d > 0 ? "+" : "") + ResultDisplay.Number(d) : "")</td>
                                 <td>@Range(m)</td>
                             </tr>
                         }
@@ -193,23 +205,31 @@
         Navigation.NavigateTo(State.Link("compare", parameters.ToArray()));
     }
 
-    private IEnumerable<(string Name, string A, string B)> Meta()
+    private IEnumerable<(string Name, string Label, string A, string B)> Meta()
     {
         var (a, b) = (sessions[A!], sessions[B!]);
         static string Or(string? value) => string.IsNullOrEmpty(value) ? MatrixDisplay.Unknown : value;
-        yield return ("subject", MatrixDisplay.Subject(a.Column), MatrixDisplay.Subject(b.Column));
-        yield return ("rig", MatrixDisplay.Rig(a.Column), MatrixDisplay.Rig(b.Column));
-        yield return ("experimenter", MatrixDisplay.Experimenters(a.Column), MatrixDisplay.Experimenters(b.Column));
-        yield return ("date", When(a.Column.Date), When(b.Column.Date));
-        yield return ("contract", Or(a.ContractName), Or(b.ContractName));
-        yield return ("contract version", Or(a.ContractVersion), Or(b.ContractVersion));
-        yield return ("contraqctor version", Or(a.ContraqctorVersion), Or(b.ContraqctorVersion));
+        yield return ("subject", "Subject", MatrixDisplay.Subject(a.Column), MatrixDisplay.Subject(b.Column));
+        yield return ("rig", "Rig", MatrixDisplay.Rig(a.Column), MatrixDisplay.Rig(b.Column));
+        yield return ("experimenter", "Experimenter", MatrixDisplay.Experimenters(a.Column), MatrixDisplay.Experimenters(b.Column));
+        yield return ("date", "Date", When(a.Column.Date), When(b.Column.Date));
+        yield return ("contract", "Contract", Or(a.ContractName), Or(b.ContractName));
+        yield return ("contract version", "Contract version", Or(a.ContractVersion), Or(b.ContractVersion));
+        yield return ("contraqctor version", "contraqctor version", Or(a.ContraqctorVersion), Or(b.ContraqctorVersion));
     }
 
-    private static string Changed(int n, string what) => $"{n} {what}";
+    private static string Changed(int n) => n == 0 ? "none differ" : $"{n} differ";
+
+    private static string CompareVerdict(int checks, int metrics) => (checks, metrics) switch
+    {
+        (0, 0) => "The two sessions have the same statuses and metric values.",
+        (_, 0) => $"{checks} {(checks == 1 ? "check differs" : "checks differ")}; the metrics are the same.",
+        (0, _) => $"Every check has the same status; {metrics} {(metrics == 1 ? "metric differs" : "metrics differ")}.",
+        _ => $"{checks} {(checks == 1 ? "check" : "checks")} and {metrics} {(metrics == 1 ? "metric" : "metrics")} differ between A and B.",
+    };
 
     private static string Status(QcStatus? status) =>
-        status is { } s ? $"{MatrixDisplay.Symbol(s)} {MatrixDisplay.Name(s)}" : "– not in session";
+        status is { } s ? $"{MatrixDisplay.Symbol(s)} {MatrixDisplay.Name(s)}" : "not in session";
 
     private static RenderFragment Value(double? value, bool? inside) => builder =>
     {
@@ -220,7 +240,7 @@
         }
         builder.OpenElement(1, "span");
         builder.AddAttribute(2, "class", inside switch { true => "inside-yes", false => "inside-no", _ => null });
-        builder.AddContent(3, ResultDisplay.Number(v) + inside switch { true => " ✔ inside", false => " ✖ outside", _ => "" });
+        builder.AddContent(3, ResultDisplay.Number(v) + inside switch { true => " inside", false => " outside", _ => "" });
         builder.CloseElement();
     };
 

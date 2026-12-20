@@ -28,14 +28,14 @@ describe('compare two sessions', () => {
   it('shows the metadata side by side and the checks whose status changed, worst first', async () => {
     const { page, context, problems } = await openApp(browser, `compare?a=${A}&b=${B}&${ROOT_R}`, { wait: '.compare-page table.status-diff, .compare-page .msg.error' });
     const meta = await page.$$eval('.compare-meta tbody tr', trs => trs.map(r => [...r.cells].map(c => c.textContent.trim())));
-    assert.deepEqual(meta.find(r => r[0] === 'subject'), ['subject', '100001', '100002']);
-    assert.deepEqual(meta.find(r => r[0] === 'experimenter'), ['experimenter', 'Ada Example', 'Bo Sample']);
+    assert.deepEqual(meta.find(r => r[0] === 'Subject'), ['Subject', '100001', '100002']);
+    assert.deepEqual(meta.find(r => r[0] === 'Experimenter'), ['Experimenter', 'Ada Example', 'Bo Sample']);
     assert.equal(await page.getAttribute('.compare-meta tr[data-field="rig"]', 'class'), null);
     assert.equal(await page.getAttribute('.compare-meta tr[data-field="subject"]', 'class'), 'differs');
 
     const changed = await page.$$eval('table.status-diff tbody tr', trs => trs.map(r => [r.dataset.key, ...[...r.cells].slice(1).map(c => c.textContent.trim())]));
-    assert.deepEqual(changed[0], [PARSE, '', '‼ error', '✔ passed']);
-    assert.ok(changed.some(r => r[0] === 'CameraQc.test_frame_rate @ cameras[*]' && r[1] === 'SideCamera' && r[3] === '✖ failed'));
+    assert.deepEqual(changed[0], [PARSE, '', '‼ error', '✓ passed']);
+    assert.ok(changed.some(r => r[0] === 'CameraQc.test_frame_rate @ cameras[*]' && r[1] === 'SideCamera' && r[3] === '✕ failed'));
     assert.ok(changed.every(r => r[2] !== r[3]));
     // unchanged checks are hidden until asked for
     await page.check('.show-unchanged');
@@ -60,7 +60,7 @@ describe('compare two sessions', () => {
 
   it('"compare with…" on a session page, then the session search picks the other', async () => {
     const { page, context } = await openApp(browser, `session/${A}?${ROOT_R}`, { wait: '.session-page .result, .session-page .all-passed' });
-    await page.click('.crumbs .compare-with');
+    await page.click('.session-meta .compare-with');
     await page.waitForSelector('.compare-page #pick-b');
     assert.match(await page.textContent('.compare-page .empty'), /Pick a second session/);
     await page.fill('#pick-b', 'rig-b');
