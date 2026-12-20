@@ -5,6 +5,9 @@ import datetime
 import json
 import logging
 import os
+import re
+import threading
+import time
 from pathlib import Path
 
 import pyarrow as pa
@@ -16,6 +19,7 @@ from qc_runner import child, cli
 from qc_runner.cli import main
 from qc_runner.discover import processed_session_ids
 from qc_runner.lock import LOCK_FILE, LockLost, RunLock, store_for
+from qc_runner.process import Processed
 
 TESTS = Path(__file__).parent
 UTC = datetime.UTC
@@ -505,6 +509,92 @@ def test_a_lock_taken_over_mid_batch_stops_the_pass_without_appending(run, out, 
     assert run("--batch-size", "10") == 1
 
     assert not (out / "cache" / "manifest.json").exists()
+
+
+# Parallel workers and the memory cap.
+
+
+def test_workers_run_concurrently(table, raw, out, tmp_path, monkeypatch):
+    rows = pq.read_table(table).to_pylist()
+    rows.append({**rows[-1], "session_id": "s4", "raw_s3_location": "s3://aind-open-data/a_4"})
+    pq.write_table(pa.Table.from_pylist(rows, schema=pq.read_schema(table)), table)
+    (raw / "a_4").mkdir()
+    from contraqctor.qc.base import Result, Status
+    from contraqctor.qc.results import read_results, write_results
+
+    def sleepy(row, *, output_root, **kwargs):
+        time.sleep(1.0)
+        result = Result(status=Status.PASSED, result=None, test_name="t", suite_name="S")
+        folder = write_results({"fake": [result]}, Path(output_root) / row.asset_name)
+        return Processed(row=row, location=str(folder), results=read_results(folder), seconds=1.0, peak_rss_bytes=1)
+
+    appends = []
+    real_append = cli.append_to_cache
+
+    def recording_append(cache, entries):
+        appends.append((threading.current_thread() is threading.main_thread(), len(entries)))
+        return real_append(cache, entries)
+
+    monkeypatch.setattr(cli, "process_session", sleepy)
+    monkeypatch.setattr(cli, "append_to_cache", recording_append)
+    start = time.monotonic()
+
+    assert main(
+        ["run", "--pipeline", "writes", "--session-table", str(table), "--output", str(out),
+         "--mount", f"s3://aind-open-data/={raw}", "--workers", "2", "--batch-size", "2"]
+    ) == 0  # fmt: skip
+
+    assert time.monotonic() - start < 3
+    assert processed_session_ids(out / "cache") == {"s1", "s2", "s3", "s4"}
+    assert appends == [(True, 2), (True, 2)]
+    assert len(read_manifest(out / "cache")["tables"]["sessions"]) == 2
+
+
+def test_one_worker_failure_does_not_stop_others(run, raw, out, monkeypatch, caplog):
+    monkeypatch.setenv(child.EXTRA_PIPELINES_ENV, "writes=fake_pipelines:allocates_if_marked")
+    (raw / "a_2" / "allocate").write_text("")
+
+    with caplog.at_level(logging.INFO, logger="qc_runner"):
+        assert run("--workers", "2", "--worker-memory-gb", "0.3") == 0
+
+    assert processed_session_ids(out / "cache") == {"s1", "s3"}
+    lines = [record.getMessage() for record in caplog.records]
+    assert any(line.startswith("s2 runner-error: stopped at 0.3 GB") for line in lines)
+    assert "To run them again: --retry s2" in lines
+    assert (out / "a_2" / "results.json").exists()  # the error results, which the next pass replaces
+
+
+def test_session_log_line_has_measurements(run, caplog):
+    with caplog.at_level(logging.INFO, logger="qc_runner"):
+        assert run() == 0
+
+    lines = [record.getMessage() for record in caplog.records if record.getMessage().startswith("s1 failed")]
+    assert len(lines) == 1
+    assert re.search(r" seconds=\d+(\.\d+)? peak_rss_mb=\d+$", lines[0])
+
+
+@pytest.mark.parametrize("option", ["--workers", "--worker-memory-gb"])
+def test_workers_and_memory_cap_must_be_positive(run, option):
+    with pytest.raises(SystemExit) as exc:
+        run(option, "0")
+
+    assert exc.value.code != 0
+
+
+def test_the_memory_cap_is_passed_to_each_session(run, monkeypatch):
+    caps = []
+    real = cli.process_session
+
+    def recording(row, **kwargs):
+        caps.append(kwargs["memory_cap_bytes"])
+        return real(row, **kwargs)
+
+    monkeypatch.setattr(cli, "process_session", recording)
+
+    assert run("--limit", "1") == 0
+    assert run("--limit", "1", "--worker-memory-gb", "2") == 0
+
+    assert caps == [int(1.25 * 1024**3), 2 * 1024**3]
 
 
 # Discovery from the metadata database (a fake client, synthetic records) and inferred unsupported versions.

@@ -14,10 +14,31 @@ set -euo pipefail
 
 MOUNT_POINT=/mnt/aind-open-data
 
+# Mountpoint's memory target, in MiB (QC_RUNNER_MOUNT_MEMORY_MB, default 512): part of the container's memory budget
+# (see the runner's Memory safety design). The flag the deployment design names, --max-memory-target, does not exist
+# in the pinned mount-s3 1.26.0 (Dockerfile MOUNTPOINT_VERSION): there the documented equivalent is --memory-target
+# (MiB, minimum 512; a target Mountpoint manages its buffers to stay within, not a hard limit), per the 1.26.0
+# doc/CONFIGURATION.md "Configuring memory usage" and CHANGELOG. The flag is picked from `mount-s3 --help`, so a
+# later mount-s3 that adds --max-memory-target gets it; one with neither runs without a target.
+mount_memory_args() {
+    local mib="${QC_RUNNER_MOUNT_MEMORY_MB:-512}" help
+    help=$(mount-s3 --help 2>&1 || true)
+    if grep -q -- '--max-memory-target' <<<"$help"; then
+        memory_args=(--max-memory-target "$mib")
+    elif grep -q -- '--memory-target' <<<"$help"; then
+        memory_args=(--memory-target "$mib")
+    else
+        echo "warning: mount-s3 has no memory target option; mounting without one." >&2
+        memory_args=()
+    fi
+}
+
 mount_raw() {
     if ! mountpoint -q "$MOUNT_POINT"; then
         mkdir -p "$MOUNT_POINT"
-        if ! mount-s3 --read-only --no-sign-request aind-open-data "$MOUNT_POINT"; then
+        local memory_args
+        mount_memory_args
+        if ! mount-s3 --read-only --no-sign-request "${memory_args[@]}" aind-open-data "$MOUNT_POINT"; then
             cat >&2 <<EOF
 error: could not mount s3://aind-open-data at $MOUNT_POINT with mount-s3.
 Mountpoint needs FUSE inside the container: run it with --device /dev/fuse --cap-add SYS_ADMIN

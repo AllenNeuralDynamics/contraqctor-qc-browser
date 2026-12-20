@@ -6,6 +6,13 @@ the runner writes one holding a single ``error`` result (group ``"runner"``) wit
 subprocess's stderr. The one exception is a session whose inferred version the platform does not support (the child
 exits with code 3 and prints ``QC-RUNNER-UNSUPPORTED <version>``): nothing is written for it. Only a failure to write
 or read that folder itself (for example the output bucket being unreachable) raises.
+
+With a memory cap, a watchdog samples the resident memory of the subprocess and of every process it started every
+``WATCHDOG_INTERVAL`` seconds; over the cap, the whole tree is killed and the error result says
+``stopped at <cap> GB``. Every session is measured: its wall time and the peak of those samples.
+
+:func:`process_session` may be called from several threads at once (the runner's workers): each call drives its own
+subprocess, and the forwarding of a child's stdout to the runner's is serialized.
 """
 
 import datetime
@@ -16,11 +23,14 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any
 
+import psutil
 from contraqctor.qc.base import Result, Status
 from contraqctor.qc.results import ResultsFile, read_results, write_results
 
@@ -38,6 +48,11 @@ TRUNCATED = "[... earlier output truncated]\n"
 _LAST_LINE_LIMIT = 500
 FRESHNESS_TOLERANCE = datetime.timedelta(seconds=2)
 """Slack in telling fresh results from an earlier run's, for ``created`` timestamps stored truncated or rounded."""
+WATCHDOG_INTERVAL = 1.0
+"""Seconds between two samples of a session's memory."""
+GB = 1024**3
+"""Bytes in the GB of ``--worker-memory-gb`` and of the ``stopped at <cap> GB`` message (a GiB)."""
+_forward_lock = threading.Lock()
 
 
 class QCProcessError(Exception):
@@ -54,13 +69,32 @@ class Processed:
     from it, and whether its QC process timed out.
 
     For a session whose inferred version the platform does not support, ``unsupported_version`` is that version,
-    ``results`` is None and no results folder was written."""
+    ``results`` is None and no results folder was written. ``seconds`` is the wall time of the QC process and
+    ``peak_rss_bytes`` the most resident memory it and its own processes were seen using together (sampled every
+    ``WATCHDOG_INTERVAL``); ``stopped_for_memory`` tells that it was killed over its memory cap (its results are
+    the runner's error result)."""
 
     row: SessionRow
     location: str
     results: ResultsFile | None
     timed_out: bool = False
     unsupported_version: str | None = None
+    seconds: float = 0.0
+    peak_rss_bytes: int = 0
+    stopped_for_memory: bool = False
+
+
+@dataclass
+class _Outcome:
+    """What became of the QC subprocess."""
+
+    code: int | None
+    """The exit code; None when the runner killed it (timeout or memory cap)."""
+    stderr: str
+    unsupported: str | None
+    seconds: float
+    peak_rss_bytes: int
+    stopped_for_memory: bool = False
 
 
 def _tail(stderr: IO[bytes]) -> str:
@@ -77,15 +111,46 @@ def _last_line(text: str) -> str:
     return lines[-1][:_LAST_LINE_LIMIT] if lines else ""
 
 
+def _descendants(process: subprocess.Popen) -> list[psutil.Process]:
+    try:
+        return psutil.Process(process.pid).children(recursive=True)
+    except psutil.Error:
+        return []
+
+
 def _kill_tree(process: subprocess.Popen) -> None:
-    """Kills the subprocess and, on POSIX, every process in its session (pipelines may start their own)."""
+    """Kills the subprocess and the processes it started (pipelines may start their own): on POSIX every process in
+    its session, and everywhere the descendants still attached to it."""
+    descendants = _descendants(process)
     if sys.platform == "win32":
         process.kill()
-        return
+    else:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            process.kill()
+    for descendant in descendants:
+        try:
+            descendant.kill()
+        except psutil.Error:
+            pass
+
+
+def _tree_rss(root: psutil.Process | None) -> int:
+    """The resident memory of ``root`` and of its descendants, in bytes (0 for processes that already exited)."""
+    if root is None:
+        return 0
+    total = 0
     try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        process.kill()
+        processes = [root, *root.children(recursive=True)]
+    except psutil.Error:
+        return 0
+    for member in processes:
+        try:
+            total += member.memory_info().rss
+        except psutil.Error:
+            pass
+    return total
 
 
 def _unsupported(stdout: IO[bytes]) -> str | None:
@@ -112,14 +177,45 @@ def _forward(stdout: IO[bytes]) -> None:
     sys.stdout.flush()
 
 
+def _watch(process: subprocess.Popen, timeout_s: float, memory_cap_bytes: int | None) -> tuple[str | None, int]:
+    """Waits for the child, sampling its tree's memory every ``WATCHDOG_INTERVAL`` seconds; returns why it was killed
+    (``"timeout"``, ``"memory"`` or None when it exited by itself) and the peak sample."""
+    try:
+        root: psutil.Process | None = psutil.Process(process.pid)
+    except psutil.Error:
+        root = None
+    deadline = time.monotonic() + timeout_s
+    peak = 0
+    while True:
+        rss = _tree_rss(root)
+        peak = max(peak, rss)
+        if memory_cap_bytes is not None and rss > memory_cap_bytes:
+            return "memory", peak
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return "timeout", peak
+        try:
+            process.wait(timeout=min(WATCHDOG_INTERVAL, remaining))
+            return None, peak
+        except subprocess.TimeoutExpired:
+            continue
+
+
 def _run_child(
-    pipeline: str, session_path: Path, output: str, timeout_s: float, child_args: Sequence[str] = ()
-) -> tuple[int | None, str, str | None]:
-    """Runs the child; returns its exit code (None when it timed out and was killed), the tail of its stderr, and the
-    version it reported as unsupported (only with exit code ``UNSUPPORTED_VERSION``)."""
+    pipeline: str,
+    session_path: Path,
+    output: str,
+    timeout_s: float,
+    child_args: Sequence[str] = (),
+    memory_cap_bytes: int | None = None,
+) -> _Outcome:
+    """Runs the child and watches it: its exit code (None when it was killed over the timeout or the memory cap), the
+    tail of its stderr, the version it reported as unsupported (only with exit code ``UNSUPPORTED_VERSION``), its
+    wall time and its peak memory."""
     command = [sys.executable, "-m", "qc_runner.child", *child_args, pipeline, str(session_path), output]
     env = {**os.environ, "MPLBACKEND": "Agg"}
     with tempfile.TemporaryFile() as stderr, tempfile.TemporaryFile() as stdout:
+        started = time.monotonic()
         process = subprocess.Popen(
             command,
             stdin=subprocess.DEVNULL,
@@ -129,8 +225,13 @@ def _run_child(
             start_new_session=sys.platform != "win32",
         )
         try:
-            code: int | None = process.wait(timeout=timeout_s)
-        except subprocess.TimeoutExpired:
+            killed, peak = _watch(process, timeout_s, memory_cap_bytes)
+        except BaseException:
+            _kill_tree(process)
+            process.wait()
+            raise
+        code: int | None = process.returncode
+        if killed is not None:
             code = None
             _kill_tree(process)
             process.wait()
@@ -140,9 +241,11 @@ def _run_child(
                     os.killpg(process.pid, signal.SIGKILL)
                 except (ProcessLookupError, PermissionError):
                     pass
+        seconds = time.monotonic() - started
         unsupported = _unsupported(stdout) if code == UNSUPPORTED_VERSION else None
-        _forward(stdout)
-        return code, _tail(stderr), unsupported
+        with _forward_lock:
+            _forward(stdout)
+        return _Outcome(code, _tail(stderr), unsupported, seconds, peak, stopped_for_memory=killed == "memory")
 
 
 def _fresh_results(folder: Any, since: datetime.datetime) -> tuple[ResultsFile | None, str]:
@@ -179,13 +282,16 @@ def process_session(
     output_root: str,
     timeout_s: float,
     child_args: Sequence[str] = (),
+    memory_cap_bytes: int | None = None,
 ) -> Processed:
     """Runs a pipeline's QC on one session in a subprocess and returns the results it leaves.
 
     Runs ``python -m qc_runner.child <pipeline> <session_path> <output_root>/<asset_name>``, killing it (and, on POSIX,
-    the processes it started) after ``timeout_s`` seconds. On Windows a timeout kills only the direct child: processes
-    the pipeline started itself may outlive it. If it times out, exits non-zero, or exits without writing
-    fresh results, a results folder with one ``error`` result is written in their place. The pipeline writes
+    the processes it started) after ``timeout_s`` seconds, or as soon as their resident memory together exceeds
+    ``memory_cap_bytes``. On Windows a kill reaches the direct child and the descendants still attached to it: a
+    process the pipeline started and detached may outlive it. If it times out, goes over the memory cap, exits
+    non-zero, or exits without writing fresh results, a results folder with one ``error`` result is written in their
+    place. The pipeline writes
     ``results.json`` and ``assets/`` directly into ``<output_root>/<asset_name>``.
 
     Args:
@@ -196,6 +302,7 @@ def process_session(
         timeout_s: Seconds the subprocess may run.
         child_args: Options of ``qc_runner.child`` put before the positional arguments, for example
             ``["--infer-version", "module:function", "--platform", "id"]``.
+        memory_cap_bytes: Resident memory the subprocess and its own processes may use together; None for no cap.
 
     Returns:
         The session, the URL of its results folder (``<output_root>/<asset_name>``) and the results read back from it;
@@ -207,14 +314,20 @@ def process_session(
     """
     folder = _as_path(output_root) / row.asset_name
     started = datetime.datetime.now(datetime.UTC)
-    code, stderr, unsupported = _run_child(pipeline, session_path, str(folder), timeout_s, child_args)
-    if unsupported is not None:
-        return Processed(row=row, location=str(folder), results=None, unsupported_version=unsupported)
+    outcome = _run_child(pipeline, session_path, str(folder), timeout_s, child_args, memory_cap_bytes)
+    code, stderr = outcome.code, outcome.stderr
+    measured = {"seconds": outcome.seconds, "peak_rss_bytes": outcome.peak_rss_bytes}
+    if outcome.unsupported is not None:
+        return Processed(
+            row=row, location=str(folder), results=None, unsupported_version=outcome.unsupported, **measured
+        )
     if code == RUNNER_SETUP_FAILED:
         reason = _last_line(stderr)
         raise ChildSetupError(f"The QC process could not set up: {reason or 'exit code 4'}")
     message = None
-    if code is None:
+    if outcome.stopped_for_memory:
+        message = f"The QC process was stopped at {memory_cap_bytes / GB:g} GB (its memory cap)."
+    elif code is None:
         message = f"The QC process timed out after {timeout_s:g} s."
     elif code != 0:
         reason = _last_line(stderr)
@@ -222,8 +335,15 @@ def process_session(
     else:
         results, reason = _fresh_results(folder, started)
         if results is not None:
-            return Processed(row=row, location=str(folder), results=results)
+            return Processed(row=row, location=str(folder), results=results, **measured)
         message = f"The QC process exited with code 0 but wrote no results: {reason}"
     logger.warning("Session %s (%s): %s", row.session_id, pipeline, message)
     _write_error(folder, message, stderr)
-    return Processed(row=row, location=str(folder), results=read_results(folder), timed_out=code is None)
+    return Processed(
+        row=row,
+        location=str(folder),
+        results=read_results(folder),
+        timed_out=code is None and not outcome.stopped_for_memory,
+        stopped_for_memory=outcome.stopped_for_memory,
+        **measured,
+    )

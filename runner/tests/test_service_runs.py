@@ -118,7 +118,7 @@ def test_run_now_starts_qc_runner_run_with_the_platform_args(tmp_path):
         "python", "-m", "qc_runner.cli", "run", "--pipeline", "vr_foraging",
         "--session-table", str(tmp_path / "session.parquet"), "--output", str(tmp_path / "out"),
         "--mount", f"s3://aind-open-data/={tmp_path / 'raw'}",
-        "--platforms", str(tmp_path / "platforms.yaml"), "--platform", "vr-foraging",
+        "--platforms", str(tmp_path / "platforms.yaml"), "--platform", "vr-foraging", "--workers", "1",
         "--max-runtime", "20", "--retry-file", str(tmp_path / "data" / "retry" / "run-1.ids"),
     ]  # fmt: skip
     assert (tmp_path / "data" / "retry" / "run-1.ids").read_text() == "q1\nq2\n"
@@ -273,6 +273,31 @@ def test_the_daily_summary_follows_a_nightly_run(tmp_path):
     harness.start(NIGHTLY)
     [message] = harness.notifier.sent
     assert "daily summary" in message.title
+
+
+def test_service_command_passes_workers(tmp_path):
+    import dataclasses
+
+    harness = Harness(tmp_path)
+    manager = RunManager(
+        harness.store, harness.platforms, harness.events, harness.snapshots, data_dir=tmp_path / "d",
+        worker_memory_gb=1.25,
+    )  # fmt: skip
+    command = manager.command(dataclasses.replace(harness.platform, workers=2))
+    assert command[command.index("--workers") + 1] == "2"
+    assert command[command.index("--worker-memory-gb") + 1] == "1.25"
+    pinned = dataclasses.replace(harness.platform, workers=2, run_args=("--workers", "3"))
+    assert manager.command(pinned).count("--workers") == 1
+
+
+def test_log_parser_lists_a_session_stopped_for_memory_for_retry():
+    parser = LogParser()
+    for line in cli_output(
+        "1 sessions pending (1 in the table, 0 already processed); processing 1.",
+        "s1 runner-error: stopped at 1.25 GB; its error results are not cached. seconds=12.0 peak_rss_mb=1300",
+    ):
+        parser.feed(line)
+    assert parser.runner_errors == ["s1"] and parser.failing == ["s1"]
 
 
 def test_the_real_python_is_the_default(tmp_path):

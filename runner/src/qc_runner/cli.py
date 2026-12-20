@@ -5,6 +5,13 @@ sessions already in the cache at ``<output>/cache``, runs the pipeline on each r
 and ``assets/`` directly into ``<output>/<asset name>/``, the cache row's ``location`` being ``<asset name>``), and
 appends the results to the cache every ``--batch-size`` sessions and at the end, so an interrupted pass loses at most
 one batch of cache rows.
+Up to ``--workers`` sessions run at once (default: the platform's ``workers``, else 1), each in its own QC subprocess
+driven by a thread; a batch is the next ``--batch-size`` sessions to finish. Only the main thread appends to the cache,
+compacts it, refreshes the run lock and writes the unsupported sidecar, so a session that is killed never leaves a
+partial write. Each session may use ``--worker-memory-gb`` of resident memory (its QC process and the processes it
+starts, sampled every second; default ``QC_RUNNER_WORKER_MEMORY_GB``, 1.25): over it the session is stopped, its
+results folder holds an error result ``stopped at <cap> GB``, and it is a runner error (not cached, listed for
+``--retry``). Each session's log line ends with ``seconds=<wall time> peak_rss_mb=<peak memory>``.
 If a cache append fails the pass stops, and the sessions of that batch (whose results folders were already written)
 are not in the cache, so the next pass runs them again. After each append, and at the end, the cache is compacted
 when a table has more than ``--compact-parts`` parts.
@@ -13,7 +20,8 @@ Before the pass, a probe object is written to and deleted from ``<output>/cache`
 ``<output>/cache/runner.lock`` is taken. If another pass holds the lock (its heartbeat is newer than
 ``--lock-stale-after``), the pass does nothing and exits 0; an older lock is taken over. The heartbeat is refreshed
 after each session and each batch, and the lock is released at the end. With ``--max-runtime``, no session is
-started once that many hours have passed; the pass then appends what it processed, compacts and exits. At the end,
+started once that many hours have passed; the sessions already running finish, and the pass then appends what it
+processed, compacts and exits. At the end,
 the sessions that timed out or hit runner errors are listed for ``--retry``.
 
 The platform of the pass is the entry of the platform registry (``--platforms``, else ``$QC_RUNNER_PLATFORMS_FILE``,
@@ -40,8 +48,9 @@ import datetime
 import logging
 import sys
 import time
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Sequence
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from pathlib import Path
 
 from contraqctor.qc.results import append_to_cache, compact_cache, read_manifest
@@ -58,7 +67,7 @@ from qc_runner.discover import (
 from qc_runner.lock import LockLost, RunLock, probe, store_for
 from qc_runner.pipelines import ENTRY_POINT_GROUP, Pipeline, find_pipelines
 from qc_runner.platforms import ConfigError, Platform, filter_supported, load_platforms, platform_for
-from qc_runner.process import Processed, process_session
+from qc_runner.process import GB, Processed, process_session
 from qc_runner.unsupported import add_unsupported, read_unsupported, with_unsupported
 
 logger = logging.getLogger(__name__)
@@ -122,6 +131,13 @@ def _parser() -> argparse.ArgumentParser:
         "--retry-file", metavar="PATH", help="file of session_ids to re-run, one per line (added to --retry)"
     )
     run.add_argument("--batch-size", type=_positive, default=10, help="sessions per cache append (default 10)")
+    run.add_argument("--workers", type=_positive, help="sessions run at once (default: the platform's workers, else 1)")
+    run.add_argument(
+        "--worker-memory-gb",
+        type=_positive_float,
+        metavar="GB",
+        help="resident memory one session may use before it is stopped (default: $QC_RUNNER_WORKER_MEMORY_GB, 1.25)",
+    )
     run.add_argument(
         "--session-timeout", type=_positive_float, default=1800.0, help="seconds one session may run (default 1800)"
     )
@@ -363,6 +379,9 @@ def _run(args: argparse.Namespace) -> int:
         selected = _selection(args, table, cache, platform)
         if isinstance(selected, int):
             return selected
+        failed = _resources(args, platform)
+        if failed is not None:
+            return failed
         return _pass(args, selected, cache, lock, platform)
     finally:
         try:
@@ -402,6 +421,101 @@ def _record_unsupported(cache: str, found: dict[str, str]) -> None:
         logger.exception("Could not record %d unsupported sessions in %s.", len(found), cache)
 
 
+def _resources(args: argparse.Namespace, platform: Platform | None) -> int | None:
+    """Fills in the default ``--workers`` and ``--worker-memory-gb``; returns an exit code if the config is invalid."""
+    if args.workers is None:
+        args.workers = platform.workers if platform is not None else 1
+    if args.worker_memory_gb is None:
+        try:
+            args.worker_memory_gb = load_config().worker_memory_gb
+        except ConfigError as error:
+            print(error, file=sys.stderr)
+            return RUNNER_FAILED
+    return None
+
+
+def _measures(processed: Processed) -> str:
+    return f"seconds={processed.seconds:.1f} peak_rss_mb={processed.peak_rss_bytes // 2**20}"
+
+
+class _Pass:
+    """The state of a pass: what was processed, the batch being filled, and why the pass stops starting sessions."""
+
+    def __init__(self, args: argparse.Namespace, cache: str, lock: RunLock):
+        self.args = args
+        self.cache = cache
+        self.lock = lock
+        self.statuses: Counter[str] = Counter()
+        self.runner_errors: list[str] = []
+        self.timed_out: list[str] = []
+        self.unsupported: dict[str, str] = {}
+        self.consecutive_errors = 0
+        self.stopped: str | None = None
+        self.batch: list[Processed] = []
+        self.found: dict[str, str] = {}
+        self.in_batch = 0
+
+    def handle(self, row: SessionRow, future: Future) -> bool:
+        """Takes in a finished session; returns False if the pass must stop now (the run lock was lost)."""
+        self.in_batch += 1
+        try:
+            processed: Processed = future.result()
+        except Exception:
+            logger.exception("%s runner-error: could not process the session; left out of the cache.", row.session_id)
+            return self._runner_error(row)
+        if processed.stopped_for_memory:
+            logger.error(
+                "%s runner-error: stopped at %g GB; its error results are not cached. %s",
+                row.session_id,
+                self.args.worker_memory_gb,
+                _measures(processed),
+            )
+            return self._runner_error(row)
+        self.consecutive_errors = 0
+        if processed.unsupported_version is not None:
+            self.found[row.session_id] = processed.unsupported_version
+            logger.info("unsupported: %s %s", row.session_id, processed.unsupported_version)
+            return _refresh(self.lock, self.cache)
+        if processed.timed_out:
+            self.timed_out.append(row.session_id)
+        status = _status(processed)
+        self.statuses[status] += 1
+        logger.info("%s %s %s %s", row.session_id, status, _summary(processed), _measures(processed))
+        self.batch.append(processed)
+        return _refresh(self.lock, self.cache)
+
+    def _runner_error(self, row: SessionRow) -> bool:
+        self.runner_errors.append(row.session_id)
+        self.consecutive_errors += 1
+        if not _refresh(self.lock, self.cache):
+            return False
+        if self.consecutive_errors >= MAX_CONSECUTIVE_RUNNER_ERRORS and self.stopped is None:
+            self.stopped = "runner-errors"
+            logger.error("%d runner errors in a row; stopping the pass.", self.consecutive_errors)
+        return True
+
+    def flush(self) -> bool:
+        """Records the batch's unsupported sessions, appends the batch and compacts; returns False if the pass must
+        stop (a cache write failed or the run lock was lost)."""
+        if self.found:
+            _record_unsupported(self.cache, self.found)
+            self.unsupported.update(self.found)
+        batch, self.batch, self.found, self.in_batch = self.batch, [], {}, 0
+        if batch:
+            try:
+                _append(self.cache, batch)
+            except Exception:
+                # The sessions of this batch are left out of the cache, so the next pass runs them again.
+                logger.exception("Could not append %d sessions to the cache %s; stopping.", len(batch), self.cache)
+                return False
+            try:
+                _compact_if_needed(self.cache, self.args.compact_parts)
+            except Exception:
+                logger.exception("Could not compact the cache %s.", self.cache)
+                return False
+        return _refresh(self.lock, self.cache)
+
+
 def _pass(
     args: argparse.Namespace,
     selected: list[tuple[SessionRow, Path]],
@@ -409,87 +523,69 @@ def _pass(
     lock: RunLock,
     platform: Platform | None = None,
 ) -> int:
-    """Processes the selected sessions, appending (and compacting) every batch; returns the exit code."""
+    """Processes the selected sessions, up to ``--workers`` at once, appending (and compacting) every batch; returns
+    the exit code.
+
+    Worker threads only run sessions (each a QC subprocess); this thread starts them, takes in each one that finishes
+    (in the order they were started when several finish together), and is the only one to write the cache, the
+    unsupported sidecar and the lock. When the pass stops early because the lock was lost or a cache write failed,
+    the sessions still running are waited for, and nothing more is written.
+    """
     deadline = None if args.max_runtime is None else _clock() + args.max_runtime * 3600
-    statuses: Counter[str] = Counter()
-    runner_errors: list[str] = []
-    timed_out: list[str] = []
-    unsupported: dict[str, str] = {}
-    consecutive_errors = 0
-    stopped = None
-    for start in range(0, len(selected), args.batch_size):
-        batch: list[Processed] = []
-        found: dict[str, str] = {}
-        for row, path in selected[start : start + args.batch_size]:
-            if deadline is not None and _clock() >= deadline:
-                stopped = "max-runtime"
-                logger.warning(
-                    "--max-runtime of %g h reached: starting no new session (%d not started).",
-                    args.max_runtime,
-                    len(selected) - statuses.total() - len(runner_errors) - len(unsupported),
-                )
-                break
-            try:
-                processed = process_session(
+    memory_cap = int(args.worker_memory_gb * GB)
+    state = _Pass(args, cache, lock)
+    queue = deque(enumerate(selected))
+    running: dict[Future, tuple[int, SessionRow]] = {}
+    with ThreadPoolExecutor(max_workers=args.workers, thread_name_prefix="qc-session") as pool:
+        while queue or running:
+            while queue and len(running) < args.workers and state.stopped is None:
+                if deadline is not None and _clock() >= deadline:
+                    state.stopped = "max-runtime"
+                    logger.warning(
+                        "--max-runtime of %g h reached: starting no new session (%d not started).",
+                        args.max_runtime,
+                        len(queue),
+                    )
+                    break
+                order, (row, path) = queue.popleft()
+                future = pool.submit(
+                    process_session,
                     row,
                     pipeline=args.pipeline,
                     session_path=path,
                     output_root=args.output,
                     timeout_s=args.session_timeout,
                     child_args=_child_args(args, platform, row),
+                    memory_cap_bytes=memory_cap,
                 )
-            except Exception:
-                logger.exception(
-                    "%s runner-error: could not process the session; left out of the cache.", row.session_id
-                )
-                runner_errors.append(row.session_id)
-                consecutive_errors += 1
-                if not _refresh(lock, cache):
+                running[future] = (order, row)
+            if not running:
+                break
+            done, _ = wait(running, return_when=FIRST_COMPLETED)
+            for future in sorted(done, key=lambda item: running[item][0]):
+                _, row = running.pop(future)
+                if not state.handle(row, future):
                     return RUNNER_FAILED
-                if consecutive_errors >= MAX_CONSECUTIVE_RUNNER_ERRORS:
-                    stopped = "runner-errors"
-                    logger.error("%d runner errors in a row; stopping the pass.", consecutive_errors)
-                    break
-                continue
-            consecutive_errors = 0
-            if processed.unsupported_version is not None:
-                found[row.session_id] = processed.unsupported_version
-                logger.info("unsupported: %s %s", row.session_id, processed.unsupported_version)
-                if not _refresh(lock, cache):
+                if state.in_batch >= args.batch_size and not state.flush():
                     return RUNNER_FAILED
-                continue
-            if processed.timed_out:
-                timed_out.append(row.session_id)
-            status = _status(processed)
-            statuses[status] += 1
-            logger.info("%s %s %s", row.session_id, status, _summary(processed))
-            batch.append(processed)
-            if not _refresh(lock, cache):
-                return RUNNER_FAILED
-        if found:
-            _record_unsupported(cache, found)
-            unsupported.update(found)
-        if batch:
-            try:
-                _append(cache, batch)
-            except Exception:
-                # The sessions of this batch are left out of the cache, so the next pass runs them again.
-                logger.exception("Could not append %d sessions to the cache %s; stopping.", len(batch), cache)
-                return RUNNER_FAILED
-            try:
-                _compact_if_needed(cache, args.compact_parts)
-            except Exception:
-                logger.exception("Could not compact the cache %s.", cache)
-                return RUNNER_FAILED
-        if not _refresh(lock, cache):
+        if state.in_batch and not state.flush():
             return RUNNER_FAILED
-        if stopped:
-            break
     try:
         _compact_if_needed(cache, args.compact_parts)
     except Exception:
         logger.exception("Could not compact the cache %s.", cache)
         return RUNNER_FAILED
+    return _report(state)
+
+
+def _report(state: _Pass) -> int:
+    """Logs the outcome of the pass; returns its exit code."""
+    statuses, runner_errors, timed_out, unsupported = (
+        state.statuses,
+        state.runner_errors,
+        state.timed_out,
+        state.unsupported,
+    )
     counts = ", ".join(f"{count} {status}" for status, count in sorted(statuses.items())) or "none"
     logger.info("%d sessions processed (%s); %d runner errors.", statuses.total(), counts, len(runner_errors))
     if unsupported:
@@ -504,7 +600,7 @@ def _pass(
         logger.warning("Sessions with runner errors (not cached): %s.", " ".join(runner_errors))
     if timed_out or runner_errors:
         logger.warning("To run them again: --retry %s", " ".join(timed_out + runner_errors))
-    if stopped == "runner-errors":
+    if state.stopped == "runner-errors":
         return RUNNER_FAILED
     if runner_errors and not statuses.total() and not unsupported:
         logger.error("No session could be processed in the whole pass; the runner itself is failing.")

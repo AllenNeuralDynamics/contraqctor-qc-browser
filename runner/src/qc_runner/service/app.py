@@ -126,6 +126,7 @@ class Service:
             platforms_path=self.platforms_path,
             dry_run=settings.dry_run,
             max_runtime_hours=settings.config.max_runtime_hours if settings.config is not None else None,
+            worker_memory_gb=settings.config.worker_memory_gb if settings.config is not None else None,
             lock_check=lock_check,
             link=self.link,
             **extra,

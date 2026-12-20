@@ -20,6 +20,7 @@ FAKES = {
     "hangs": "hangs",
     "grandchild": "hangs_with_grandchild",
     "prints": "prints_and_writes",
+    "allocates": "allocates",
 }
 
 
@@ -292,3 +293,75 @@ def test_a_child_setup_failure_raises_and_writes_nothing(row, session, tmp_path)
 def test_the_child_stdout_is_forwarded(row, session, tmp_path, capfd):
     run(row, session, tmp_path / "out", "prints")
     assert "hello from the pipeline" in capfd.readouterr().out
+
+
+def _gone(pid: int) -> bool:
+    import psutil
+
+    try:
+        return psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return True
+
+
+def test_watchdog_stops_child_over_cap(row, session, tmp_path):
+    import psutil
+
+    before = {child.pid for child in psutil.Process().children(recursive=True)}
+    start = time.monotonic()
+
+    processed = process_session(
+        row,
+        pipeline="allocates",
+        session_path=session,
+        output_root=str(tmp_path / "out"),
+        timeout_s=120.0,
+        memory_cap_bytes=int(0.3 * 1024**3),
+    )
+
+    assert time.monotonic() - start < 60
+    assert processed.stopped_for_memory and not processed.timed_out
+    assert "stopped at 0.3 GB" in only_error(processed).message
+    assert processed.peak_rss_bytes > 0.3 * 1024**3
+    assert (tmp_path / "out" / row.asset_name / "results.json").exists()
+    pids = [int(pid) for pid in (session / "pids").read_text().split()]
+    deadline = time.monotonic() + 5
+    while not all(_gone(pid) for pid in pids) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert all(_gone(pid) for pid in pids)
+    assert {child.pid for child in psutil.Process().children(recursive=True)} - before == set()
+
+
+def test_a_session_under_the_cap_is_measured(row, session, tmp_path):
+    processed = process_session(
+        row,
+        pipeline="writes",
+        session_path=session,
+        output_root=str(tmp_path / "out"),
+        timeout_s=60.0,
+        memory_cap_bytes=4 * 1024**3,
+    )
+
+    assert not processed.stopped_for_memory
+    assert processed.results.summary.passed == 2
+    assert processed.seconds > 0
+    assert processed.peak_rss_bytes > 0
+
+
+def test_child_asks_to_be_killed_first_on_oom(tmp_path, monkeypatch):
+    target = tmp_path / "oom_score_adj"
+    target.write_text("0")
+    monkeypatch.setattr(child, "OOM_SCORE_ADJ", target)
+
+    child.prefer_oom_kill()
+
+    assert target.read_text() == "1000"
+    monkeypatch.setattr(child, "OOM_SCORE_ADJ", tmp_path / "missing" / "oom_score_adj")
+    child.prefer_oom_kill()  # no /proc (not Linux): nothing happens
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="oom_score_adj is Linux-only")
+def test_the_session_child_runs_with_the_highest_oom_score_adj(row, session, tmp_path, monkeypatch):
+    monkeypatch.setenv(child.EXTRA_PIPELINES_ENV, "probe=fake_pipelines:records_oom_score_adj")
+    run(row, session, tmp_path / "out", "probe")
+    assert (session / "oom_score_adj").read_text().strip() == "1000"

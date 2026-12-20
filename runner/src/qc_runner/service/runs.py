@@ -191,6 +191,8 @@ class RunManager:
         dry_run: Adds ``--dry-run`` to every run.
         max_runtime_hours: ``--max-runtime`` of every run (``QC_RUNNER_MAX_RUNTIME_HOURS``), unless the platform's
             ``run_args`` give one; None for no limit.
+        worker_memory_gb: ``--worker-memory-gb`` of every run (``QC_RUNNER_WORKER_MEMORY_GB``), unless the platform's
+            ``run_args`` give one; None to leave it to ``qc-runner run``'s default.
         popen: Starts the subprocess (``subprocess.Popen``; tests pass a fake).
         lock_check: Returns the holder of a platform's run lock, or None (:func:`lock_holder`).
         link: Builds the URL of a run's page for the notifications, or None.
@@ -207,6 +209,7 @@ class RunManager:
         platforms_path: Path | None = None,
         dry_run: bool = False,
         max_runtime_hours: float | None = None,
+        worker_memory_gb: float | None = None,
         python: str = sys.executable,
         popen: Callable[..., Any] = subprocess.Popen,
         lock_check: Callable[[Platform], dict[str, Any] | None] = lock_holder,
@@ -220,6 +223,7 @@ class RunManager:
         self.platforms_path = platforms_path
         self.dry_run = dry_run
         self.max_runtime_hours = max_runtime_hours
+        self.worker_memory_gb = worker_memory_gb
         self.python = python
         self.popen = popen
         self.lock_check = lock_check
@@ -270,6 +274,10 @@ class RunManager:
         if self.platforms_path is not None:
             command += ["--platforms", str(self.platforms_path)]
         command += ["--platform", platform.id, *platform.run_args]
+        if "--workers" not in platform.run_args:
+            command += ["--workers", str(platform.workers)]
+        if self.worker_memory_gb is not None and "--worker-memory-gb" not in platform.run_args:
+            command += ["--worker-memory-gb", f"{self.worker_memory_gb:g}"]
         if self.max_runtime_hours is not None and "--max-runtime" not in platform.run_args:
             command += ["--max-runtime", f"{self.max_runtime_hours:g}"]
         if retry_file:
