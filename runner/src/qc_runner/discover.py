@@ -1,0 +1,208 @@
+"""Working out which sessions to process: those in the session table that have no QC in the cache yet.
+
+Rows that cannot be processed (no ``session_id``, no ``raw_s3_location``, or a location that is not under a
+mounted bucket) are dropped with a logged reason; they never stop a pass. A session table or a cache manifest
+that cannot be read raises a :class:`RuntimeError`, before anything is written.
+"""
+
+import datetime
+import logging
+import os
+import posixpath
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+from contraqctor.qc.results import read_manifest
+
+logger = logging.getLogger(__name__)
+
+REQUIRED_COLUMNS = ("session_id", "raw_s3_location", "data_contract_version", "date")
+
+
+@dataclass(frozen=True)
+class SessionRow:
+    """A raw session from the session table."""
+
+    session_id: str
+    raw_s3_location: str
+    asset_name: str
+    data_contract_version: str | None
+    date: datetime.datetime | None
+
+
+def _as_path(location: Any) -> Any:
+    """Returns ``location`` as a path: a ``UPath`` for a URL string, a ``Path`` for any other string."""
+    if isinstance(location, str):
+        if "://" in location:
+            from upath import UPath
+
+            return UPath(location)
+        return Path(location)
+    if isinstance(location, os.PathLike) and not hasattr(location, "read_bytes"):
+        return Path(location)
+    return location
+
+
+def _cause(error: BaseException) -> str:
+    """Returns an exception as ``Type: message`` for error messages."""
+    return f"{type(error).__name__}: {error}"
+
+
+def _date(value: Any) -> datetime.datetime | None:
+    """Returns a session date as a UTC-aware datetime; a naive one is taken as UTC, an unparsable one gives None."""
+    if isinstance(value, str):
+        try:
+            value = datetime.datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    if not isinstance(value, datetime.datetime):
+        return None
+    if value.tzinfo is None or value.utcoffset() is None:
+        return value.replace(tzinfo=datetime.UTC)
+    return value.astimezone(datetime.UTC)
+
+
+def _asset_name(raw_s3_location: str) -> str:
+    """Returns the last path component of a location, ignoring a trailing ``/``; empty for a bucket root."""
+    scheme, sep, rest = raw_s3_location.rstrip("/").partition("://")
+    path = rest if sep else scheme
+    return posixpath.basename(path) if "/" in path else ""
+
+
+def _row(record: dict[str, Any]) -> SessionRow | None:
+    """Returns a session row, or None after logging why the record cannot be processed."""
+    session_id = record.get("session_id")
+    location = record.get("raw_s3_location")
+    if not session_id or not str(session_id).strip():
+        logger.warning("Skipping a session table row with an empty session_id (raw_s3_location %r).", location)
+        return None
+    if not location or not str(location).strip():
+        logger.warning("Skipping session %r: its raw_s3_location is empty.", session_id)
+        return None
+    location = str(location).strip()
+    asset_name = _asset_name(location)
+    if not asset_name:
+        logger.warning("Skipping session %r: raw_s3_location %r names no asset.", session_id, location)
+        return None
+    version = record.get("data_contract_version")
+    return SessionRow(
+        session_id=str(session_id),
+        raw_s3_location=location,
+        asset_name=asset_name,
+        data_contract_version=None if version is None else str(version),
+        date=_date(record.get("date")),
+    )
+
+
+def read_session_table(url: str) -> list[SessionRow]:
+    """Reads the session table from an ``https://`` or ``s3://`` URL or a local path.
+
+    Rows without a ``session_id`` or a ``raw_s3_location`` are dropped with a logged reason.
+
+    Raises:
+        RuntimeError: If the table cannot be read or lacks a required column; the message names the URL and the cause.
+    """
+    try:
+        data = _as_path(url).read_bytes()
+        parquet = pq.ParquetFile(pa.BufferReader(data))
+        missing = [name for name in REQUIRED_COLUMNS if name not in parquet.schema_arrow.names]
+        if missing:
+            raise ValueError(f"missing column(s) {', '.join(missing)}")
+        records = parquet.read(columns=list(REQUIRED_COLUMNS)).to_pylist()
+    except Exception as error:
+        raise RuntimeError(f"Could not read the session table {url}: {_cause(error)}") from error
+    rows = [row for row in map(_row, records) if row is not None]
+    dropped = len(records) - len(rows)
+    if dropped:
+        logger.warning("Dropped %d of %d session table rows that cannot be processed.", dropped, len(records))
+    return rows
+
+
+def processed_session_ids(cache_root: Any) -> set[str]:
+    """Returns the ``session_id`` of every session in the cache's ``sessions`` table.
+
+    Only the parts listed in the manifest's ``tables.sessions`` are read; retired parts are ignored. A cache with no
+    manifest (the first run) gives an empty set.
+
+    Raises:
+        RuntimeError: If the manifest exists but cannot be read, or a listed part cannot be read.
+    """
+    root = _as_path(cache_root)
+    try:
+        manifest = read_manifest(root)
+    except Exception as error:
+        raise RuntimeError(f"Could not read the cache manifest in {cache_root}: {_cause(error)}") from error
+    done: set[str] = set()
+    for part in manifest["tables"]["sessions"]:
+        try:
+            path = root
+            for component in part.split("/"):
+                path = path / component
+            column = pq.read_table(pa.BufferReader(path.read_bytes()), columns=["session_id"])["session_id"]
+        except Exception as error:
+            raise RuntimeError(f"Could not read the cache part {part} in {cache_root}: {_cause(error)}") from error
+        done.update(value for value in column.to_pylist() if value is not None)
+    return done
+
+
+def _newest_first(row: SessionRow) -> tuple[bool, float]:
+    return (row.date is not None, row.date.timestamp() if row.date is not None else 0.0)
+
+
+def pending_sessions(
+    table: list[SessionRow],
+    done: set[str],
+    *,
+    retry: Iterable[str] = frozenset(),
+    limit: int | None = None,
+) -> list[SessionRow]:
+    """Returns the sessions to process, newest ``date`` first (undated last).
+
+    A session is pending when it is not in ``done``, or when ``retry`` names it. ``limit`` caps the count.
+    """
+    retry = set(retry)
+    unknown = retry - {row.session_id for row in table}
+    if unknown:
+        logger.warning("Cannot retry session(s) not in the session table: %s.", ", ".join(sorted(unknown)))
+    skip = set(done) - retry
+    pending = sorted((row for row in table if row.session_id not in skip), key=_newest_first, reverse=True)
+    return pending if limit is None else pending[: max(limit, 0)]
+
+
+def local_session_path(raw_s3_location: str, mounts: Mapping[str, str]) -> Path | None:
+    """Returns the local folder of a raw session through the bucket mounts.
+
+    ``mounts`` maps ``s3://bucket/`` prefixes to local folders. Gives None when no mount holds the location, or the
+    location is the mount root itself or climbs out of it.
+    """
+    location = raw_s3_location.strip().rstrip("/")
+    for prefix, folder in mounts.items():
+        prefix = prefix.rstrip("/") + "/"
+        if not location.startswith(prefix):
+            continue
+        parts = location[len(prefix) :].split("/")
+        if not parts or any(part in ("", ".", "..") for part in parts):
+            return None
+        return Path(folder).joinpath(*parts)
+    return None
+
+
+def mounted_sessions(rows: Iterable[SessionRow], mounts: Mapping[str, str]) -> list[tuple[SessionRow, Path]]:
+    """Pairs each session with its local folder, dropping (with a logged reason) those not under a mount."""
+    mounted = []
+    for row in rows:
+        path = local_session_path(row.raw_s3_location, mounts)
+        if path is None:
+            logger.warning(
+                "Skipping session %r: raw_s3_location %r is not under any mount (%s).",
+                row.session_id,
+                row.raw_s3_location,
+                ", ".join(sorted(mounts)) or "none configured",
+            )
+            continue
+        mounted.append((row, path))
+    return mounted
