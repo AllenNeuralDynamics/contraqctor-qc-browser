@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Run {{ run.id }} · {{ platform.name }} · contraqctor runner{% endblock %}
+{% block watch %}{% if run.status == "running" %}run{% endif %}{% endblock %}
+{% block main %}
+{% set r = result(run, False) %}
+<p class="crumbs"><a href="/p/{{ platform.id }}">{{ platform.name }}</a></p>
+<h1>Run {{ run.id }}</h1>
+<p class="verdict" id="progress">
+  {%- if run.status == "running" and progress -%}
+    Going: {{ "{:,}".format(progress.done) }}{% if progress.planned is not none %} of {{ plural(progress.planned, "session") }}{% endif %} done.
+  {%- else -%}
+    <span class="{{ r.tone }}">{{ r.text }}</span>.
+  {%- endif -%}
+</p>
+<p class="sub">
+  {{ {"nightly": "Nightly run", "manual": "Started by hand", "retry": "Retry of failed sessions"}[run.trigger] }},
+  {{ clock.when(run.started) }}{% if run.ended %} to {{ clock.time(run.ended) }}{% endif %}.
+  {% if run.note and run.status != "skipped" %}{{ run.note }}{% endif %}
+</p>
+
+<dl class="facts">
+  {% if run.dry_run %}
+  <dt>Pending</dt><dd>{{ "{:,}".format(run.pending) if run.pending is not none else "-" }}</dd>
+  {% else %}
+  <dt>Sessions processed</dt><dd>{{ "{:,}".format(run.sessions_processed) }}{% if run.planned is not none %} of {{ "{:,}".format(run.planned) }} planned{% endif %}</dd>
+  <dt>Problems</dt><dd>{{ "{:,}".format(run.problems) }} <span class="muted">sessions with failed or error results</span></dd>
+  <dt>Runner errors</dt><dd>{{ "{:,}".format(run.runner_errors) }}</dd>
+  {% endif %}
+  <dt>Exit code</dt><dd class="mono">{{ run.exit_code if run.exit_code is not none else "-" }}</dd>
+  {% if run.retry_ids %}<dt>Retried</dt><dd>{{ plural(run.retry_ids | length, "session") }}</dd>{% endif %}
+</dl>
+
+{% if run.failing_ids %}
+<h2>Failing sessions</h2>
+<p class="lead">Timed out or hit a runner error; Retry failed on the status page runs them again.</p>
+<p class="ids">{{ run.failing_ids | join(" ") }}</p>
+{% endif %}
+
+<h2>Log</h2>
+<p class="lead">The last lines of <span class="mono">qc-runner run</span>'s output.</p>
+{% if log %}<pre class="log">{{ log }}</pre>{% else %}<p class="muted">No output.</p>{% endif %}
+{% endblock %}

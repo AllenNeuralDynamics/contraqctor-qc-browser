@@ -1,0 +1,77 @@
+"""``qc-runner-service``: serves the runner's status pages and runs the nightly passes.
+
+It binds to 127.0.0.1 unless ``--host`` says otherwise. It has no login, so it must only be reachable from the
+internal network.
+"""
+
+import argparse
+import datetime
+import logging
+import os
+import sys
+from pathlib import Path
+
+DATA_ENV = "QC_RUNNER_SERVICE_DATA"
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="qc-runner-service", description=__doc__, allow_abbrev=False)
+    parser.add_argument("--platforms", type=Path, help="platforms config (default: $QC_RUNNER_PLATFORMS or packaged)")
+    parser.add_argument(
+        "--data-dir",
+        type=Path,
+        default=Path(os.environ.get(DATA_ENV, "qc-runner-service")),
+        help=f"folder of the state file and run logs (default: ${DATA_ENV} or ./qc-runner-service)",
+    )
+    parser.add_argument("--host", default="127.0.0.1", help="address to bind (default 127.0.0.1; 0.0.0.0 for all)")
+    parser.add_argument("--port", type=int, default=8080, help="port (default 8080)")
+    parser.add_argument("--dry-run", action="store_true", help="add --dry-run to every run (nothing is processed)")
+    parser.add_argument("--no-scheduler", action="store_true", help="do not start the nightly runs")
+    parser.add_argument("--timezone", help="time zone of the schedules and of the pages (default: the local one)")
+    parser.add_argument(
+        "--stats-ttl", type=float, default=5.0, metavar="MINUTES", help="how long backlog and version stats are kept"
+    )
+    parser.add_argument("--public-url", help="base URL of this service, for the links in notifications")
+    parser.add_argument("--browser-url", help="URL of the QC browser, linked from the header")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    # Some HTTP clients log request URLs at DEBUG; keep them quiet so a webhook URL can never reach the log.
+    for name in ("urllib3", "httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+    # Reading the session table logs every row it drops at INFO; the service reads it every few minutes.
+    logging.getLogger("qc_runner.discover").setLevel(logging.WARNING)
+
+    import uvicorn
+
+    from qc_runner.platforms import ConfigError
+    from qc_runner.service.app import DEFAULT_BROWSER_URL, Settings, create_app
+
+    settings = Settings(
+        platforms_path=args.platforms,
+        data_dir=args.data_dir,
+        dry_run=args.dry_run,
+        scheduler=not args.no_scheduler,
+        timezone=args.timezone,
+        stats_ttl=datetime.timedelta(minutes=args.stats_ttl),
+        public_url=args.public_url,
+        browser_url=args.browser_url or DEFAULT_BROWSER_URL,
+    )
+    try:
+        app = create_app(settings)
+    except ConfigError as error:
+        print(error, file=sys.stderr)
+        return 1
+    if args.host not in ("127.0.0.1", "localhost", "::1"):
+        logging.getLogger(__name__).warning(
+            "Listening on %s: the service has no login, so keep it on the internal network.", args.host
+        )
+    uvicorn.run(app, host=args.host, port=args.port, log_level="info", access_log=False)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

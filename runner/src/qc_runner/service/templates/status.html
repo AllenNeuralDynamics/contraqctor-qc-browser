@@ -1,0 +1,158 @@
+{% extends "base.html" %}
+{% block title %}{{ platform.name }} · contraqctor runner{% endblock %}
+{% block watch %}{% set stats = status.stats %}{% if status.progress is not none %}run{% elif not stats.ready and not stats.error %}stats{% endif %}{% endblock %}
+{% block main %}
+{% set stats = status.stats %}
+{% set running = status.progress is not none %}
+<div class="head">
+  <div class="t">
+    <h1>{{ platform.name }}</h1>
+    <p class="verdict" id="progress" aria-live="polite">
+      {%- for part in status.verdict -%}
+      {%- if part.tone %}<span class="{{ part.tone }}">{{ part.text }}</span>{% else %}{{ part.text }}{% endif -%}
+      {%- endfor -%}
+    </p>
+    <div class="sub">
+      {{ status.sub }}
+      {% if status.pins.runner_commit %} Runner image <span class="mono">{{ status.pins.runner_commit }}</span>.{% endif %}
+    </div>
+    {% if note %}<p class="note" role="status">{{ note }}</p>{% endif %}
+  </div>
+  <div class="actions">
+    {% set retry_count = status.retry_ids | length %}
+    <div class="btns">
+      <form method="post" action="/p/{{ platform.id }}/retry">
+        <input type="hidden" name="csrf" value="{{ csrf_token }}">
+        <button class="btn" type="submit" {% if running or not retry_count %}disabled{% endif %}
+          title="{% if running %}A run is going{% elif not retry_count %}The last run left nothing to retry{% else %}Run the {{ retry_count }} sessions the last run could not process{% endif %}">Retry failed ({{ retry_count }})</button>
+      </form>
+      <form method="post" action="/p/{{ platform.id }}/run">
+        <input type="hidden" name="csrf" value="{{ csrf_token }}">
+        <button class="btn p" type="submit" {% if running %}disabled{% endif %}>Run now</button>
+      </form>
+    </div>
+    {% if running %}<span class="why">Disabled while a run is going. <a href="/p/{{ platform.id }}/runs/{{ status.progress.run_id }}">Follow it</a></span>{% endif %}
+  </div>
+</div>
+
+<div class="cols">
+  <section aria-labelledby="backlog-h">
+    <h2 id="backlog-h">Backlog</h2>
+    <p class="lead">Sessions in the session table with no QC from this runner, newest first.</p>
+    {% if stats.ready %}
+      {% if backlog_items %}
+      <div class="scroll backlog" tabindex="0" aria-label="The newest {{ backlog_items | length }} sessions waiting"><table>
+        <thead><tr><th>Session</th><th>Acquired</th><th>Version</th><th>Why waiting</th></tr></thead>
+        <tbody>
+        {% for item in backlog_items %}
+        <tr>
+          <td class="mono">{{ item.session_id }}</td>
+          <td>{{ clock.day(item.date) }}</td>
+          <td class="mono">{{ item.version or "-" }}</td>
+          <td class="reason {% if item.reason.startswith('Queued') %}queued{% elif item.reason.startswith('Runner') %}retry{% endif %}">{{ item.reason }}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table></div>
+      {% else %}
+      <p>Nothing waiting.</p>
+      {% endif %}
+      <p class="lead after">
+        {%- if status["items"] | length > backlog_items | length %}<a href="/p/{{ platform.id }}/backlog">Show all {{ "{:,}".format(status["items"] | length) }}</a>. {% endif -%}
+        Updated {{ clock.ago(stats.updated) }}. <a href="/p/{{ platform.id }}?refresh=1">Refresh</a></p>
+    {% elif stats.error %}
+      <p class="failed">{{ stats.error }}</p>
+      <p class="lead"><a href="/p/{{ platform.id }}?refresh=1">Try again</a></p>
+    {% else %}
+      <p class="muted">Reading the session table and the cache; this takes about half a minute.</p>
+    {% endif %}
+  </section>
+
+  <section aria-labelledby="runs-h">
+    <h2 id="runs-h">Recent runs</h2>
+    <p class="lead">Each nightly pass, or one started here.</p>
+    {% if runs %}
+    <div class="scroll"><table>
+      <thead><tr><th>Started</th><th class="n">Sessions</th><th class="n">Problems</th><th>Result</th></tr></thead>
+      <tbody>
+      {% for run in runs %}
+      {% set r = result(run) %}
+      <tr>
+        <td><a href="/p/{{ platform.id }}/runs/{{ run.id }}">{{ clock.when(run.started) }}</a></td>
+        <td class="n">{{ "{:,}".format(run.sessions_processed) if not run.dry_run else "-" }}</td>
+        <td class="n">{{ "{:,}".format(run.problems) if not run.dry_run else "-" }}</td>
+        <td class="{{ r.tone }}">{{ r.text }}</td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+    {% else %}
+    <p class="muted">No run yet.</p>
+    {% endif %}
+  </section>
+</div>
+
+<section aria-labelledby="versions-h">
+  <h2 id="versions-h">Versions</h2>
+  {% set pins = status.pins %}
+  <div class="pins">
+    <span>The runner reads <b>{{ pins.pipeline_package or platform.pipeline }} {{ pins.pipeline_version or "" }}</b></span>
+    {% if pins.contract_name %}<span>contract <b>{{ pins.contract_name }} {{ pins.contract_version }}</b></span>{% endif %}
+    <span>contraqctor <b>{{ pins.contraqctor_version }}{% if pins.contraqctor_commit %} ({{ pins.contraqctor_commit }}){% endif %}</b></span>
+  </div>
+  {% if versions %}
+    {% if platform.version_column %}
+    <p class="lead">Sessions by the {{ platform.name }} version they were acquired with, from the session table's <span class="mono">{{ platform.version_column }}</span>.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Acquired with</th><th class="n">Sessions</th><th>QC'd</th><th>This runner can read it</th></tr></thead>
+      <tbody>
+      {% for bucket in versions.buckets %}
+      {% set pct = (bucket.share * 100) %}
+      <tr>
+        <td class="mono">{{ bucket.name }}</td>
+        <td class="n">{{ "{:,}".format(bucket.sessions) }}</td>
+        <td><span class="bar" aria-hidden="true"><i style="width:{{ '%.1f' | format(pct) }}%"></i></span><span class="pct">{{ "%d" | format(pct | round(0, 'floor')) if pct >= 1 or pct == 0 else "<1" }}%</span></td>
+        <td class="tag {% if not bucket.supported %}no{% endif %}">{{ bucket.label }}</td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+    {% endif %}
+    {% set older = versions.older %}
+    {% if older.session_ids %}
+    <p class="lead after">
+      {{ plural(older.session_ids | length, "session") }} {{ "was" if older.session_ids | length == 1 else "were" }} QC'd by an older runner
+      (contraqctor <span class="mono">{{ older.versions | join(", ") }}</span>).
+      {% if versions.older_queued == older.session_ids | length %}
+        All queued for the next run.
+      {% else %}
+        {% if versions.older_queued %}{{ "{:,}".format(versions.older_queued) }} queued for the next run. {% endif %}
+        <form class="inline" method="post" action="/p/{{ platform.id }}/requeue"><input type="hidden" name="csrf" value="{{ csrf_token }}"><button class="link-btn" type="submit">Queue them for re-run</button></form>
+      {% endif %}
+    </p>
+    {% else %}
+    <p class="lead after">Every QC'd session was QC'd by this runner's contraqctor.</p>
+    {% endif %}
+  {% else %}
+    <p class="muted">{{ stats.error or "Reading the sessions." }}</p>
+  {% endif %}
+</section>
+
+<section aria-labelledby="notify-h">
+  <h2 id="notify-h">Notifications</h2>
+  <div class="chan">
+    <span>{{ "Teams" if channel.kind == "teams" else channel.kind | capitalize }} channel {% if channel.name %}<span class="mono">{{ channel.name }}</span>{% endif %}</span>
+    <span class="{{ channel.tone }}">{{ channel.state }}</span>
+    {% if channel.configured %}
+    <form class="inline" method="post" action="/p/{{ platform.id }}/notifications/test"><input type="hidden" name="csrf" value="{{ csrf_token }}"><button class="link-btn" type="submit">Send a test message</button></form>
+    {% endif %}
+  </div>
+  <form id="toggles" method="post" action="/p/{{ platform.id }}/notifications">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    {% for key, (label, detail, _) in events.items() %}
+    <label class="toggle"><input type="checkbox" name="events" value="{{ key }}" {% if toggles[key] %}checked{% endif %}> {{ label }} <span class="m">{{ detail }}</span></label>
+    {% endfor %}
+    <noscript><p><button class="btn" type="submit">Save</button></p></noscript>
+  </form>
+</section>
+{% endblock %}

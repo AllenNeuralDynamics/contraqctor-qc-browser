@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}contraqctor runner{% endblock %}</title>
+  <link rel="icon" href="data:,">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}">
+</head>
+<body data-platform="{{ platform.id if platform else '' }}" data-watch="{% block watch %}{% endblock %}">
+  <header class="top">
+    <a class="wm" href="/">contraqctor runner<b>/</b></a>
+    {% if dry_run %}<span class="dry">Dry run: runs only list what they would process</span>{% endif %}
+    <span class="sp"></span>
+    <label for="platform">Platform</label>
+    <select id="platform" class="pf">
+      {% for p in platforms.values() %}
+      <option value="{{ p.id }}" {% if platform and p.id == platform.id %}selected{% endif %}>{{ p.name }}</option>
+      {% endfor %}
+    </select>
+    <noscript>{% for p in platforms.values() %}<a href="/p/{{ p.id }}">{{ p.name }}</a> {% endfor %}</noscript>
+    <a href="{{ browser_url }}">Open the QC browser</a>
+  </header>
+  <main>
+    {% block main %}{% endblock %}
+  </main>
+  <script src="{{ url_for('static', path='app.js') }}"></script>
+</body>
+</html>

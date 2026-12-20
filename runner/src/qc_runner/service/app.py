@@ -1,0 +1,517 @@
+"""The web service: a status page per platform, run detail pages, the Run now / Retry failed buttons, the versions and
+notification settings, and a JSON API with the same data.
+
+There is no login: it is for the internal network only. Every POST checks that it comes from the same origin and
+carries the form token of the page.
+"""
+
+import datetime
+import hmac
+import logging
+import math
+import secrets
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Annotated, Any
+from urllib.parse import urlencode, urlsplit
+from zoneinfo import ZoneInfo
+
+from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+
+from qc_runner.platforms import Platform, config_path, load_platforms
+from qc_runner.service import notify, views
+from qc_runner.service.events import Events
+from qc_runner.service.notify import Notifier
+from qc_runner.service.pins import Pins, runner_pins
+from qc_runner.service.runs import Busy, NothingToRetry, RunManager, Scheduler, lock_holder
+from qc_runner.service.stats import (
+    Snapshot,
+    Snapshots,
+    backlog,
+    load_snapshot,
+    older_runner,
+    unsupported_versions,
+    version_buckets,
+)
+from qc_runner.service.store import EVENTS, MANUAL, RETRY, Store
+
+logger = logging.getLogger(__name__)
+
+HERE = Path(__file__).parent
+BACKLOG_ON_PAGE = 50
+BACKLOG_PER_PAGE = 100
+RUNS_ON_PAGE = 20
+DEFAULT_BROWSER_URL = "https://allenneuraldynamics.github.io/contraqctor-qc-browser/"
+NOTES = {
+    "started": "Run started.",
+    "retry-started": "Retry started.",
+    "busy": "A run is going; wait for it to end.",
+    "nothing-to-retry": "The last run left nothing to retry.",
+    "not-started": "The run did not start; see Recent runs.",
+    "queued": "Queued for the next run.",
+    "saved": "Notification settings saved.",
+    "test-sent": "Test message sent.",
+    "test-failed": "The test message could not be sent; see the channel line.",
+}
+
+
+@dataclass
+class Settings:
+    """How the service runs. The platforms config holds what each platform is."""
+
+    platforms_path: Path | None = None
+    data_dir: Path = Path("qc-runner-service")
+    dry_run: bool = False
+    scheduler: bool = True
+    timezone: str | None = None
+    stats_ttl: datetime.timedelta = datetime.timedelta(minutes=5)
+    public_url: str | None = None
+    browser_url: str = DEFAULT_BROWSER_URL
+
+
+class Service:
+    """Everything the routes use, built once per app."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        platforms: dict[str, Platform] | None = None,
+        loader: Any = load_snapshot,
+        popen: Any = None,
+        lock_check: Any = lock_holder,
+        notifiers: dict[str, Notifier] | None = None,
+        pins: Any = runner_pins,
+    ):
+        self.settings = settings
+        self.platforms_path = config_path(settings.platforms_path)
+        self.platforms = platforms if platforms is not None else load_platforms(self.platforms_path)
+        self.clock = views.Clock(ZoneInfo(settings.timezone) if settings.timezone else None)
+        self.store = Store(Path(settings.data_dir) / "state.sqlite")
+        stopped = self.store.stop_running("The service stopped while the run was going.")
+        if stopped:
+            logger.warning("Marked %d runs left going by a previous service as stopped.", stopped)
+        self.events = Events(self.store, self.platforms, notifiers)
+        self.snapshots = Snapshots(self.platforms, settings.stats_ttl, loader, self._on_snapshot)
+        extra = {"popen": popen} if popen is not None else {}
+        self.manager = RunManager(
+            self.store,
+            self.platforms,
+            self.events,
+            self.snapshots,
+            data_dir=Path(settings.data_dir),
+            platforms_path=self.platforms_path,
+            dry_run=settings.dry_run,
+            lock_check=lock_check,
+            link=self.link,
+            **extra,
+        )
+        self.scheduler = Scheduler(self.manager, self.platforms, tz=self.clock.tz)
+        self.pins_of = pins
+        token = self.store.setting("*", "csrf")
+        if token is None:
+            token = secrets.token_urlsafe(32)
+            self.store.set_setting("*", "csrf", token)
+        self.csrf_token = token
+
+    def platform(self, platform_id: str) -> Platform:
+        if platform_id not in self.platforms:
+            raise HTTPException(404, f"No platform {platform_id!r}.")
+        return self.platforms[platform_id]
+
+    def pins(self, platform: Platform) -> Pins:
+        return self.pins_of(platform)
+
+    def link(self, platform_id: str, run_id: int | None = None) -> str | None:
+        base = self.settings.public_url
+        if not base:
+            return None
+        base = base.rstrip("/")
+        return f"{base}/p/{platform_id}/runs/{run_id}" if run_id is not None else f"{base}/p/{platform_id}"
+
+    def _on_snapshot(self, platform: Platform, snapshot: Snapshot) -> None:
+        """After each load: drop the re-run queue entries that were re-run, and notify new unsupported versions."""
+        if snapshot.error is not None:
+            return
+        queued = self.store.queued(platform.id)
+        rerun = [
+            session_id
+            for session_id, queued_at in queued.items()
+            if (cached := snapshot.cache.get(session_id)) is not None
+            and cached.created is not None
+            and cached.created > queued_at
+        ]
+        if rerun:
+            self.store.dequeue(platform.id, rerun)
+        if not platform.version_column:
+            return
+        versions = unsupported_versions(platform, snapshot)
+        if self.store.setting(platform.id, "versions.seeded") != "1":
+            # The versions seen the first time are the baseline: only the ones that arrive later are news.
+            self.store.add_notified_versions(platform.id, versions)
+            self.store.set_setting(platform.id, "versions.seeded", "1")
+            return
+        new = {
+            version: count
+            for version, count in versions.items()
+            if version not in self.store.notified_versions(platform.id)
+        }
+        if new:
+            self.store.add_notified_versions(platform.id, new)
+            self.events.emit(
+                platform.id,
+                "unsupported_version",
+                notify.unsupported_version_message(platform, new, self.link(platform.id)),
+            )
+
+    # The data of the pages and of the API.
+
+    def stats(self, platform: Platform) -> dict[str, Any]:
+        snapshot = self.snapshots.get(platform.id)
+        ready = snapshot is not None and snapshot.error is None
+        return {
+            "snapshot": snapshot if ready else None,
+            "ready": ready,
+            "loading": self.snapshots.loading(platform.id),
+            "updated": snapshot.loaded if snapshot is not None else None,
+            "error": snapshot.error if snapshot is not None else None,
+        }
+
+    def backlog(self, platform: Platform, snapshot: Snapshot) -> list:
+        return backlog(
+            platform,
+            snapshot,
+            queued=self.store.queued(platform.id),
+            failing=self.manager.retry_ids(platform.id),
+        )
+
+    def status(self, platform: Platform) -> dict[str, Any]:
+        stats = self.stats(platform)
+        items = self.backlog(platform, stats["snapshot"]) if stats["ready"] else None
+        progress = self.manager.progress(platform.id)
+        last = self.store.last_run(platform.id)
+        if progress is None and last is not None and last.status == "running":
+            last = None
+        if progress is not None:
+            last = self.store.last_run(platform.id, completed=True)
+        next_run = self.scheduler.due(platform.id) if self.settings.scheduler else None
+        parts = views.verdict(len(items) if items is not None else None, last, progress, self.clock, stats["error"])
+        return {
+            "stats": stats,
+            "items": items,
+            "progress": progress,
+            "last": last,
+            "next_run": next_run,
+            "verdict": parts,
+            "sub": views.sub_line(last, next_run, self.clock),
+            "retry_ids": self.manager.retry_ids(platform.id),
+            "pins": self.pins(platform),
+        }
+
+    def versions(self, platform: Platform, snapshot: Snapshot) -> dict[str, Any]:
+        pins = self.pins(platform)
+        older = older_runner(platform, snapshot, pins.contraqctor_version)
+        queued = self.store.queued(platform.id)
+        return {
+            "buckets": version_buckets(platform, snapshot, own_minor=pins.own_minor),
+            "older": older,
+            "older_queued": sum(session_id in queued for session_id in older.session_ids),
+            "queued": len(queued),
+        }
+
+    def channel(self, platform: Platform) -> dict[str, Any]:
+        notifier = self.events.notifier(platform.id)
+        last = self.events.last(platform.id)
+        if not notifier.configured:
+            state, tone = f"not connected: {notifier.missing}", "muted"
+        elif last is None:
+            state, tone = "webhook set, nothing sent yet", "muted"
+        elif last.get("error"):
+            state, tone = f"last message failed: {last['error']}", "failed"
+        else:
+            state, tone = "connected", "ok"
+        return {
+            "kind": notifier.kind,
+            "name": platform.notifications.name,
+            "configured": notifier.configured,
+            "state": state,
+            "tone": tone,
+            "last": last,
+        }
+
+
+def _same_origin(request: Request) -> bool:
+    host = request.headers.get("host")
+    source = request.headers.get("origin") or request.headers.get("referer")
+    if not host or not source or source == "null":
+        return False
+    return urlsplit(source).netloc == host
+
+
+def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
+    """Builds the app. ``overrides`` replace the service's parts in tests (see :class:`Service`)."""
+    settings = settings or Settings()
+    service = Service(settings, **overrides)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        for platform_id in service.platforms:
+            service.snapshots.refresh(platform_id)
+        if settings.scheduler:
+            service.scheduler.start()
+        yield
+        service.scheduler.stop()
+
+    app = FastAPI(title="contraqctor runner", lifespan=lifespan, docs_url="/api/docs", redoc_url=None)
+    app.state.service = service
+    app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+    templates = Jinja2Templates(directory=HERE / "templates")
+    env = templates.env
+    env.globals.update(
+        clock=service.clock,
+        plural=views.plural,
+        result=views.result,
+        platforms=service.platforms,
+        browser_url=settings.browser_url,
+        csrf_token=service.csrf_token,
+        events=EVENTS,
+        dry_run=settings.dry_run,
+    )
+
+    def render(request: Request, name: str, **context: Any) -> HTMLResponse:
+        return templates.TemplateResponse(request, name, context)
+
+    def check(request: Request, token: str) -> None:
+        if not _same_origin(request):
+            raise HTTPException(403, "Cross-origin request refused.")
+        if not hmac.compare_digest(token.encode(), service.csrf_token.encode()):
+            raise HTTPException(403, "Missing or stale form token; reload the page.")
+
+    def back(platform_id: str, note: str) -> RedirectResponse:
+        return RedirectResponse(f"/p/{platform_id}?{urlencode({'note': note})}", status_code=303)
+
+    # Pages.
+
+    @app.get("/", include_in_schema=False)
+    def home() -> RedirectResponse:
+        return RedirectResponse(f"/p/{next(iter(service.platforms))}", status_code=307)
+
+    @app.get("/p/{platform_id}", response_class=HTMLResponse, include_in_schema=False)
+    def status_page(request: Request, platform_id: str, note: str | None = None, refresh: bool = False):
+        platform = service.platform(platform_id)
+        if refresh:
+            service.snapshots.expire(platform_id)
+            service.snapshots.refresh(platform_id)
+            return RedirectResponse(f"/p/{platform_id}", status_code=303)
+        status = service.status(platform)
+        snapshot = status["stats"]["snapshot"]
+        return render(
+            request,
+            "status.html",
+            platform=platform,
+            status=status,
+            backlog_items=(status["items"] or [])[:BACKLOG_ON_PAGE],
+            runs=service.store.runs(platform_id, RUNS_ON_PAGE),
+            versions=service.versions(platform, snapshot) if snapshot is not None else None,
+            channel=service.channel(platform),
+            toggles=service.store.toggles(platform_id),
+            note=NOTES.get(note or ""),
+        )
+
+    @app.get("/p/{platform_id}/backlog", response_class=HTMLResponse, include_in_schema=False)
+    def backlog_page(request: Request, platform_id: str, page: int = 1):
+        platform = service.platform(platform_id)
+        stats = service.stats(platform)
+        items = service.backlog(platform, stats["snapshot"]) if stats["ready"] else []
+        pages = max(math.ceil(len(items) / BACKLOG_PER_PAGE), 1)
+        page_number = min(max(page, 1), pages)
+        start = (page_number - 1) * BACKLOG_PER_PAGE
+        return render(
+            request,
+            "backlog.html",
+            platform=platform,
+            stats=stats,
+            items=items[start : start + BACKLOG_PER_PAGE],
+            total=len(items),
+            page_number=page_number,
+            pages=pages,
+            first=start + 1,
+        )
+
+    @app.get("/p/{platform_id}/runs/{run_id}", response_class=HTMLResponse, include_in_schema=False)
+    def run_page(request: Request, platform_id: str, run_id: int):
+        platform = service.platform(platform_id)
+        run = service.store.run(run_id, platform_id)
+        if run is None:
+            raise HTTPException(404, f"No run {run_id} of {platform_id}.")
+        log = run.log_tail
+        if run.status == "running":
+            path = Path(settings.data_dir) / "logs" / f"run-{run_id}.log"
+            log = (
+                "\n".join(path.read_text(encoding="utf-8", errors="replace").splitlines()[-400:])
+                if path.exists()
+                else ""
+            )
+        return render(
+            request,
+            "run.html",
+            platform=platform,
+            run=run,
+            log=log,
+            progress=service.manager.progress(platform_id),
+            command=service.manager.command(platform, retry_ids=run.retry_ids),
+        )
+
+    # Actions.
+
+    @app.post("/p/{platform_id}/run", include_in_schema=False)
+    def run_now(request: Request, platform_id: str, csrf: Annotated[str, Form()] = ""):
+        check(request, csrf)
+        service.platform(platform_id)
+        try:
+            run = service.manager.start(platform_id, MANUAL)
+        except Busy:
+            return back(platform_id, "busy")
+        return back(platform_id, "started" if run.status == "running" else "not-started")
+
+    @app.post("/p/{platform_id}/retry", include_in_schema=False)
+    def retry(request: Request, platform_id: str, csrf: Annotated[str, Form()] = ""):
+        check(request, csrf)
+        service.platform(platform_id)
+        try:
+            run = service.manager.start(platform_id, RETRY)
+        except Busy:
+            return back(platform_id, "busy")
+        except NothingToRetry:
+            return back(platform_id, "nothing-to-retry")
+        return back(platform_id, "retry-started" if run.status == "running" else "not-started")
+
+    @app.post("/p/{platform_id}/requeue", include_in_schema=False)
+    def requeue(request: Request, platform_id: str, csrf: Annotated[str, Form()] = ""):
+        check(request, csrf)
+        platform = service.platform(platform_id)
+        snapshot = service.snapshots.load(platform_id)
+        if snapshot is None or snapshot.error:
+            raise HTTPException(503, "The sessions could not be read; try again.")
+        older = older_runner(platform, snapshot, service.pins(platform).contraqctor_version)
+        service.store.queue(platform_id, older.session_ids)
+        return back(platform_id, "queued")
+
+    @app.post("/p/{platform_id}/notifications", include_in_schema=False)
+    def save_notifications(
+        request: Request,
+        platform_id: str,
+        csrf: Annotated[str, Form()] = "",
+        events: Annotated[list[str] | None, Form()] = None,
+    ):
+        check(request, csrf)
+        service.platform(platform_id)
+        service.store.set_toggles(platform_id, [event for event in events or [] if event in EVENTS])
+        return back(platform_id, "saved")
+
+    @app.post("/p/{platform_id}/notifications/test", include_in_schema=False)
+    def test_notification(request: Request, platform_id: str, csrf: Annotated[str, Form()] = ""):
+        check(request, csrf)
+        platform = service.platform(platform_id)
+        sent = service.events.send(platform_id, notify.test_message(platform), "test")
+        return back(platform_id, "test-sent" if sent else "test-failed")
+
+    # JSON API.
+
+    def _time(value: datetime.datetime | None) -> str | None:
+        return value.isoformat() if value is not None else None
+
+    def _stats_json(stats: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "ready": stats["ready"],
+            "loading": stats["loading"],
+            "updated": _time(stats["updated"]),
+            "error": stats["error"],
+        }
+
+    def _ready(platform: Platform) -> Snapshot:
+        stats = service.stats(platform)
+        if not stats["ready"]:
+            raise HTTPException(503, stats["error"] or "The sessions are being read; try again in a minute.")
+        return stats["snapshot"]
+
+    @app.get("/api/platforms")
+    def api_platforms() -> dict[str, Any]:
+        return {
+            "platforms": [
+                {"id": platform.id, "name": platform.name, "url": f"/p/{platform.id}"}
+                for platform in service.platforms.values()
+            ]
+        }
+
+    @app.get("/api/p/{platform_id}/status")
+    def api_status(platform_id: str) -> dict[str, Any]:
+        platform = service.platform(platform_id)
+        status = service.status(platform)
+        return {
+            "platform": {"id": platform.id, "name": platform.name},
+            "verdict": views.plain(status["verdict"]),
+            "running": status["progress"],
+            "last_run": status["last"].as_json() if status["last"] is not None else None,
+            "next_run": _time(status["next_run"]),
+            "backlog": {"sessions": len(status["items"])} if status["items"] is not None else None,
+            "retry_ids": status["retry_ids"],
+            "stats": _stats_json(status["stats"]),
+            "pins": status["pins"].as_json(),
+        }
+
+    @app.get("/api/p/{platform_id}/backlog")
+    def api_backlog(platform_id: str, page: int = 1, per_page: int = BACKLOG_PER_PAGE) -> dict[str, Any]:
+        platform = service.platform(platform_id)
+        items = service.backlog(platform, _ready(platform))
+        per_page = min(max(per_page, 1), 1000)
+        page = max(page, 1)
+        start = (page - 1) * per_page
+        return {
+            "total": len(items),
+            "page": page,
+            "per_page": per_page,
+            "items": [item.as_json() for item in items[start : start + per_page]],
+        }
+
+    @app.get("/api/p/{platform_id}/runs")
+    def api_runs(platform_id: str, limit: int = RUNS_ON_PAGE) -> dict[str, Any]:
+        service.platform(platform_id)
+        return {"runs": [run.as_json() for run in service.store.runs(platform_id, min(max(limit, 1), 500))]}
+
+    @app.get("/api/p/{platform_id}/runs/{run_id}")
+    def api_run(platform_id: str, run_id: int) -> dict[str, Any]:
+        service.platform(platform_id)
+        run = service.store.run(run_id, platform_id)
+        if run is None:
+            raise HTTPException(404, f"No run {run_id} of {platform_id}.")
+        return {**run.as_json(), "log_tail": run.log_tail}
+
+    @app.get("/api/p/{platform_id}/versions")
+    def api_versions(platform_id: str) -> dict[str, Any]:
+        platform = service.platform(platform_id)
+        versions = service.versions(platform, _ready(platform))
+        return {
+            "pins": service.pins(platform).as_json(),
+            "version_column": platform.version_column,
+            "buckets": [bucket.as_json() for bucket in versions["buckets"]],
+            "older_runner": {**versions["older"].as_json(), "queued": versions["older_queued"]},
+            "queued": versions["queued"],
+        }
+
+    @app.exception_handler(HTTPException)
+    async def errors(request: Request, error: HTTPException):
+        if request.url.path.startswith("/api/") or request.method != "GET":
+            return JSONResponse({"detail": error.detail}, status_code=error.status_code)
+        return templates.TemplateResponse(
+            request,
+            "error.html",
+            {"status": error.status_code, "detail": error.detail, "platform": None},
+            status_code=error.status_code,
+        )
+
+    return app
