@@ -12,10 +12,12 @@ from zoneinfo import ZoneInfo
 from service_fakes import PINS, FakeNotifier, FakePopen, cached, platform, row, snapshot
 from test_service_app import App
 
+from qc_runner.runner_errors import RunnerError
 from qc_runner.service.events import Events
 from qc_runner.service.notify import NotifyError, TeamsNotifier
 from qc_runner.service.report import (
     NO_NEW_PROBLEMS,
+    NOTIFICATIONS_OFF,
     VERSIONS_BASELINE,
     DailyReport,
     Reporter,
@@ -62,11 +64,13 @@ class Rig:
     The sessions are read at every report (``snap`` is a fixed snapshot, else ``make(now)``; by default a session
     failed QC an hour before, so every report has a new problem)."""
 
-    def __init__(self, tmp_path, notifier, snap=None, make=_fresh_failure):
+    def __init__(self, tmp_path, notifier, snap=None, make=_fresh_failure, notifications=True):
         self.platform = _platform(tmp_path)
         self.id = self.platform.id
         self.platforms = {self.id: self.platform}
         self.store = Store(tmp_path / "data" / "state.sqlite")
+        if notifications:  # on long before the tests' days (they are off by default: see the notifications tests)
+            self.store.set_notifications(self.id, True, at=datetime.datetime(2000, 1, 1, tzinfo=datetime.UTC))
         self.events = Events(self.store, self.platforms, {self.id: notifier})
         self.now = at(1, 0)
         self.snapshots = Snapshots(
@@ -321,16 +325,43 @@ def test_report_sent_with_new_failure(tmp_path):
     assert stored.sent_at == at(20, 8) and stored.skipped is None
 
 
-def test_report_sent_with_a_runner_error_alone(tmp_path):
+def _with_runner_errors(errors):
+    """``_clean`` with the runner errors of ``errors(now)`` (session_id to RunnerError) recorded."""
+    return lambda now: dataclasses.replace(_clean(now), runner_errors=errors(now))
+
+
+def _flagged(at_time, reason="could not process the session"):
+    return RunnerError(attempts=4, last=at_time, reason=reason, flagged=True)
+
+
+def test_report_sent_when_a_session_is_first_flagged(tmp_path):
     notifier = FakeNotifier()
-    rig = Rig(tmp_path, notifier, make=_clean)
+    rig = Rig(tmp_path, notifier, make=_with_runner_errors(lambda now: {"s-b": _flagged(at(20, 3))}))
     rig.store.create_run(
         "vr-foraging", MANUAL, status="finished", ended=at(20, 3), failing_ids=["s-b"],
         failure_reasons={"s-b": "runner error: stopped at 1.25 GB"},
     )  # fmt: skip
     rig.tick(at(20, 8))
     [message] = notifier.sent
-    assert message.id_groups["Runner errors"] == ["s-b"] and not message.id_groups.get("Failed checks or errors")
+    assert message.id_groups["Flagged (repeated runner errors)"] == ["s-b"]
+    assert not message.id_groups.get("Failed checks or errors") and not message.id_groups.get("Runner errors")
+    assert message.facts["Flagged"] == "1"
+    assert rig.store.report("vr-foraging", datetime.date(2026, 12, 20)).report["flagged_ids"] == ["s-b"]
+
+
+def test_a_session_in_back_off_is_not_reported(tmp_path):
+    notifier = FakeNotifier()
+    in_back_off = RunnerError(attempts=2, last=at(20, 3), reason="could not process the session")
+    rig = Rig(tmp_path, notifier, make=_with_runner_errors(lambda now: {"s-b": in_back_off}))
+    rig.store.create_run(
+        "vr-foraging", MANUAL, status="finished", ended=at(20, 3), failing_ids=["s-b"],
+        failure_reasons={"s-b": "runner error: could not process the session"},
+    )  # fmt: skip
+    rig.tick(at(20, 8))
+    assert notifier.sent == []
+    stored = rig.store.report("vr-foraging", datetime.date(2026, 12, 20))
+    assert stored.skipped == NO_NEW_PROBLEMS
+    assert stored.report["runner_error_ids"] == [] and stored.report["flagged_ids"] == []
 
 
 def test_report_window_since_last_sent(tmp_path):
@@ -398,8 +429,11 @@ def test_no_webhook_stores_the_figures_and_sends_nothing(tmp_path):
 
 def test_no_other_notifications(tmp_path):
     app = App(tmp_path, scheduler=False)
+    app.service.store.set_notifications("vr-foraging", True, at=at(1, 0, tz=UTC))
     _, run = app.run_and_wait()  # ends with a runner error
     assert run.runner_errors == 1
+    # ... its 4th: the session is flagged.
+    app.data["runner_errors"] = {"s2": _flagged(datetime.datetime.now(UTC) - datetime.timedelta(minutes=1))}
     app.service.manager.lock_check = lambda p: {"token": "someone-else"}
     assert app.post("/p/vr-foraging/run").headers["location"] == "/p/vr-foraging?note=not-started"
     app.data["rows"] = [*app.data["rows"], row("s-ancient", "0.1.0", at(1, 9))]
@@ -409,7 +443,7 @@ def test_no_other_notifications(tmp_path):
     report_at = datetime.datetime.now(UTC).replace(hour=8, minute=0, second=0, microsecond=0)
     assert app.service.reporter.tick(report_at) == ["vr-foraging"]
     [message] = app.notifier.sent
-    assert message.id_groups["Runner errors"] == ["s2"]
+    assert message.id_groups["Flagged (repeated runner errors)"] == ["s2"]
     assert any("0.1.0 (not read by this runner)" in line for line in message.lines)
 
 
@@ -428,6 +462,7 @@ def test_send_test_does_not_mark_sent(tmp_path):
 def test_pause_blocks_runs_not_report(tmp_path):
     app = App(tmp_path, scheduler=False)
     service = app.service
+    service.store.set_notifications("vr-foraging", True, at=at(1, 0, tz=UTC))
     # A session failed QC just before the report: it is sent.
     app.data["cache"] = [*app.data["cache"], cached("s-fresh-fail", created=at(20, 7, tz=UTC), failed=1)]
     service.snapshots.load("vr-foraging", fresh=True)
@@ -554,3 +589,82 @@ def test_an_older_state_file_gets_the_new_column(tmp_path):
     assert old.failure_reasons == {} and old.failing_ids == ["s1"]
     run = store.create_run("p", NIGHTLY, failure_reasons={"s2": "timed out"})
     assert store.run(run.id).failure_reasons == {"s2": "timed out"}
+
+
+def test_a_broken_session_sends_once_not_every_day(tmp_path):
+    notifier = FakeNotifier()
+
+    def errors(now):
+        found = {"s-broken": _flagged(at(20, 3))}  # flagged on the 20th, and stays flagged
+        if now >= at(22, 3):
+            found["s-new"] = _flagged(at(22, 3), "stopped at 1.25 GB")
+        return found
+
+    rig = Rig(tmp_path, notifier, make=_with_runner_errors(errors))
+    rig.tick(at(20, 8))
+    assert len(notifier.sent) == 1
+    rig.tick(at(21, 8))  # still flagged a day later: nothing new
+    assert len(notifier.sent) == 1
+    assert rig.store.report("vr-foraging", datetime.date(2026, 12, 21)).skipped == NO_NEW_PROBLEMS
+    # A session newly flagged on the 22nd sends, and the broken one is still in the card.
+    rig.tick(at(22, 8))
+    assert len(notifier.sent) == 2
+    assert notifier.sent[1].id_groups["Flagged (repeated runner errors)"] == ["s-broken", "s-new"]
+
+
+def test_no_sent_report_within_the_kept_days_falls_back_to_the_last_day(tmp_path):
+    notifier = FakeNotifier()
+    rig = Rig(tmp_path, notifier)
+    old = _previous(at(20, 8), backlog=1)
+    long_ago = datetime.date(2026, 9, 1)  # over REPORTS_KEPT (90 days) before the 20th: pruned at the next save
+    rig.store.save_report("vr-foraging", long_ago, json.dumps(old.as_json()), at(1, 8))
+    rig.tick(at(20, 8))
+    stored = rig.store.report("vr-foraging", datetime.date(2026, 12, 20)).report
+    assert rig.store.report("vr-foraging", long_ago) is None
+    assert stored["since"] == at(19, 8).isoformat() and stored["backlog_change"] is None
+
+
+def test_notifications_are_off_by_default_and_the_day_is_still_evaluated(tmp_path):
+    notifier = FakeNotifier()
+    rig = Rig(tmp_path, notifier, notifications=False)
+    rig.tick(at(20, 8))
+    assert notifier.sent == []
+    stored = rig.store.report("vr-foraging", datetime.date(2026, 12, 20))
+    assert stored.skipped == NOTIFICATIONS_OFF and stored.report["failed_ids"] == ["s-fail-20"]
+    assert stored.sent_at is None and stored.attempts == 0
+    # A restart evaluates nothing again.
+    again = Rig(tmp_path, notifier, notifications=False)
+    again.tick(at(20, 9))
+    assert notifier.sent == [] and again.store.report("vr-foraging", datetime.date(2026, 12, 20)) == stored
+    # A test is still sent.
+    assert rig.reporter.send_test("vr-foraging", at(20, 9)).sent is True
+
+
+def test_turned_on_the_next_report_has_only_the_problems_since(tmp_path):
+    notifier = FakeNotifier()
+
+    def make(now):
+        cache = [cached("s-before", created=at(19, 20), failed=1), cached("s-after", created=at(20, 2), failed=1)]
+        return snapshot([row("s-a", "1.3.2", at(10, 9))], cache)
+
+    rig = Rig(tmp_path, notifier, make=make, notifications=False)
+    rig.tick(at(19, 8))  # off: evaluated, not sent
+    assert notifier.sent == []
+    rig.store.set_notifications("vr-foraging", True, at=at(19, 23))
+    rig.tick(at(20, 8))
+    [message] = notifier.sent
+    assert message.id_groups["Failed checks or errors"] == ["s-after"]
+    stored = rig.store.report("vr-foraging", datetime.date(2026, 12, 20)).report
+    assert stored["since"] == at(19, 23).isoformat()
+
+
+def test_turned_off_nothing_is_sent_and_the_day_is_evaluated(tmp_path):
+    notifier = FakeNotifier()
+    rig = Rig(tmp_path, notifier)
+    rig.tick(at(20, 8))
+    assert len(notifier.sent) == 1
+    rig.store.set_notifications("vr-foraging", False)
+    rig.tick(at(21, 8))
+    assert len(notifier.sent) == 1
+    stored = rig.store.report("vr-foraging", datetime.date(2026, 12, 21))
+    assert stored.skipped == NOTIFICATIONS_OFF and stored.report["failed_ids"] == ["s-fail-21"]

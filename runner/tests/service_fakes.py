@@ -50,8 +50,13 @@ def cached(session_id: str, contraqctor: str = "0.6.1", created: datetime.dateti
     return CachedSession(session_id, created or day(30), contraqctor, "1.0.0", **extra)
 
 
-def snapshot(rows, cache=(), loaded: datetime.datetime | None = None) -> Snapshot:
-    return Snapshot(list(rows), {item.session_id: item for item in cache}, loaded or datetime.datetime.now(UTC))
+def snapshot(rows, cache=(), loaded: datetime.datetime | None = None, runner_errors=None) -> Snapshot:
+    return Snapshot(
+        list(rows),
+        {item.session_id: item for item in cache},
+        loaded or datetime.datetime.now(UTC),
+        runner_errors=dict(runner_errors or {}),
+    )
 
 
 def results_file(created: datetime.datetime, contraqctor: str, rig: str | None = None, failed: int = 0) -> ResultsFile:

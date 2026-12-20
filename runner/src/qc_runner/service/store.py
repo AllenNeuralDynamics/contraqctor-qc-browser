@@ -20,6 +20,10 @@ RUNNING, FINISHED, SKIPPED, FAILED, STOPPED = "running", "finished", "skipped", 
 
 REPORTS_KEPT = datetime.timedelta(days=90)
 """How long daily reports are kept."""
+NOTIFICATIONS = "notifications.since"
+"""Setting: when the Teams notifications were turned on (ISO time); empty or absent while they are off."""
+RUNS_KEPT = datetime.timedelta(days=90)
+"""How long runs are kept (with their logs and retry files, which :class:`~.runs.RunManager` deletes)."""
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -42,7 +46,8 @@ CREATE TABLE IF NOT EXISTS runs (
     note TEXT,
     log_tail TEXT NOT NULL DEFAULT '',
     pid INTEGER,
-    failure_reasons TEXT NOT NULL DEFAULT '{}'
+    failure_reasons TEXT NOT NULL DEFAULT '{}',
+    attempts INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS runs_platform ON runs (platform, id);
 CREATE TABLE IF NOT EXISTS settings (
@@ -83,10 +88,20 @@ CREATE TABLE IF NOT EXISTS paused (
 _JSON_LISTS = ("failing_ids", "retry_ids")
 _JSON_DICTS = ("failure_reasons",)
 _ADDED_COLUMNS = {
-    "runs": {"failure_reasons": "TEXT NOT NULL DEFAULT '{}'"},
+    "runs": {"failure_reasons": "TEXT NOT NULL DEFAULT '{}'", "attempts": "INTEGER NOT NULL DEFAULT 1"},
     "reports": {"skipped": "TEXT"},
 }
 """Columns added after the first release, by table, added to an older state file when it is opened."""
+
+
+_COLUMNS_BUT_LOG = ", ".join(
+    [
+        "id", "platform", "trigger", "status", "started", "ended", "dry_run", "pending", "planned", "done",
+        "sessions_processed", "problems", "runner_errors", "exit_code", "failing_ids", "retry_ids", "note", "pid",
+        "failure_reasons", "attempts",
+    ]
+)  # fmt: skip
+"""Every column of ``runs`` but ``log_tail``, which can be long."""
 
 
 def now() -> datetime.datetime:
@@ -124,6 +139,9 @@ class Run:
     pid: int | None = None
     failure_reasons: dict[str, str] = field(default_factory=dict)
     """Why each session the run could not process failed: ``"runner error: <text>"`` or ``"timed out"``."""
+    attempts: int = 1
+    """How many scheduled starts in a row failed this same way (a row that could not start, repeated); ``ended`` is
+    the last one."""
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> "Run":
@@ -156,6 +174,7 @@ class Run:
             "failing_ids": self.failing_ids,
             "retry_ids": self.retry_ids,
             "note": self.note,
+            "attempts": self.attempts,
         }
 
 
@@ -245,14 +264,27 @@ class Store:
         return None if row is None else Run.from_row(row)
 
     def runs_ended_since(self, platform: str, since: datetime.datetime) -> list[Run]:
-        """The real (not dry) runs of a platform that ended at or after ``since``, oldest first."""
+        """The real (not dry) runs of a platform that ended at or after ``since``, oldest first, without their log
+        tail (``log_tail`` is empty)."""
         with self._connect() as db:
             rows = db.execute(
-                "SELECT * FROM runs WHERE platform = ? AND dry_run = 0 AND ended IS NOT NULL ORDER BY id",
-                (platform,),
+                f"SELECT {_COLUMNS_BUT_LOG}, '' AS log_tail FROM runs "
+                "WHERE platform = ? AND dry_run = 0 AND ended IS NOT NULL AND ended >= ? ORDER BY id",
+                (platform, _text(since)),
             ).fetchall()
-        runs = [Run.from_row(row) for row in rows]
-        return [run for run in runs if run.ended is not None and run.ended >= since]
+        return [Run.from_row(row) for row in rows]
+
+    def prune_runs(self, before: datetime.datetime) -> list[int]:
+        """Deletes the runs that started before ``before`` (and are not running); returns their ids."""
+        with self._write, self._connect() as db:
+            ids = [
+                row["id"]
+                for row in db.execute(
+                    "SELECT id FROM runs WHERE started < ? AND status != ?", (_text(before), RUNNING)
+                ).fetchall()
+            ]
+            db.executemany("DELETE FROM runs WHERE id = ?", [(run_id,) for run_id in ids])
+        return ids
 
     def runs_with_status(self, status: str) -> list[Run]:
         with self._connect() as db:
@@ -273,6 +305,18 @@ class Store:
                 "ON CONFLICT (platform, key) DO UPDATE SET value = excluded.value",
                 (platform, key, value),
             )
+
+    def notifications_since(self, platform: str) -> datetime.datetime | None:
+        """When the Teams notifications were turned on, or None while they are off (the default)."""
+        return _time(self.setting(platform, NOTIFICATIONS) or None)
+
+    def set_notifications(self, platform: str, on: bool, at: datetime.datetime | None = None) -> None:
+        """Turns the Teams notifications on (from ``at``, now by default; keeping the first time if already on) or
+        off."""
+        if not on:
+            self.set_setting(platform, NOTIFICATIONS, "")
+        elif self.notifications_since(platform) is None:
+            self.set_setting(platform, NOTIFICATIONS, _text(at or now()))
 
     # Versions already reported.
 
@@ -370,11 +414,14 @@ class Store:
     def previous_report(self, platform: str, before_day: datetime.date, *, sent: bool = False) -> "StoredReport | None":
         """The newest stored report (with figures) of a day before ``before_day``; with ``sent``, the newest one that
         was sent."""
-        query = "SELECT * FROM reports WHERE platform = ? AND day < ? AND report IS NOT NULL"
+        query = "SELECT * FROM reports WHERE platform = ? AND day < ? AND day >= ? AND report IS NOT NULL"
         if sent:
             query += " AND sent_at IS NOT NULL"
+        oldest = (before_day - REPORTS_KEPT).isoformat()  # older ones are about to be dropped: never compared with
         with self._connect() as db:
-            row = db.execute(query + " ORDER BY day DESC LIMIT 1", (platform, before_day.isoformat())).fetchone()
+            row = db.execute(
+                query + " ORDER BY day DESC LIMIT 1", (platform, before_day.isoformat(), oldest)
+            ).fetchone()
         return None if row is None else StoredReport.from_row(row)
 
     # Pause.

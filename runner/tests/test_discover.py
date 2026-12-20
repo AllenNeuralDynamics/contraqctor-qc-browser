@@ -476,3 +476,19 @@ def test_a_platform_without_a_query_filter_cannot_be_queried_and_errors_never_sh
     with pytest.raises(RuntimeError) as error:
         query_metadata_db(_db_platform(query_filter=custom), client=FakeClient(error=ConnectionError("unreachable")))
     assert "VerySpecificValue" not in str(error.value) and "vr-foraging" in str(error.value)
+
+
+def test_a_query_error_shows_its_type_and_http_status_only():
+    from qc_runner.discover import query_metadata_db
+
+    class HttpError(Exception):
+        status_code = 503
+
+    filter_text = 'filter {"acquisition.acquisition_type": "VerySpecificValue"} rejected'
+    with pytest.raises(RuntimeError) as error:
+        query_metadata_db(_db_platform(), client=FakeClient(error=HttpError(filter_text)))
+    assert "HttpError (HTTP 503)" in str(error.value)
+    assert "VerySpecificValue" not in str(error.value) and error.value.__cause__ is None
+    with pytest.raises(RuntimeError) as error:
+        query_metadata_db(_db_platform(), client=FakeClient(error=ValueError(filter_text)))
+    assert str(error.value).endswith(": ValueError")

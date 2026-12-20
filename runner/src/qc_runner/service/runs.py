@@ -33,7 +33,18 @@ from qc_runner.discover import REQUIRED_COLUMNS
 from qc_runner.lock import LOCK_FILE, store_for
 from qc_runner.platforms import Platform
 from qc_runner.service.stats import Snapshots
-from qc_runner.service.store import FAILED, FINISHED, RETRY, RUNNING, SCHEDULED, SKIPPED, Run, Store, now
+from qc_runner.service.store import (
+    FAILED,
+    FINISHED,
+    RETRY,
+    RUNNING,
+    RUNS_KEPT,
+    SCHEDULED,
+    SKIPPED,
+    Run,
+    Store,
+    now,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -48,9 +59,6 @@ REASON_CHARS = 200
 """Most characters of a runner error's text kept as the session's failure reason."""
 TERM_GRACE = 15.0
 """Seconds a run is given to stop after SIGTERM (it kills its sessions and releases the lock) before it is killed."""
-RETRY_AFTER_HOURS = 24.0
-"""``--retry-after-hours`` of the scheduled and manual passes: a runner error is retried at most once a day
-automatically (Retry failed ignores it)."""
 LAST_STARTED = "pass.last_started"
 """Setting: when the last pass of the platform started (scheduled passes are counted from it)."""
 LAST_CHECKED = "pass.last_checked"
@@ -150,6 +158,8 @@ class LogParser:
     dry_run_listed: int = 0
     reasons: dict[str, str] = field(default_factory=dict)
     """Why each failing session failed: ``"runner error: <text>"`` or ``"timed out"``."""
+    processed_ids: list[str] = field(default_factory=list)
+    """The sessions given a QC result (passed, failed, warning or error, timed-out ones included: cached)."""
 
     def feed(self, line: str) -> None:
         line = line.rstrip("\r\n")
@@ -165,6 +175,7 @@ class LogParser:
         elif found := _SESSION.match(message):
             self.done += 1
             self.statuses[found.group(2)] += 1
+            self.processed_ids.append(found.group(1))
         elif found := _RUNNER_ERROR.match(message):
             self.done += 1
             self.runner_errors.append(found.group(1))
@@ -225,7 +236,8 @@ class RunManager:
             ``run_args`` give one; None for no limit.
         worker_memory_gb: ``--worker-memory-gb`` of every run (``QC_RUNNER_WORKER_MEMORY_GB``), unless the platform's
             ``run_args`` give one; None to leave it to ``qc-runner run``'s default.
-        retry_after_hours: ``--retry-after-hours`` of every run but a retry; None to retry runner errors at once.
+        back_off: Adds ``--back-off`` to every run but a retry (runner errors retried after 15, 30, 60 minutes, then
+            flagged; see :mod:`qc_runner.runner_errors`). A retry run resets the sessions it retries.
         popen: Starts the subprocess (``subprocess.Popen``; tests pass a fake).
         lock_check: Returns the holder of a platform's run lock, or None (:func:`lock_holder`).
     """
@@ -241,7 +253,7 @@ class RunManager:
         dry_run: bool = False,
         max_runtime_hours: float | None = None,
         worker_memory_gb: float | None = None,
-        retry_after_hours: float | None = RETRY_AFTER_HOURS,
+        back_off: bool = True,
         python: str = sys.executable,
         popen: Callable[..., Any] = subprocess.Popen,
         lock_check: Callable[[Platform], dict[str, Any] | None] = lock_holder,
@@ -254,7 +266,7 @@ class RunManager:
         self.dry_run = dry_run
         self.max_runtime_hours = max_runtime_hours
         self.worker_memory_gb = worker_memory_gb
-        self.retry_after_hours = retry_after_hours
+        self.back_off = back_off
         self.python = python
         self.popen = popen
         self.lock_check = lock_check
@@ -303,7 +315,7 @@ class RunManager:
         trigger: str = SCHEDULED,
     ) -> list[str]:
         """The ``qc-runner run`` command line of a run. The ids to re-run go in ``retry_file``, never on the command
-        line, which has a length limit (32k characters on Windows). A retry run has no ``--retry-after-hours``."""
+        line, which has a length limit (32k characters on Windows). A retry run has no ``--back-off``."""
         command = [self.python, "-m", "qc_runner.cli", "run", "--pipeline", platform.pipeline]
         table = session_table or platform.session_table
         if table:
@@ -320,16 +332,17 @@ class RunManager:
             command += ["--worker-memory-gb", f"{self.worker_memory_gb:g}"]
         if self.max_runtime_hours is not None and "--max-runtime" not in platform.run_args:
             command += ["--max-runtime", f"{self.max_runtime_hours:g}"]
-        if self.retry_after_hours is not None and trigger != RETRY and "--retry-after-hours" not in platform.run_args:
-            command += ["--retry-after-hours", f"{self.retry_after_hours:g}"]
+        if self.back_off and trigger != RETRY and "--back-off" not in platform.run_args:
+            command.append("--back-off")
         if retry_file:
             command += ["--retry-file", retry_file]
         if self.dry_run:
             command.append("--dry-run")
         return command
 
-    def start(self, platform_id: str, trigger: str) -> Run | None:
-        """Starts a run, or records why it did not start.
+    def start(self, platform_id: str, trigger: str, ids: Sequence[str] | None = None) -> Run | None:
+        """Starts a run, or records why it did not start. A retry run re-runs ``ids`` (the flagged sessions retried by
+        hand), else the sessions the last run could not process; it resets their runner-error record.
 
         A scheduled pass while a run is going, here or in another process (the S3 run lock), records nothing and
         returns None. A manual run while the S3 lock is held is recorded as skipped; a run whose lock cannot be read is
@@ -360,7 +373,7 @@ class RunManager:
             raise Busy("A run is going.")
         try:
             if trigger == RETRY:
-                retry_ids = self.retry_ids(platform_id)
+                retry_ids = list(dict.fromkeys(ids)) if ids is not None else self.retry_ids(platform_id)
                 if not retry_ids:
                     raise NothingToRetry("The last run left no session to retry.")
             else:
@@ -400,9 +413,46 @@ class RunManager:
                 del self._active[platform_id]
 
     def _not_started(self, platform: Platform, trigger: str, status: str, note: str) -> Run:
+        """Records a run that did not start. A scheduled one that failed the same way as the platform's last run
+        (the run lock unreadable at every interval) updates that row (its count and last time) instead of adding one."""
+        last = self.store.last_run(platform.id)
+        if (
+            trigger == SCHEDULED
+            and last is not None
+            and last.trigger == SCHEDULED
+            and last.status == status
+            and last.note == note
+            and last.pid is None
+            and last.dry_run == self.dry_run
+        ):
+            self.store.update_run(last.id, attempts=last.attempts + 1, ended=now())
+            logger.warning(
+                "Run %d of %s did not start again (%d times): %s", last.id, platform.id, last.attempts + 1, note
+            )
+            run = self.store.run(last.id)
+            assert run is not None
+            return run
         run = self.store.create_run(platform.id, trigger, status=status, ended=now(), note=note, dry_run=self.dry_run)
         logger.warning("Run %d of %s did not start: %s", run.id, platform.id, note)
         return run
+
+    def prune(self) -> list[int]:
+        """Deletes the runs older than ``RUNS_KEPT`` with their logs and retry files; returns their ids."""
+        ids = self.store.prune_runs(now() - RUNS_KEPT)
+        for run_id in ids:
+            self._delete_files(run_id)
+        return ids
+
+    def _delete_files(self, run_id: int) -> None:
+        for path in (
+            self.data_dir / "logs" / f"run-{run_id}.log",
+            self.data_dir / "retry" / f"run-{run_id}.ids",
+            self.data_dir / "retry" / f"run-{run_id}.parquet",
+        ):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("Could not delete %s.", path)
 
     def _retry_file(self, run_id: int, ids: Sequence[str]) -> str | None:
         """Writes the ids to re-run, one per line, for ``qc-runner run --retry-file``."""
@@ -565,18 +615,24 @@ class RunManager:
         )
         if status == FINISHED:
             self.store.set_setting(platform.id, LAST_CHECKED, now().isoformat())
+        if not run.dry_run:
+            # The queued sessions this run gave a QC result (or found unsupported) leave the queue now, so the next
+            # pass does not run them again before a snapshot reload would have dropped them.
+            done = (set(parser.processed_ids) | set(parser.unsupported)) & set(self.store.queued(platform.id))
+            if done:
+                self.store.dequeue(platform.id, sorted(done))
         dropped = run.trigger == SCHEDULED and (status == SKIPPED or (status == FINISHED and _found_nothing(parser)))
         if dropped:
             # A scheduled pass that did no work (nothing pending, or another process held the lock) is not history.
             self.store.delete_run(run.id)
-            for path in (
-                self.data_dir / "logs" / f"run-{run.id}.log",
-                self.data_dir / "retry" / f"run-{run.id}.ids",
-            ):
-                path.unlink(missing_ok=True)
+            self._delete_files(run.id)
         with self._lock:
             self._active.pop(platform.id, None)
         self.snapshots.expire(platform.id)
+        try:
+            self.prune()
+        except Exception:
+            logger.exception("Could not prune the old runs.")
         if not dropped:
             finished = self.store.run(run.id)
             assert finished is not None and finished.status != RUNNING
@@ -641,18 +697,25 @@ class Scheduler:
             return None
 
     def due(self, platform_id: str) -> datetime.datetime | None:
-        """When the next pass is due (it may be in the past while one is going); None without automatic passes."""
+        """When the next pass is due, for display (it may be in the past while one is going; now when none ever
+        started); None without automatic passes. :meth:`tick` decides from the last start itself."""
         if self.every is None:
             return None
         last = self.last_started(platform_id)
         return self.clock() if last is None else last + self.every
 
+    def is_due(self, platform_id: str, at: datetime.datetime) -> bool:
+        """Whether a pass is due at ``at``: none ever started, or ``every`` has passed since the last start."""
+        if self.every is None:
+            return False
+        last = self.last_started(platform_id)
+        return last is None or at >= last + self.every
+
     def tick(self, at: datetime.datetime | None = None) -> list[Run]:
         at = at or self.clock()
         started = []
         for platform_id in self.platforms:
-            due = self.due(platform_id)
-            if due is None or at < due or self.manager.busy(platform_id):
+            if not self.is_due(platform_id, at) or self.manager.busy(platform_id):
                 continue
             if self.manager.store.paused(platform_id) is not None:
                 continue

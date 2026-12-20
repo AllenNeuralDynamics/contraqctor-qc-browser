@@ -150,7 +150,8 @@ def result(run: Run, with_trigger: bool = True) -> Part:
         return Part(run.note or "Skipped")
     if run.status == FAILED:
         code = f" (exit {run.exit_code})" if run.exit_code is not None else ""
-        return Part(f"Could not run{code}", "failed")
+        repeated = f", {run.attempts} times in a row" if run.attempts > 1 else ""
+        return Part(f"Could not run{code}{repeated}", "failed")
     if run.status == STOPPED:
         return Part(f"Stopped: {run.note}" if run.note else "Stopped", "failed")
     if run.dry_run:

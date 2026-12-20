@@ -72,9 +72,10 @@ Sessions acquired with a version the platform's pipeline cannot read are left ou
 (`runner/src/qc_runner/platforms.yaml`, or the file named by `--platforms` / `QC_RUNNER_PLATFORMS_FILE`) lists each
 platform's pipeline, output, mount, metadata `query_filter` (a JSON object passed to the metadata database verbatim;
 `--query` or `QC_RUNNER_QUERY` replaces it), `version_code_name` and `supported_versions` rules. A pass uses the
-platform named by `--platform`, else the one whose `pipeline` is `--pipeline`. Each runner error is recorded in
-`<output>/cache/runner-errors.json`; with `--retry-after-hours <h>` a session whose latest runner error is newer than
-that is left out (a `--retry` id is run anyway). For VR Foraging, sessions from 1.0 on are read natively, 0.6 sessions through the v1 contract, and the
+platform named by `--platform`, else the one whose `pipeline` is `--pipeline`. Each runner error (a memory stop included) is recorded in
+`<output>/cache/runner-errors.json` with its attempts; with `--back-off` a session is retried 15, 30 and 60 minutes after
+its 1st, 2nd and 3rd failure, and flagged after the 4th: never retried automatically again. Only a manual retry (a
+`--retry` id, or a run without `--back-off`) clears the flag and resets its attempts. For VR Foraging, sessions from 1.0 on are read natively, 0.6 sessions through the v1 contract, and the
 sessions before 0.6 (3,553 today) are not run. `--include-unsupported` runs them anyway.
 
 It is a Python 3.12 project managed with [uv](https://docs.astral.sh/uv/) (`runner/`). QC pipelines are found through
@@ -187,8 +188,11 @@ stopped.
 A deployment runs one platform: the single entry of its platform registry, configured by the environment (see
 `runner/.env.example`). Each run is a `qc-runner run` subprocess, so a crash cannot take the service down. A scheduled
 pass that found nothing pending, or that another process's run lock kept from starting, leaves no row in the run
-history; a manual run is recorded as skipped when the S3 run lock is held. The automatic passes retry a session with a
-runner error at most once a day (`--retry-after-hours 24`); Retry failed runs them at once. The state (runs, notification settings, the re-run queue) is a SQLite file in `--data-dir`.
+history; a manual run is recorded as skipped when the S3 run lock is held. The automatic passes run with `--back-off`, so
+broken sessions never block the older ones; the status page lists the flagged sessions with a Retry button each and a
+"Retry all flagged" one. The Teams notifications are off by default: the daily report is evaluated every day but sent
+only once they are turned on (status page toggle; its period then starts no earlier than that). "Send a test" works
+either way. The state (runs, notification settings, the re-run queue) is a SQLite file in `--data-dir`.
 The same data is served as JSON under `/api/` (see `/api/docs`).
 
 **It has no login, so it must only be reachable from the internal network.** It binds to `127.0.0.1` unless `--host`

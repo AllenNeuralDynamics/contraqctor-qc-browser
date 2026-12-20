@@ -270,7 +270,8 @@ def test_every_session_raising_exits_nonzero_without_writing_the_cache(run, out,
 
     assert run() != 0
 
-    assert list((out / "cache").iterdir()) == []  # no part or manifest; the probe and the lock are gone
+    # No part or manifest; the probe and the lock are gone. Only the runner errors are recorded (for the back-off).
+    assert [path.name for path in (out / "cache").iterdir()] == ["runner-errors.json"]
 
 
 def test_nothing_pending_exits_zero(run, out):
@@ -866,7 +867,9 @@ def test_query_failure_raises(db, capsys):
     client, output, run_db = db
     client.error = ConnectionError("the metadata DB is unreachable")
     assert run_db() == 1
-    assert "the metadata DB is unreachable" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "Could not query the metadata database" in err and "ConnectionError" in err
+    assert "the metadata DB is unreachable" not in err  # the exception type only, never its text
     assert not output.exists()
 
 
@@ -883,13 +886,15 @@ def test_a_lock_lost_after_an_unsupported_session_writes_no_sidecar(db, monkeypa
     assert not (output / "cache" / SIDECAR).exists()
 
 
-# Runner errors are retried at most once per --retry-after-hours.
+# Runner errors: retried with --back-off 15, 30 and 60 minutes after each failure, then flagged.
 
 
-def _raises_for(ids):
+def _raises_for(ids, started=None):
     real = cli.process_session
 
     def flaky(row, **kwargs):
+        if started is not None:
+            started.append(row.session_id)
         if row.session_id in ids:
             raise OSError("the session cannot be read")
         return real(row, **kwargs)
@@ -897,34 +902,77 @@ def _raises_for(ids):
     return flaky
 
 
-def test_runner_error_retried_after_24h_not_before(run, out, monkeypatch):
+def _move_back(cache: Path, minutes: float) -> None:
+    """Moves every recorded runner error's last failure ``minutes`` back from now."""
+    from qc_runner.runner_errors import SIDECAR
+
+    data = json.loads((cache / SIDECAR).read_text())
+    for entry in data.values():
+        entry["last"] = (datetime.datetime.now(UTC) - datetime.timedelta(minutes=minutes)).isoformat()
+    (cache / SIDECAR).write_text(json.dumps(data))
+
+
+def test_back_off_is_15_30_60_minutes_then_the_session_is_flagged(run, out, monkeypatch):
+    from qc_runner.runner_errors import read_runner_errors
+
+    cache = out / "cache"
+    started = []
+    monkeypatch.setattr(cli, "process_session", _raises_for({"s2"}, started))
+    run("--back-off")
+    entry = read_runner_errors(str(cache))["s2"]
+    assert (entry.attempts, entry.flagged, entry.reason) == (1, False, "could not process the session")
+    assert datetime.datetime.now(UTC) - entry.last < datetime.timedelta(minutes=5)
+    assert processed_session_ids(cache) == {"s1", "s3"}  # the others are not held up
+
+    for attempts, wait in ((1, 15), (2, 30), (3, 60)):
+        started.clear()
+        _move_back(cache, wait - 1)
+        run("--back-off")
+        assert started == [], (attempts, wait)  # still in its back-off
+        _move_back(cache, wait + 1)
+        run("--back-off")
+        assert started == ["s2"], (attempts, wait)  # retried, and fails again
+        entry = read_runner_errors(str(cache))["s2"]
+        assert entry.attempts == attempts + 1
+    # The 3rd automatic retry failed (4 failures in all): flagged, never retried automatically.
+    assert entry.flagged is True
+    started.clear()
+    _move_back(cache, 60 * 24 * 30)
+    run("--back-off")
+    assert started == []
+
+
+def test_a_flagged_session_is_reset_by_a_manual_retry_only(run, out, monkeypatch, tmp_path):
     from qc_runner.runner_errors import SIDECAR, read_runner_errors
 
-    real = cli.process_session
-    monkeypatch.setattr(cli, "process_session", _raises_for({"s2"}))
-    assert run("--retry-after-hours", "24") == 0
     cache = out / "cache"
-    recorded = read_runner_errors(str(cache))
-    assert list(recorded) == ["s2"] and recorded["s2"]["reason"] == "could not process the session"
-    assert datetime.datetime.now(UTC) - datetime.datetime.fromisoformat(recorded["s2"]["at"]) < datetime.timedelta(
-        minutes=5
-    )
-
     started = []
+    real = cli.process_session
+    monkeypatch.setattr(cli, "process_session", _raises_for({"s2"}, started))
+    run("--back-off")  # s1 and s3 are processed; s2 fails
+    flagged = {"attempts": 4, "last": datetime.datetime.now(UTC).isoformat(), "reason": "x", "flagged": True}
+    (cache / SIDECAR).write_text(json.dumps({"s2": flagged}))
+    started.clear()
 
-    def record(row, **kwargs):
-        started.append(row.session_id)
-        return real(row, **kwargs)
+    queue = tmp_path / "queue.ids"
+    queue.write_text("s2\n")
+    run("--back-off", "--retry-file", str(queue))  # queued (Run now, a scheduled pass): still held back
+    assert started == [] and read_runner_errors(str(cache))["s2"].flagged is True
 
-    monkeypatch.setattr(cli, "process_session", record)
-    assert run("--retry-after-hours", "24") == 0
-    assert started == []  # s2's runner error is newer than 24 h: not retried yet
-
-    # 25 hours later (the sidecar's time moved back): retried, and once processed it is forgotten.
-    old = (datetime.datetime.now(UTC) - datetime.timedelta(hours=25)).isoformat()
-    (cache / SIDECAR).write_text(json.dumps({"s2": {"at": old, "reason": "could not process the session"}}))
-    assert run("--retry-after-hours", "24") == 0
+    run("--retry-file", str(queue))  # the status page's Retry (no --back-off): run, its record reset, fails again
     assert started == ["s2"]
+    entry = read_runner_errors(str(cache))["s2"]
+    assert (entry.attempts, entry.flagged) == (1, False)
+
+    (cache / SIDECAR).write_text(json.dumps({"s2": flagged}))
+    started.clear()
+    run("--back-off", "--retry", "s2")  # named by --retry: run and reset too
+    assert started == ["s2"] and read_runner_errors(str(cache))["s2"].attempts == 1
+
+    # Once processed, it is forgotten.
+    monkeypatch.setattr(cli, "process_session", real)
+    _move_back(cache, 16)
+    assert run("--back-off") == 0
     assert read_runner_errors(str(cache)) == {}
     assert processed_session_ids(cache) == {"s1", "s2", "s3"}
 
@@ -934,25 +982,17 @@ def test_memory_stops_are_recorded_as_runner_errors(run, out, monkeypatch):
 
     monkeypatch.setattr(cli, "process_session", lambda row, **kwargs: _over_cap(row, **kwargs))
     assert run("--limit", "1", "--worker-memory-gb", "1.5") == 0
-    assert read_runner_errors(str(out / "cache"))["s3"]["reason"] == "stopped at 1.5 GB"
+    entry = read_runner_errors(str(out / "cache"))["s3"]
+    assert entry.reason == "stopped at 1.5 GB" and entry.attempts == 1 and not entry.flagged
 
 
-def test_manual_retry_ignores_backoff_in_the_cli(run, out, monkeypatch):
-    real = cli.process_session
-    monkeypatch.setattr(cli, "process_session", _raises_for({"s2"}))
-    assert run("--retry-after-hours", "24") == 0
+def test_without_back_off_nothing_is_held_back(run, out, monkeypatch):
     started = []
-
-    def record(row, **kwargs):
-        started.append(row.session_id)
-        return real(row, **kwargs)
-
-    monkeypatch.setattr(cli, "process_session", record)
-    assert run("--retry-after-hours", "24", "--retry", "s2") == 0  # named for a retry: run despite the back-off
-    assert started == ["s2"]
+    monkeypatch.setattr(cli, "process_session", _raises_for({"s2"}, started))
+    run("--back-off")
     started.clear()
-    assert run() == 0  # without --retry-after-hours nothing is held back (s2 is now cached anyway)
-    assert started == []
+    run()  # a run by hand without --back-off
+    assert started == ["s2"]
 
 
 def test_query_option_and_variable_replace_the_registry_filter(db, monkeypatch, capsys):
@@ -972,3 +1012,31 @@ def test_query_option_and_variable_replace_the_registry_filter(db, monkeypatch, 
     assert run_db("--dry-run") == 1
     err = capsys.readouterr().err
     assert "QC_RUNNER_QUERY" in err and "VerySpecificValue" not in err
+
+
+def test_five_broken_newest_sessions_do_not_block_the_older_ones(run, table, raw, out, monkeypatch):
+    from qc_runner.runner_errors import read_runner_errors
+
+    rows = [
+        {
+            "session_id": f"s{day}",
+            "date": datetime.datetime(2026, 1, day, tzinfo=UTC),
+            "data_contract_version": "1.2.6",
+            "raw_s3_location": f"s3://aind-open-data/a_{day}",
+        }
+        for day in range(1, 8)
+    ]
+    pq.write_table(pa.Table.from_pylist(rows, schema=pq.read_schema(table)), table)
+    for day in range(1, 8):
+        (raw / f"a_{day}").mkdir(parents=True, exist_ok=True)
+    broken = {"s3", "s4", "s5", "s6", "s7"}  # the five newest
+    monkeypatch.setattr(cli, "MAX_CONSECUTIVE_RUNNER_ERRORS", 5)
+    monkeypatch.setattr(cli, "process_session", _raises_for(broken))
+    assert run("--back-off", "--workers", "1") == 1  # nothing processed: the pass stops after 5 in a row
+    assert set(read_runner_errors(str(out / "cache"))) == broken
+
+    started = []
+    monkeypatch.setattr(cli, "process_session", _raises_for(broken, started))
+    assert run("--back-off", "--workers", "1") == 0
+    assert started == ["s2", "s1"]  # the next pass moves past them to the older sessions
+    assert processed_session_ids(out / "cache") == {"s1", "s2"}

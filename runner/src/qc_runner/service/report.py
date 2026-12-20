@@ -3,13 +3,14 @@ new problems.
 
 At or after the report time (``QC_RUNNER_REPORT_TIME``, whose zone is the service's "local day") the
 :class:`Reporter` evaluates the period since the last report that was sent: it builds the report from the cache and
-the last discovery, and sends it if the period has at least one newly failed session or one runner error and the
-platform has a webhook. Otherwise the day is stored as evaluated (``"no new problems"``) and nothing is sent; its
-problems-free period is then part of the next sent report. Missing sessions, the backlog, new versions and a pause
-are in the card when it is sent, but never cause a send on their own. The figures are stored with the time the
-report was sent, so a restart never evaluates or sends a day twice. A report missed while the service was down is
-evaluated when it starts the same day; past days never are. A failed send is logged (without the webhook URL) and
-tried once more an hour later at the earliest.
+the last discovery, and sends it if the period has at least one newly failed session or one newly flagged session
+(flagged after repeated runner errors), the platform has a webhook and its Teams notifications are on (they are off
+by default: see :class:`Reporter`). Otherwise the day is stored as evaluated (``"no new problems"`` or
+``"notifications off"``) and nothing is sent; its problems-free period is then part of the next sent report. Missing
+sessions, the backlog, new versions and a pause are in the card when it is sent, but never cause a send on their own.
+The figures are stored with the time the report was sent, so a restart never evaluates or sends a day twice. A report
+missed while the service was down is evaluated when it starts the same day; past days never are. A failed send is
+logged (without the webhook URL) and tried once more an hour later at the earliest.
 """
 
 import dataclasses
@@ -41,12 +42,14 @@ RETRY_AFTER = datetime.timedelta(hours=1)
 MAX_ATTEMPTS = 2
 VIEWER_IDS = 20
 """Most failing sessions put in the viewer link as ``session`` filters; with more, the link gives the date range."""
-REASON_RUNS = 200
-"""How many recent runs are searched for why a missing session failed."""
+REASON_WINDOW = datetime.timedelta(days=14)
+"""How far back the runs are searched for why a missing session failed."""
 VERSIONS_BASELINE = "versions.baseline"
 """Setting set once the versions first seen were recorded as known (only later ones are new)."""
 NO_NEW_PROBLEMS = "no new problems"
 """Why a day's report was evaluated and not sent."""
+NOTIFICATIONS_OFF = "notifications off"
+"""Why a day's report was evaluated and not sent: the Teams notifications are off (the default)."""
 
 IN_QUEUE, PAUSED, TIMED_OUT = "in the queue", "paused", "timed out"
 
@@ -99,6 +102,8 @@ class DailyReport:
     since: datetime.datetime | None = None
     """The start of the period reported: the last sent report's time, else a day before ``generated``."""
     platform_name: str = ""
+    flagged_ids: list[str] = field(default_factory=list)
+    """Every session flagged after too many runner errors (never retried automatically) when the report was made."""
 
     def as_json(self) -> dict[str, Any]:
         return {
@@ -111,6 +116,7 @@ class DailyReport:
             "failed_by_rig": dict(self.failed_by_rig),
             "failed_ids": list(self.failed_ids),
             "runner_error_ids": list(self.runner_error_ids),
+            "flagged_ids": list(self.flagged_ids),
             "missing": [item.as_json() for item in self.missing],
             "backlog": self.backlog,
             "backlog_change": self.backlog_change,
@@ -132,6 +138,7 @@ class DailyReport:
             failed_by_rig=dict(data["failed_by_rig"]),
             failed_ids=list(data["failed_ids"]),
             runner_error_ids=list(data["runner_error_ids"]),
+            flagged_ids=list(data.get("flagged_ids", [])),
             missing=[Missing.from_json(item) for item in data["missing"]],
             backlog=data["backlog"],
             backlog_change=data["backlog_change"],
@@ -158,14 +165,11 @@ def known_versions(snapshot: Snapshot) -> set[str]:
     return {version for version in snapshot.session_versions().values() if version}
 
 
-def failure_reasons(store: Store, platform_id: str) -> dict[str, str]:
-    """The latest failure reason of each session the recent runs could not process."""
+def failure_reasons(store: Store, platform_id: str, since: datetime.datetime) -> dict[str, str]:
+    """The latest failure reason of each session the runs ended since ``since`` could not process."""
     reasons: dict[str, str] = {}
-    for run in store.runs(platform_id, REASON_RUNS):  # newest first: the first reason found is the latest
-        if run.dry_run:
-            continue
-        for session_id, reason in (run.failure_reasons or dict.fromkeys(run.failing_ids, "runner error")).items():
-            reasons.setdefault(session_id, reason)
+    for run in store.runs_ended_since(platform_id, since):  # oldest first: a later reason replaces an earlier one
+        reasons.update(run.failure_reasons or dict.fromkeys(run.failing_ids, "runner error"))
     return reasons
 
 
@@ -177,12 +181,16 @@ def build_report(
     now: datetime.datetime,
     previous: DailyReport | None,
     pins: Pins | None = None,
+    not_before: datetime.datetime | None = None,
 ) -> DailyReport:
     """The report of ``platform`` at ``now`` (an aware time in the service's zone, whose date is the report's day).
 
-    The period reported starts at the ``previous`` report, the last one sent (a day before ``now`` without one).
+    The period reported starts at the ``previous`` report, the last one sent (a day before ``now`` without one), or at
+    ``not_before`` (when the notifications were turned on) if that is later.
     """
     since = previous.generated if previous is not None else now - MISSING_AFTER
+    if not_before is not None and _aware(not_before) > since:
+        since = _aware(not_before).astimezone(now.tzinfo)
     recent = [
         cached
         for cached in snapshot.cache.values()
@@ -197,11 +205,13 @@ def build_report(
         for session_id, reason in reasons.items():
             cached = snapshot.cache.get(session_id)
             done_since = cached is not None and cached.created is not None and _aware(cached.created) > run.ended
-            if reason.startswith("runner error") and not done_since:
+            # One still in its back-off is retried before it is told; a flagged one is told as flagged.
+            if reason.startswith("runner error") and not done_since and session_id not in snapshot.runner_errors:
                 runner_errors[session_id] = None
+    flagged_ids = sorted(snapshot.flagged)
 
     paused_since = store.paused(platform.id)
-    reasons = failure_reasons(store, platform.id)
+    reasons = failure_reasons(store, platform.id, now - REASON_WINDOW)
     cutoff = now - MISSING_AFTER
     missing: dict[str, Missing] = {}
     for row in snapshot.rows:
@@ -234,6 +244,7 @@ def build_report(
         failed_by_rig=problems_by_rig(dataclasses.replace(snapshot, cache={c.session_id: c for c in recent}), since),
         failed_ids=failed,
         runner_error_ids=list(runner_errors),
+        flagged_ids=flagged_ids,
         missing=sorted(missing.values(), key=lambda item: (-item.acquired.timestamp(), item.session_id)),
         backlog=waiting,
         backlog_change=waiting - previous.backlog if previous is not None else None,
@@ -244,9 +255,21 @@ def build_report(
     )
 
 
-def has_new_problems(report: DailyReport) -> bool:
-    """Whether the report's period has a newly failed session or a runner error: what makes it worth sending."""
-    return bool(report.failed_ids or report.runner_error_ids)
+def new_problems(report: DailyReport, previous: DailyReport | None) -> list[str]:
+    """The sessions that make the report worth sending: those that failed QC in its period, or are flagged after too
+    many runner errors, that the ``previous`` (last sent) report did not already list as such. A session that keeps
+    failing, or stays flagged, is in every card that is sent but never causes a send on its own; one still in its
+    runner-error back-off is not told at all until it is flagged."""
+    told_failed = set(previous.failed_ids) if previous is not None else set()
+    told_flagged = set(previous.flagged_ids) if previous is not None else set()
+    fresh = [session_id for session_id in report.failed_ids if session_id not in told_failed]
+    fresh += [session_id for session_id in report.flagged_ids if session_id not in told_flagged]
+    return list(dict.fromkeys(fresh))
+
+
+def has_new_problems(report: DailyReport, previous: DailyReport | None = None) -> bool:
+    """Whether the report has a new problem (:func:`new_problems`)."""
+    return bool(new_problems(report, previous))
 
 
 def data_root(output: str) -> str | None:
@@ -306,6 +329,11 @@ def report_message(report: DailyReport, link: str | None, viewer_link: str | Non
             f"{_plural(len(report.runner_error_ids), 'session')} could not be processed (runner errors); "
             "Retry failed on the status page runs them again."
         )
+    if report.flagged_ids:
+        lines.append(
+            f"{_plural(len(report.flagged_ids), 'session')} flagged after repeated runner errors: never retried "
+            "automatically; Retry on the status page runs them again."
+        )
     stuck = [item for item in report.missing if item.reason not in (IN_QUEUE, PAUSED)]
     if report.missing:
         counts: dict[str, int] = {}
@@ -325,6 +353,7 @@ def report_message(report: DailyReport, link: str | None, viewer_link: str | Non
     facts = {"QC'd": f"{report.qc_since_previous:,}", "Failed checks or errors": f"{failed:,}"}
     facts.update({f"Failed on {rig}": f"{count:,}" for rig, count in report.failed_by_rig.items()})
     facts["Runner errors"] = f"{len(report.runner_error_ids):,}"
+    facts["Flagged"] = f"{len(report.flagged_ids):,}"
     facts["Missing after 24 h"] = f"{len(report.missing):,}"
     change = f" ({report.backlog_change:+,} since the last report)" if report.backlog_change is not None else ""
     facts["Backlog"] = f"{report.backlog:,}{change}"
@@ -343,7 +372,7 @@ def report_message(report: DailyReport, link: str | None, viewer_link: str | Non
         links.append(("Open the status page", link))
     if viewer_link:
         links.append(("Open the failing sessions in the viewer" if failed else "Open the viewer", viewer_link))
-    if report.runner_error_ids or stuck:
+    if report.runner_error_ids or report.flagged_ids or stuck:
         tone = "attention"
     elif failed or report.paused_since is not None or not all(report.new_versions.values()):
         tone = "warning"
@@ -356,6 +385,7 @@ def report_message(report: DailyReport, link: str | None, viewer_link: str | Non
         id_groups={
             "Failed checks or errors": report.failed_ids,
             "Runner errors": report.runner_error_ids,
+            "Flagged (repeated runner errors)": report.flagged_ids,
             "Missing (runner error or timed out)": [item.session_id for item in stuck],
         },
         links=links,
@@ -373,7 +403,9 @@ class Reporter:
     """Evaluates each platform's daily report once a day, at or after ``report_time`` (HH:MM in ``tz``, local by
     default), and sends it when it has new problems (:func:`has_new_problems`).
 
-    The scheduler calls :meth:`tick`. A platform with no webhook gets its report's figures stored, nothing sent.
+    The scheduler calls :meth:`tick`. A platform with no webhook gets its report's figures stored, nothing sent; so
+    does one whose Teams notifications are off (the default; the day is then stored as evaluated, ``"notifications
+    off"``). Once they are turned on, the period reported starts no earlier than that.
     """
 
     store: Store
@@ -400,10 +432,23 @@ class Reporter:
         if snapshot is None:
             return None
         local = self.local(at)
-        # The period starts at the last report sent: the days evaluated with no new problems are folded into it.
-        stored = self.store.previous_report(platform_id, local.date(), sent=True)
-        previous = DailyReport.from_json(stored.report) if stored is not None and stored.report else None
-        return build_report(platform, snapshot, self.store, now=local, previous=previous, pins=self.pins(platform))
+        previous = self.last_sent(platform_id, local.date())
+        return build_report(
+            platform,
+            snapshot,
+            self.store,
+            now=local,
+            previous=previous,
+            pins=self.pins(platform),
+            not_before=self.store.notifications_since(platform_id),
+        )
+
+    def last_sent(self, platform_id: str, before: datetime.date) -> DailyReport | None:
+        """The last report sent before the day ``before``: the period starts there, so the days evaluated with no new
+        problems are folded into it. When none was sent within ``REPORTS_KEPT`` (90 days, the reports kept), or ever,
+        there is none: the period is then the last day (:data:`MISSING_AFTER`), and every problem in it is new."""
+        stored = self.store.previous_report(platform_id, before, sent=True)
+        return DailyReport.from_json(stored.report) if stored is not None and stored.report else None
 
     def message(self, report: DailyReport) -> Message:
         platform = self.platforms[report.platform]
@@ -435,6 +480,12 @@ class Reporter:
                 if report is not None:
                     self.store.save_report(platform_id, today, json.dumps(report.as_json()))
             return False
+        if self.store.notifications_since(platform_id) is None:
+            # Off: the day is evaluated (its figures kept for the next report's changes) and nothing is sent.
+            report = self.build(platform_id, at)
+            if report is not None:
+                self.store.save_report(platform_id, today, json.dumps(report.as_json()), skipped=NOTIFICATIONS_OFF)
+            return False
         if stored is not None and (
             stored.attempts >= MAX_ATTEMPTS
             or (stored.attempts and stored.last_attempt is not None and at - stored.last_attempt < RETRY_AFTER)
@@ -446,8 +497,11 @@ class Reporter:
             logger.warning("Could not make the daily report of %s: %s", platform_id, error)
             self.store.save_report(platform_id, today, None, attempt_at=at, error=error)
             return False
-        if not has_new_problems(report):
-            logger.info("No daily report for %s today: no new failed session or runner error.", platform_id)
+        if not has_new_problems(report, self.last_sent(platform_id, today)):
+            logger.info(
+                "No daily report for %s today: no failed or flagged session that the last report did not list.",
+                platform_id,
+            )
             self.store.save_report(platform_id, today, json.dumps(report.as_json()), skipped=NO_NEW_PROBLEMS)
             return False
         result = self.events.send(platform_id, self.message(report), REPORT_EVENT)
@@ -475,6 +529,6 @@ class Reporter:
         message.lines.insert(
             0,
             f"A test of the daily report; the real one is sent at {self.report_time} on the days with a newly failed "
-            "session or a runner error.",
+            "or flagged session.",
         )
         return self.events.send(platform_id, message, "test")

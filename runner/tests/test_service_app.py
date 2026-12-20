@@ -1,12 +1,15 @@
 """The pages, the actions with their CSRF checks, and the JSON API, through FastAPI's TestClient."""
 
 import datetime
+import json
 import threading
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 from service_fakes import PINS, FakeNotifier, FakePopen, cached, cli_output, day, platform, row, snapshot
 
+from qc_runner.runner_errors import read_runner_errors
 from qc_runner.service.app import Settings, create_app
 
 ORIGIN = {"Origin": "http://testserver"}
@@ -42,7 +45,7 @@ class App:
         self.app = create_app(
             Settings(data_dir=tmp_path / "data", scheduler=scheduler, timezone="UTC", allowed_hosts=("testserver",)),
             platforms={self.platform.id: self.platform},
-            loader=loader or (lambda p: snapshot(self.data["rows"], self.data["cache"])),
+            loader=loader or self._load,
             popen=self.popen,
             lock_check=lambda p: None,
             notifiers={self.platform.id: self.notifier},
@@ -52,6 +55,9 @@ class App:
         self.client = TestClient(self.app, follow_redirects=False)
         if loader is None:
             self.service.snapshots.load(self.platform.id)
+
+    def _load(self, platform):
+        return snapshot(self.data["rows"], self.data["cache"], runner_errors=self.data.get("runner_errors"))
 
     def post(self, path, data=None, headers=ORIGIN):
         return self.client.post(path, data={"csrf": self.service.csrf_token, **(data or {})}, headers=headers)
@@ -89,9 +95,10 @@ def test_the_status_page_renders(app):
     assert "No (before 1.0)" in html
     assert "1 session was QC'd by an older runner" in html
     assert "Queue them for re-run" in html
-    assert "Daily report" in html and "At 08:00, one message on the days with a newly failed session" in html
+    assert "Daily report" in html and "At 08:00, one message on the days with a newly failed or newly flagged" in html
     assert "Send a test</button>" in html and "Pause</button>" in html
-    assert 'name="events"' not in html and "/notifications" not in html
+    assert 'name="events"' not in html and "Flagged sessions" not in html
+    assert "Teams notifications: <b>off</b>" in html and "/p/vr-foraging/notifications/on" in html
     assert 'data-watch=""' in html
     assert "#vr-foraging-qc" in html and "nothing sent yet" in html
 
@@ -202,15 +209,48 @@ def test_a_same_origin_referer_is_accepted(app):
     assert response.status_code == 303
 
 
-def test_the_notification_routes_are_gone_and_a_test_report_is_sent(app):
+def test_the_old_notification_routes_are_gone_and_a_test_report_is_sent_while_off(app):
     assert app.post("/p/vr-foraging/notifications", {"events": ["daily_summary"]}).status_code == 404
     assert app.post("/p/vr-foraging/notifications/test").status_code == 404
+    assert app.service.store.notifications_since("vr-foraging") is None  # off by default
     assert app.post("/p/vr-foraging/report/test").headers["location"] == "/p/vr-foraging?note=test-sent"
     [message] = app.notifier.sent
     assert message.title.startswith("Test: VR Foraging: daily QC report")
     html = app.client.get("/p/vr-foraging?note=test-sent").text
     assert "Test report sent." in html and ">connected</span>" in html
-    assert "Today's report is not sent yet." in html
+    assert "a webhook is set, but no daily report is sent until they are turned on" in html
+    assert "No report is sent while the Teams notifications are off." in html
+
+
+def test_the_notifications_toggle(app):
+    assert app.post("/p/vr-foraging/notifications/on").headers["location"] == "/p/vr-foraging?note=notifications-on"
+    since = app.service.store.notifications_since("vr-foraging")
+    assert since is not None
+    html = app.client.get("/p/vr-foraging").text
+    assert "Teams notifications: <b>on</b>" in html and "/p/vr-foraging/notifications/off" in html
+    assert "Today's report is not sent yet." in html and "no daily report is sent until" not in html
+    app.post("/p/vr-foraging/notifications/on")  # already on: keeps the time it was turned on
+    assert app.service.store.notifications_since("vr-foraging") == since
+    assert app.post("/p/vr-foraging/notifications/off").headers["location"] == "/p/vr-foraging?note=notifications-off"
+    assert app.service.store.notifications_since("vr-foraging") is None
+    assert app.post("/p/vr-foraging/notifications/maybe").status_code == 404
+
+
+def test_the_notifications_toggle_needs_the_form_token_and_same_origin(app):
+    for state in ("on", "off"):
+        path = f"/p/vr-foraging/notifications/{state}"
+        assert app.client.post(path, data={}, headers=ORIGIN).status_code == 403
+        assert app.client.post(path, data={"csrf": "stale"}, headers=ORIGIN).status_code == 403
+        assert app.post(path, headers={"origin": "https://evil.example"}).status_code == 403
+    assert app.service.store.notifications_since("vr-foraging") is None
+
+
+def test_on_without_a_webhook_is_shown(tmp_path):
+    app = App(tmp_path)
+    app.notifier._configured = False
+    app.post("/p/vr-foraging/notifications/on")
+    html = app.client.get("/p/vr-foraging").text
+    assert "Teams notifications are on, but no webhook is set" in html
 
 
 def test_pause_and_resume(app):
@@ -302,7 +342,7 @@ def test_api_shapes(app):
     assert [item["id"] for item in runs] == [run.id]
     assert set(runs[0]) == {
         "id", "platform", "trigger", "status", "started", "ended", "dry_run", "pending", "planned", "done",
-        "sessions_processed", "problems", "runner_errors", "exit_code", "failing_ids", "retry_ids", "note",
+        "sessions_processed", "problems", "runner_errors", "exit_code", "failing_ids", "retry_ids", "note", "attempts",
     }  # fmt: skip
     detail = app.client.get(f"/api/p/vr-foraging/runs/{run.id}").json()
     assert detail["failing_ids"] == ["s2"] and "runner-error" in detail["log_tail"]
@@ -415,3 +455,60 @@ def test_the_public_url_must_end_with_the_base_path(tmp_path, public_url, base, 
     else:
         with pytest.raises(ConfigError, match="QC_RUNNER_PUBLIC_URL .* must end with the base path"):
             build()
+
+
+def _write_runner_errors(app, entries):
+    """Writes the platform's runner-errors.json (session_id to (attempts, flagged))."""
+    cache = Path(app.platform.cache)
+    cache.mkdir(parents=True, exist_ok=True)
+    last = (datetime.datetime.now(datetime.UTC) - datetime.timedelta(hours=2)).isoformat()
+    data = {
+        session_id: {"attempts": attempts, "last": last, "reason": "could not process the session", "flagged": flag}
+        for session_id, (attempts, flag) in entries.items()
+    }
+    (cache / "runner-errors.json").write_text(json.dumps(data), encoding="utf-8")
+    app.data["runner_errors"] = read_runner_errors(app.platform.cache)  # what the real loader reads
+    app.service.snapshots.load(app.platform.id, fresh=True)
+
+
+def _retried_ids(app):
+    command, _ = app.popen.calls[-1]
+    assert "--back-off" not in command  # a manual retry: the CLI resets the sessions' flag and attempts
+    return Path(command[command.index("--retry-file") + 1]).read_text().split()
+
+
+def test_the_flagged_sessions_are_listed_and_retried(tmp_path):
+    app = App(tmp_path)
+    _write_runner_errors(app, {"s-new": (4, True), "s-rc": (4, True), "s-also-new": (2, False)})
+    html = app.client.get("/p/vr-foraging").text
+    assert "Flagged sessions" in html and "Retry all flagged (2)</button>" in html
+    assert "/p/vr-foraging/flagged/s-new/retry" in html and "/p/vr-foraging/flagged/s-also-new/retry" not in html
+    # The flagged sessions are not in the backlog: no automatic pass takes them on.
+    assert [item.session_id for item in app.service.status(app.platform)["items"]] == ["s-also-new"]
+
+    response, run = app.run_and_wait("/p/vr-foraging/flagged/s-rc/retry")
+    assert response.headers["location"] == "/p/vr-foraging?note=flagged-retry-started"
+    assert run.trigger == "retry" and _retried_ids(app) == ["s-rc"]
+
+    response, _ = app.run_and_wait("/p/vr-foraging/flagged/retry")
+    assert response.headers["location"] == "/p/vr-foraging?note=flagged-retry-started"
+    assert _retried_ids(app) == ["s-new", "s-rc"]
+
+
+def test_retrying_a_session_that_is_not_flagged_starts_nothing(tmp_path):
+    app = App(tmp_path)
+    _write_runner_errors(app, {"s-also-new": (2, False)})
+    assert app.post("/p/vr-foraging/flagged/s-also-new/retry").headers["location"] == (
+        "/p/vr-foraging?note=not-flagged"
+    )
+    assert app.post("/p/vr-foraging/flagged/retry").headers["location"] == "/p/vr-foraging?note=not-flagged"
+    assert app.popen.calls == []
+
+
+def test_the_flagged_retries_need_the_form_token_and_same_origin(tmp_path):
+    app = App(tmp_path)
+    _write_runner_errors(app, {"s-new": (4, True)})
+    for path in ("/p/vr-foraging/flagged/retry", "/p/vr-foraging/flagged/s-new/retry"):
+        assert app.client.post(path, data={}, headers=ORIGIN).status_code == 403
+        assert app.post(path, headers={"origin": "https://evil.example"}).status_code == 403
+    assert app.popen.calls == []

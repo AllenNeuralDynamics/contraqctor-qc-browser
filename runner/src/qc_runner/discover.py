@@ -87,6 +87,15 @@ def _cause(error: BaseException) -> str:
     return f"{type(error).__name__}: {error}"
 
 
+def _query_cause(error: BaseException) -> str:
+    """A metadata query's failure without its message, which the database client may build from the request (and so
+    from the filter): the exception type, and the HTTP status code when there is one."""
+    status = getattr(error, "status_code", None)
+    if status is None:
+        status = getattr(getattr(error, "response", None), "status_code", None)
+    return f"{type(error).__name__}" + (f" (HTTP {status})" if isinstance(status, int) else "")
+
+
 def _date(value: Any) -> datetime.datetime | None:
     """Returns a session date as a UTC-aware datetime; a naive one is taken as UTC, a ``date`` as midnight UTC, and an
     unparsable one gives None."""
@@ -272,8 +281,8 @@ def query_metadata_db(platform: "Platform", *, client: Any | None = None) -> lis
     except Exception as error:
         raise RuntimeError(
             f"Could not query the metadata database {platform.metadata_db} for the {platform.id} sessions: "
-            f"{_cause(error)}"
-        ) from error
+            f"{_query_cause(error)}"
+        ) from None
     rows = [row for row in (_db_row(record, platform.version_code_name) for record in records) if row is not None]
     dropped = len(records) - len(rows)
     if dropped:

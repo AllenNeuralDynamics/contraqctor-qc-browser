@@ -19,6 +19,7 @@ from packaging.version import InvalidVersion, Version
 
 from qc_runner.discover import SessionRow, _as_path, _newest_per_session, local_session_path
 from qc_runner.platforms import UNKNOWN, Platform, filter_supported, minor_of
+from qc_runner.runner_errors import RunnerError, flagged, read_runner_errors
 from qc_runner.unsupported import read_unsupported, with_unsupported
 
 logger = logging.getLogger(__name__)
@@ -118,7 +119,14 @@ class Snapshot:
     error: str | None = None
     unsupported: dict[str, str] = field(default_factory=dict)
     """The sessions whose inferred version is unsupported (``runner-unsupported.json``), session_id to version."""
+    runner_errors: dict[str, RunnerError] = field(default_factory=dict)
+    """The sessions with runner errors, their attempts and flag (``runner-errors.json``)."""
     stale: bool = False
+
+    @property
+    def flagged(self) -> dict[str, RunnerError]:
+        """The sessions flagged after too many runner errors: never retried automatically."""
+        return flagged(self.runner_errors)
 
     def session_versions(self) -> dict[str, str | None]:
         """The version of every session found (an inferred unsupported one where the metadata has none)."""
@@ -144,7 +152,10 @@ def load_snapshot(platform: Platform) -> Snapshot:
     except Exception as error:
         logger.warning("Could not read the unsupported sessions of %s: %s", platform.id, error)
         unsupported = {}
-    return Snapshot(with_unsupported(rows, unsupported), cache, loaded, unsupported=unsupported)
+    runner_errors = read_runner_errors(platform.cache)  # an unreadable sidecar is logged and read as empty
+    return Snapshot(
+        with_unsupported(rows, unsupported), cache, loaded, unsupported=unsupported, runner_errors=runner_errors
+    )
 
 
 class Snapshots:
@@ -278,11 +289,17 @@ def backlog(
 
     That is the sessions of the table with no QC in the cache, plus the ``queued`` ones, leaving out (like
     ``qc-runner run``) the unsupported versions and the sessions under no mount. Each says why it waits: queued for a
-    re-run, a runner error in the last run (``failing``), or new.
+    re-run, a runner error (in the last run, ``failing``, or in back-off), or new. The flagged sessions are not in it:
+    no run takes them on until they are retried by hand.
     """
-    queued, failing = set(queued), set(failing)
+    queued, failing = set(queued), set(failing) | set(snapshot.runner_errors)
+    flagged_ids = set(snapshot.flagged)
     rows = _newest_per_session(snapshot.rows)
-    pending = [row for row in rows if row.session_id not in snapshot.cache or row.session_id in queued]
+    pending = [
+        row
+        for row in rows
+        if (row.session_id not in snapshot.cache or row.session_id in queued) and row.session_id not in flagged_ids
+    ]
     if not include_unsupported:
         pending, _ = filter_supported(platform, pending)
     if platform.mounts:

@@ -492,11 +492,15 @@ def get_session(
     row = next((row for row in (snapshot.rows if snapshot else []) if row.session_id == session_id), None)
     if record is None and row is None:
         raise QueryError(f"No session {session_id!r} in {platform.id}: it is neither QC'd nor found by discovery.")
+    error = snapshot.runner_errors.get(session_id) if snapshot is not None else None
     answer: dict[str, Any] = {
         "platform": platform.id,
         "session_id": session_id,
         "raw_data": row.raw_s3_location if row is not None else None,
         "viewer_url": session_viewer_url(viewer, platform, session_id) if record is not None else None,
+        # The runner errors recorded since it was last processed; flagged: never retried automatically.
+        "flagged": error is not None and error.flagged,
+        "attempts": error.attempts if error is not None else 0,
     }
     if record is None:
         return {
@@ -640,6 +644,7 @@ class Tools:
             "unsupported": len(snapshot.rows) - len(supported),
             "unsupported_versions": unsupported_versions(platform, snapshot),
             "runner_errors": len(service.manager.retry_ids(platform.id)),
+            "flagged": len(snapshot.flagged),
             "versions": [
                 bucket.as_json()
                 for bucket in version_buckets(platform, snapshot, own_minor=service.pins(platform).own_minor)

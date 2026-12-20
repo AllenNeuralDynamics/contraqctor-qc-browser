@@ -31,8 +31,8 @@ platforms:
     # Where the results and the cache go (QC_RUNNER_OUTPUT replaces it).
     output: s3://aind-scratch-data/vr-foraging/contraqctor-qc
     mount: s3://aind-open-data/=/mnt/aind-open-data
-    # Extra `qc-runner run` options for the service's runs (--max-runtime comes from QC_RUNNER_MAX_RUNTIME_HOURS,
-    # --retry-after-hours is 24).
+    # Extra `qc-runner run` options for the service's runs (--max-runtime comes from QC_RUNNER_MAX_RUNTIME_HOURS;
+    # the automatic passes add --back-off).
     run_args: []
     # The data contract the pipeline reads with: module:Class with a `version` attribute.
     contract: aind_behavior_vr_foraging.data_contract.v1:VrForagingDataset

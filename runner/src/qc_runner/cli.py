@@ -43,10 +43,13 @@ logs ``unsupported: <session_id> <version>`` and records it in ``<output>/cache/
 versions later passes apply before leaving out unsupported sessions. A pipeline with no platform runs every session.
 
 Each runner error (memory stops included) is recorded with its time and reason in
-``<output>/cache/runner-errors.json`` at the end of the pass (not when the pass processed nothing: then the runner
-itself is failing; memory stops are recorded all the same). With ``--retry-after-hours H``, a pending session whose
-latest runner error is newer than H hours is left out of the pass (the service's automatic passes give 24, so such a
-session is retried at most once a day); a session named by ``--retry`` or ``--retry-file`` is run anyway.
+``<output>/cache/runner-errors.json`` at the end of the pass, with its count of failed attempts. With ``--back-off``
+(the service's automatic passes and Run now), a session is retried 15, 30, then 60 minutes after its 1st, 2nd and
+3rd failure; after its 4th it is flagged and never retried automatically. Sessions in back-off or flagged are left out,
+so a pass moves on to older sessions (see :mod:`qc_runner.runner_errors`). The ids of ``--retry-file`` (the
+service's re-run queue) are held back like any other. A manual retry resets a session (flag cleared, attempts from 0):
+the ids of ``--retry``, and in a run without ``--back-off`` those of ``--retry-file`` too (the service's Retry
+buttons).
 
 Exit codes: 0 when the pass ran (even if sessions failed QC or some sessions could not be processed, as long as at
 least one session was processed or none was pending) or another pass holds the lock; 1 for a runner failure (unknown
@@ -83,7 +86,7 @@ from qc_runner.lock import LockLost, RunLock, probe, store_for
 from qc_runner.pipelines import ENTRY_POINT_GROUP, Pipeline, find_pipelines
 from qc_runner.platforms import ConfigError, Platform, filter_supported, load_platforms, platform_for
 from qc_runner.process import GB, WATCHDOG_INTERVAL, Processed, process_session
-from qc_runner.runner_errors import held_back, read_runner_errors, record_runner_errors
+from qc_runner.runner_errors import MAX_AUTO_RETRIES, held_back, read_runner_errors, record_runner_errors
 from qc_runner.unsupported import add_unsupported, read_unsupported, with_unsupported
 
 logger = logging.getLogger(__name__)
@@ -194,11 +197,10 @@ def _parser() -> argparse.ArgumentParser:
         "the registry's query_filter)",
     )
     run.add_argument(
-        "--retry-after-hours",
-        type=_positive_float,
-        metavar="HOURS",
-        help="leave out the sessions whose latest runner error is newer than this; --retry ids are run anyway "
-        "(default: retry them at once)",
+        "--back-off",
+        action="store_true",
+        help="leave out the sessions in runner-error back-off (15, 30, 60 minutes after their 1st, 2nd, 3rd failure) "
+        "or flagged (4 failures); --retry ids are run anyway",
     )
     run.add_argument(
         "--include-unsupported",
@@ -351,25 +353,36 @@ def _selection(
 def _not_held_back(
     args: argparse.Namespace, pending: list[tuple[SessionRow, Path]], cache: str
 ) -> list[tuple[SessionRow, Path]]:
-    """Leaves out, with ``--retry-after-hours``, the sessions whose latest runner error is that recent (not those named
-    for a retry)."""
-    if args.retry_after_hours is None:
+    """Leaves out, with ``--back-off``, the sessions in runner-error back-off or flagged (not those named by
+    ``--retry``; those of ``--retry-file`` are held back too)."""
+    if not args.back_off:
         return pending
     recorded = read_runner_errors(cache)
-    held = held_back(recorded, datetime.timedelta(hours=args.retry_after_hours), datetime.datetime.now(datetime.UTC))
-    held -= set(args.retry)
+    held = held_back(recorded, datetime.datetime.now(datetime.UTC))
+    held -= set(_manual_retries(args))
     kept = [(row, path) for row, path in pending if row.session_id not in held]
     if len(kept) < len(pending):
+        flagged = sum(1 for row, _ in pending if row.session_id in held and recorded[row.session_id].flagged)
         logger.info(
-            "Leaving out %d sessions with a runner error in the last %g h (retried after that, or with --retry).",
+            "Leaving out %d sessions with runner errors: %d in back-off, %d flagged after %d failures "
+            "(retried only by hand).",
             len(pending) - len(kept),
-            args.retry_after_hours,
+            len(pending) - len(kept) - flagged,
+            flagged,
+            MAX_AUTO_RETRIES + 1,
         )
     return kept
 
 
+def _manual_retries(args: argparse.Namespace) -> list[str]:
+    """The sessions retried by hand, whose runner-error record is reset: the ``--retry`` ids, and without
+    ``--back-off`` the ``--retry-file`` ones too."""
+    return list(args.retry) if not args.back_off else list(getattr(args, "named_retry", args.retry))
+
+
 def _read_retry_file(args: argparse.Namespace) -> int | None:
     """Adds the ids of ``--retry-file`` to ``--retry``; returns an exit code if the file cannot be read."""
+    args.named_retry = list(args.retry)
     if not args.retry_file:
         return None
     try:
@@ -528,11 +541,11 @@ def _record_unsupported(cache: str, found: dict[str, str]) -> None:
         logger.exception("Could not record %d unsupported sessions in %s.", len(found), cache)
 
 
-def _record_runner_errors(cache: str, errors: dict[str, str], processed: list[str]) -> None:
-    """Records the runner errors (and forgets those of the processed sessions) in the sidecar; a failure is logged
-    (those sessions are then retried at the next pass)."""
+def _record_runner_errors(cache: str, errors: dict[str, str], processed: list[str], reset: list[str]) -> None:
+    """Records the runner errors (and forgets those of the processed sessions, and resets the manual retries) in the
+    sidecar; a failure is logged (those sessions are then retried at the next pass)."""
     try:
-        record_runner_errors(cache, errors, datetime.datetime.now(datetime.UTC), processed)
+        record_runner_errors(cache, errors, datetime.datetime.now(datetime.UTC), processed, reset)
     except Exception:
         logger.exception("Could not record %d runner errors in %s.", len(errors), cache)
 
@@ -619,14 +632,6 @@ class _Pass:
             self.stopped = "runner-errors"
             logger.error("%d runner errors in a row; stopping the pass.", self.consecutive_errors)
         return True
-
-    def runner_errors_to_record(self) -> dict[str, str]:
-        """The runner errors to hold back from the next passes: the memory stops always (they say something of the
-        session), the others only if the pass processed something (otherwise the runner itself is failing, and its
-        sessions must be tried again as soon as it is fixed)."""
-        if self.statuses.total() or self.unsupported:
-            return dict(self.errors_found)
-        return {key: value for key, value in self.errors_found.items() if key in self.memory_stopped}
 
     def flush(self) -> bool:
         """Records the batch's unsupported sessions, appends the batch and compacts; returns False if the pass must
@@ -726,7 +731,7 @@ def _pass(
         if not completed:
             cancel.set()
         _shutdown(pool, submitted)
-    _record_runner_errors(cache, state.runner_errors_to_record(), state.processed_ids)
+    _record_runner_errors(cache, dict(state.errors_found), state.processed_ids, _manual_retries(args))
     try:
         _compact_if_needed(cache, args.compact_parts)
     except Exception:

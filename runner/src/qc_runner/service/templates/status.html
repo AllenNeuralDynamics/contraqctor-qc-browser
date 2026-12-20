@@ -98,6 +98,29 @@
   </section>
 </div>
 
+{% if status.flagged %}
+<section aria-labelledby="flagged-h">
+  <h2 id="flagged-h">Flagged sessions</h2>
+  <p class="lead">Sessions the runner failed on 4 times in a row (retried 15, 30 and 60 minutes after each failure). They are never retried automatically; Retry runs them again and clears the flag.</p>
+  <div class="scroll"><table>
+    <thead><tr><th>Session</th><th>Acquired</th><th class="n">Attempts</th><th>Last attempt</th><th>Last reason</th><th></th></tr></thead>
+    <tbody>
+    {% for item in status.flagged %}
+    <tr>
+      <td class="mono">{{ item.session_id }}</td>
+      <td>{{ clock.day(item.acquired) if item.acquired else "-" }}</td>
+      <td class="n">{{ item.attempts }}</td>
+      <td>{{ clock.when(item.last) if item.last else "-" }}</td>
+      <td class="failed">{{ item.reason or "-" }}</td>
+      <td><form class="inline" method="post" action="{{ base }}/p/{{ platform.id }}/flagged/{{ item.session_id | urlencode }}/retry"><input type="hidden" name="csrf" value="{{ csrf_token }}"><button class="link-btn" type="submit" {% if running or paused %}disabled{% endif %}>Retry</button></form></td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <div class="lead after"><form class="inline" method="post" action="{{ base }}/p/{{ platform.id }}/flagged/retry"><input type="hidden" name="csrf" value="{{ csrf_token }}"><button class="btn" type="submit" {% if running or paused %}disabled{% endif %}>Retry all flagged ({{ status.flagged | length }})</button></form></div>
+</section>
+{% endif %}
+
 <section aria-labelledby="versions-h">
   <h2 id="versions-h">Versions</h2>
   {% set pins = status.pins %}
@@ -150,7 +173,17 @@
 
 <section aria-labelledby="report-h">
   <h2 id="report-h">Daily report</h2>
-  <p class="lead">At {{ channel.report_time }}, one message on the days with a newly failed session or a runner error since the last report sent: what was QC'd, failures, runner errors, sessions missing after 24 h, the backlog and new versions. Nothing is sent on the other days.</p>
+  <p class="lead">At {{ channel.report_time }}, one message on the days with a newly failed or newly flagged session since the last report sent: what was QC'd, failures, flagged sessions, sessions missing after 24 h, the backlog and new versions. Nothing is sent on the other days.</p>
+  {% set notifications_on = channel.notifications_since is not none %}
+  <div class="chan">
+    <span>Teams notifications: <b>{{ "on" if notifications_on else "off" }}</b>{% if notifications_on %} since {{ clock.when(channel.notifications_since) }}{% endif %}</span>
+    <form class="inline" method="post" action="{{ base }}/p/{{ platform.id }}/notifications/{{ 'off' if notifications_on else 'on' }}"><input type="hidden" name="csrf" value="{{ csrf_token }}"><button class="link-btn" type="submit">Turn {{ "off" if notifications_on else "on" }}</button></form>
+  </div>
+  {% if not notifications_on and channel.configured %}
+  <p class="note paused" role="status">Teams notifications are off: a webhook is set, but no daily report is sent until they are turned on.</p>
+  {% elif notifications_on and not channel.configured %}
+  <p class="note paused" role="status">Teams notifications are on, but no webhook is set: nothing can be sent ({{ channel.state }}).</p>
+  {% endif %}
   <div class="chan">
     <span>{{ "Teams" if channel.kind == "teams" else channel.kind | capitalize }} channel {% if channel.name %}<span class="mono">{{ channel.name }}</span>{% endif %}</span>
     <span class="{{ channel.tone }}">{{ channel.state }}</span>
@@ -166,6 +199,8 @@
       Nothing sent today: {{ today.skipped }}.
     {%- elif today is not none and today.attempts -%}
       Today's report could not be sent{% if today.error %} ({{ today.error }}){% endif %}.{% if today.attempts < 2 %} It is tried again an hour later.{% endif %}
+    {%- elif channel.configured and channel.notifications_since is none -%}
+      No report is sent while the Teams notifications are off.
     {%- elif channel.configured -%}
       Today's report is not sent yet.
     {%- else -%}

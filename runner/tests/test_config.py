@@ -188,7 +188,7 @@ def test_the_service_runs_the_registry_platform_with_the_config(tmp_path):
     command = service.manager.command(vrf)
     assert command[command.index("--output") + 1] == str(tmp_path / "out")
     assert command[command.index("--max-runtime") + 1] == "6.5"
-    assert command[command.index("--retry-after-hours") + 1] == "24"
+    assert "--back-off" in command
 
 
 def test_the_service_refuses_a_registry_of_two_platforms(tmp_path):

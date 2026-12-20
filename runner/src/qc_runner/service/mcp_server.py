@@ -105,7 +105,8 @@ def create_mcp(tools: Tools, trusted_hosts: Iterable[str]) -> McpEndpoint:
     def get_session(session_id: str, include_passed: bool = False) -> dict[str, Any]:
         """One session's latest QC: its summary, its failed, error and warning check results (all results with
         include_passed), the URL of its results.json, where its raw data is, and its link in the QC viewer. A session
-        found by discovery but not QC'd yet is answered with qc null."""
+        found by discovery but not QC'd yet is answered with qc null. attempts is the number of runner errors since
+        it was last processed; flagged is true when, after 4 of them, it is no longer retried automatically."""
         return _answer(tools.get_session, session_id=session_id, include_passed=include_passed)
 
     @server.tool(annotations=READ_ONLY)
@@ -124,7 +125,8 @@ def create_mcp(tools: Tools, trusted_hosts: Iterable[str]) -> McpEndpoint:
     @server.tool(annotations=READ_ONLY)
     def backlog_status() -> dict[str, Any]:
         """Where the platform's QC stands: sessions discovered, QC'd, waiting for a run, of unsupported versions, and
-        that the last run could not process (runner errors); the sessions by acquisition version with the share
+        that the last run could not process (runner errors), flagged after repeated runner errors (never retried
+        automatically until retried by hand); the sessions by acquisition version with the share
         QC'd; and whether runs are paused."""
         return _answer(tools.backlog_status)
 

@@ -24,6 +24,7 @@ from fastapi.templating import Jinja2Templates
 
 from qc_runner.config import Config, deployment_platform
 from qc_runner.platforms import ConfigError, Platform, config_path, load_platforms
+from qc_runner.runner_errors import flagged, read_runner_errors
 from qc_runner.service import views
 from qc_runner.service.events import Events
 from qc_runner.service.mcp_server import create_mcp
@@ -63,6 +64,10 @@ NOTES = {
     "test-no-data": "The test report could not be made: the sessions could not be read yet.",
     "paused": "Paused: no run starts until it is resumed. The daily report is still sent.",
     "resumed": "Resumed: the automatic passes start again.",
+    "flagged-retry-started": "Retry of the flagged sessions started; each is flagged again only after 4 more failures.",
+    "not-flagged": "That session is not flagged (any more).",
+    "notifications-on": "Teams notifications on: the next daily report covers the problems from now on.",
+    "notifications-off": "Teams notifications off: the daily report is still evaluated, nothing is sent.",
 }
 
 
@@ -157,6 +162,7 @@ class Service:
             lock_check=lock_check,
             **extra,
         )
+        self.manager.prune()  # runs older than RUNS_KEPT, with their files (also after each run)
         self.pins_of = pins
         self.reporter = Reporter(
             self.store,
@@ -259,9 +265,27 @@ class Service:
             "verdict": parts,
             "sub": views.sub_line(last, next_run, self.clock, last_checked),
             "retry_ids": self.manager.retry_ids(platform.id),
+            "flagged": self.flagged(platform, stats["snapshot"]) if stats["ready"] else [],
             "pins": self.pins(platform),
             "paused": self.store.paused(platform.id),
         }
+
+    def flagged(self, platform: Platform, snapshot: Snapshot) -> list[dict[str, Any]]:
+        """The sessions flagged after repeated runner errors (never retried automatically), newest failure first."""
+        acquired = {row.session_id: row.date for row in snapshot.rows if row.date is not None}
+        notifier = self.events.notifier(platform.id)
+        items = [
+            {
+                "session_id": session_id,
+                "acquired": acquired.get(session_id),
+                "attempts": entry.attempts,
+                "last": entry.last,
+                "reason": notifier.scrub(entry.reason),
+            }
+            for session_id, entry in snapshot.flagged.items()
+        ]
+        oldest = datetime.datetime.min.replace(tzinfo=datetime.UTC)
+        return sorted(items, key=lambda item: (item["last"] or oldest, item["session_id"]), reverse=True)
 
     def versions(self, platform: Platform, snapshot: Snapshot) -> dict[str, Any]:
         pins = self.pins(platform)
@@ -290,6 +314,7 @@ class Service:
             "kind": notifier.kind,
             "name": platform.notifications.name,
             "configured": notifier.configured,
+            "notifications_since": self.store.notifications_since(platform.id),
             "state": state,
             "tone": tone,
             "last": last,
@@ -512,6 +537,45 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
         service.store.set_paused(platform_id, False)
         logger.info("Resumed %s.", platform_id)
         return back(platform_id, "resumed")
+
+    def retry_flagged(platform_id: str, ids: list[str]) -> RedirectResponse:
+        try:
+            run = service.manager.start(platform_id, RETRY, ids=ids)
+        except Paused:
+            raise HTTPException(409, "Paused") from None
+        except Busy:
+            return back(platform_id, "busy")
+        except NothingToRetry:
+            return back(platform_id, "not-flagged")
+        return back(platform_id, "flagged-retry-started" if run.status == "running" else "not-started")
+
+    def flagged_now(platform: Platform) -> list[str]:
+        # Read now, not from the snapshot: it may be minutes old.
+        return sorted(flagged(read_runner_errors(platform.cache)))
+
+    @app.post("/p/{platform_id}/flagged/retry", include_in_schema=False)
+    def retry_all_flagged(request: Request, platform_id: str, csrf: Annotated[str, Form()] = ""):
+        check(request, csrf)
+        platform = service.platform(platform_id)
+        return retry_flagged(platform_id, flagged_now(platform))
+
+    @app.post("/p/{platform_id}/flagged/{session_id}/retry", include_in_schema=False)
+    def retry_one_flagged(request: Request, platform_id: str, session_id: str, csrf: Annotated[str, Form()] = ""):
+        check(request, csrf)
+        platform = service.platform(platform_id)
+        if session_id not in flagged_now(platform):
+            return back(platform_id, "not-flagged")
+        return retry_flagged(platform_id, [session_id])
+
+    @app.post("/p/{platform_id}/notifications/{state}", include_in_schema=False)
+    def notifications(request: Request, platform_id: str, state: str, csrf: Annotated[str, Form()] = ""):
+        check(request, csrf)
+        service.platform(platform_id)
+        if state not in ("on", "off"):
+            raise HTTPException(404, "Not found.")
+        service.store.set_notifications(platform_id, state == "on")
+        logger.info("Teams notifications of %s turned %s.", platform_id, state)
+        return back(platform_id, f"notifications-{state}")
 
     @app.post("/p/{platform_id}/report/test", include_in_schema=False)
     def test_report(request: Request, platform_id: str, csrf: Annotated[str, Form()] = ""):

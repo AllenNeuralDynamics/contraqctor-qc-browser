@@ -14,6 +14,7 @@ from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 from service_fakes import PINS, platform, row, snapshot
 
+from qc_runner.runner_errors import RunnerError
 from qc_runner.service import mcp_tools
 from qc_runner.service.app import Settings, create_app
 from qc_runner.service.mcp_tools import (
@@ -97,7 +98,7 @@ def _write_cache(cache, sessions=SESSIONS) -> None:
 
 
 class McpApp:
-    def __init__(self, tmp_path, *, base_path="", notifier=None, timezone="UTC", sessions=SESSIONS):
+    def __init__(self, tmp_path, *, base_path="", notifier=None, timezone="UTC", sessions=SESSIONS, runner_errors=None):
         self.platform = platform(tmp_path, viewer_url=VIEWER)
         _write_cache(self.platform.cache, sessions)
         rows = [row(sid, "1.3.2", sessions[sid]["acquired"]) for sid in sessions] + [row("s5", "1.3.2", _at(9, 12))]
@@ -111,7 +112,7 @@ class McpApp:
                 base_path=base_path,
             ),
             platforms={self.platform.id: self.platform},
-            loader=lambda p: snapshot(rows, []),
+            loader=lambda p: snapshot(rows, [], runner_errors=runner_errors),
             lock_check=lambda p: None,
             notifiers={self.platform.id: notifier(self.platform)} if notifier is not None else None,
             pins=lambda p: PINS,
@@ -308,6 +309,24 @@ def test_backlog_status(mcp_app):
     assert not error, answer
     assert answer["discovered"] == 5 and answer["paused"] is False
     assert answer["versions"] and answer["versions"][0]["sessions"] == 5
+    assert answer["flagged"] == 0
+
+
+def test_flagged_sessions_in_backlog_status_and_get_session(tmp_path):
+    last = datetime.datetime(2026, 1, 9, 12, tzinfo=datetime.UTC)
+    errors = {
+        "s5": RunnerError(attempts=4, last=last, reason="could not process the session", flagged=True),
+        "s1": RunnerError(attempts=2, last=last, reason="stopped at 1.25 GB"),
+    }
+    with McpApp(tmp_path, runner_errors=errors).connected() as app:
+        _, answer = app.call("backlog_status")
+        assert answer["flagged"] == 1
+        _, waiting = app.call("get_session", session_id="s5")
+        assert waiting["flagged"] is True and waiting["attempts"] == 4
+        _, done = app.call("get_session", session_id="s1")
+        assert done["flagged"] is False and done["attempts"] == 2
+        _, clean = app.call("get_session", session_id="s4")
+        assert clean["flagged"] is False and clean["attempts"] == 0
 
 
 def test_no_write_tools_and_no_secrets(tmp_path, monkeypatch):

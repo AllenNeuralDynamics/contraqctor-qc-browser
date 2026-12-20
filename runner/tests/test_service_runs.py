@@ -124,7 +124,7 @@ def test_run_now_starts_qc_runner_run_with_the_platform_args(tmp_path):
         "--session-table", str(tmp_path / "session.parquet"), "--output", str(tmp_path / "out"),
         "--mount", f"s3://aind-open-data/={tmp_path / 'raw'}",
         "--platforms", str(tmp_path / "platforms.yaml"), "--platform", "vr-foraging", "--workers", "1",
-        "--max-runtime", "20", "--retry-after-hours", "24",
+        "--max-runtime", "20", "--back-off",
         "--retry-file", str(tmp_path / "data" / "retry" / "run-1.ids"),
     ]  # fmt: skip
     assert (tmp_path / "data" / "retry" / "run-1.ids").read_text() == "q1\nq2\n"
@@ -218,7 +218,7 @@ def test_interval_starts_pass_when_idle(tmp_path):
     [first] = scheduler.tick()
     harness.manager.wait(first.id, 10)
     assert harness.store.run(first.id).trigger == SCHEDULED
-    assert "--retry-after-hours" in harness.popen.calls[0][0]
+    assert "--back-off" in harness.popen.calls[0][0]
     assert scheduler.due("vr-foraging") == now[0] + 15 * MINUTES
     now[0] += 14 * MINUTES
     assert scheduler.tick() == []
@@ -330,8 +330,8 @@ def test_manual_retry_ignores_backoff(tmp_path):
     harness.popen.lines = []
     harness.start(RETRY)
     command = harness.popen.calls[-1][0]
-    assert "--retry-after-hours" not in command
-    assert "--retry-after-hours" in harness.popen.calls[0][0]
+    assert "--back-off" not in command
+    assert "--back-off" in harness.popen.calls[0][0]
 
 
 def test_a_manual_run_with_the_lock_held_is_recorded_as_skipped(tmp_path):
@@ -507,3 +507,81 @@ def test_the_real_python_is_the_default(tmp_path):
     harness = Harness(tmp_path)
     manager = RunManager(harness.store, harness.platforms, harness.snapshots, data_dir=tmp_path / "d")
     assert manager.command(harness.platform)[:4] == [sys.executable, "-m", "qc_runner.cli", "run"]
+
+
+# Fix round 1.
+
+
+def test_a_fresh_deployment_starts_a_pass_with_a_clock_that_moves(tmp_path):
+    harness = Harness(tmp_path)
+    start = datetime.datetime(2026, 12, 20, 10, 0, tzinfo=datetime.UTC)
+    calls = [0]
+
+    def clock():  # a real clock moves between two reads
+        calls[0] += 1
+        return start + calls[0] * datetime.timedelta(microseconds=7)
+
+    scheduler = Scheduler(harness.manager, harness.platforms, every=15 * MINUTES, tz=datetime.UTC, clock=clock)
+    [run] = scheduler.tick()
+    harness.manager.wait(run.id, 10)
+    assert len(harness.popen.calls) == 1
+
+
+def test_queued_sessions_leave_the_queue_when_a_pass_processes_them(tmp_path):
+    lines = cli_output(
+        "2 sessions pending (2 in the table, 0 already processed); processing 2.",
+        "q1 passed passed=1 failed=0 warning=0 skipped=0 error=0",
+        "q2 error passed=0 failed=0 warning=0 skipped=0 error=1",
+    ) + ["2026-01-02 02:00:05,000 ERROR qc_runner.cli: q3 runner-error: could not process the session.\n"]
+    harness = Harness(tmp_path, popen=FakePopen(lines))
+    harness.store.queue("vr-foraging", ["q1", "q2", "q3", "q4"])
+    harness.start(MANUAL)
+    # q1 passed, q2 was cached as an error: both done. q3 (runner error) and q4 (not reached) stay queued.
+    assert sorted(harness.store.queued("vr-foraging")) == ["q3", "q4"]
+
+
+def test_old_runs_are_pruned_with_their_files(tmp_path):
+    from qc_runner.service.store import RUNS_KEPT, now
+
+    harness = Harness(tmp_path)
+    old = harness.store.create_run(
+        "vr-foraging", MANUAL, status=FINISHED, started=now() - RUNS_KEPT - MINUTES, ended=now() - RUNS_KEPT
+    )
+    for path in (
+        tmp_path / "data" / "logs" / f"run-{old.id}.log",
+        tmp_path / "data" / "retry" / f"run-{old.id}.ids",
+        tmp_path / "data" / "retry" / f"run-{old.id}.parquet",
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x")
+    recent = harness.start(MANUAL)  # each run that ends prunes
+    assert harness.store.run(old.id) is None and harness.store.run(recent.id) is not None
+    assert not list((tmp_path / "data" / "retry").glob(f"run-{old.id}.*"))
+    assert not (tmp_path / "data" / "logs" / f"run-{old.id}.log").exists()
+    assert (tmp_path / "data" / "logs" / f"run-{recent.id}.log").exists()
+
+
+def test_runs_ended_since_filters_in_sql_and_skips_the_log(tmp_path):
+    from qc_runner.service.store import now
+
+    store = Store(tmp_path / "state.sqlite")
+    store.create_run("p", MANUAL, status=FINISHED, ended=now() - 60 * MINUTES, log_tail="old")
+    new = store.create_run("p", MANUAL, status=FINISHED, ended=now(), log_tail="a long log")
+    [found] = store.runs_ended_since("p", now() - 5 * MINUTES)
+    assert found.id == new.id and found.log_tail == ""
+
+
+def test_a_repeated_failed_start_updates_one_row(tmp_path):
+    def broken(platform):
+        raise PermissionError("AccessDenied")
+
+    harness = Harness(tmp_path, lock_check=broken)
+    first = harness.manager.start("vr-foraging", SCHEDULED)
+    second = harness.manager.start("vr-foraging", SCHEDULED)
+    third = harness.manager.start("vr-foraging", SCHEDULED)
+    [row_] = harness.store.runs("vr-foraging")
+    assert first.id == second.id == third.id == row_.id
+    assert row_.status == FAILED and row_.attempts == 3 and row_.ended >= first.ended
+    # A manual start, or a different failure, is a row of its own.
+    harness.manager.start("vr-foraging", MANUAL)
+    assert len(harness.store.runs("vr-foraging")) == 2
