@@ -8,7 +8,7 @@ public sealed record DateTick(DateTimeOffset Date, string Label);
 /// <summary>Calendar-aligned ticks for a date axis.</summary>
 public static class DateTicks
 {
-    private static readonly int[] MonthSteps = [1, 2, 3, 6, 12, 24, 60];
+    private static readonly int[] MonthSteps = [1, 2, 3, 6, 12, 24, 60, 120, 600];
     private static readonly int[] DaySteps = [1, 2, 7, 14];
     private static readonly int[] HourSteps = [1, 2, 3, 6, 12];
 
@@ -26,15 +26,21 @@ public static class DateTicks
 
         if ((end - start).TotalDays >= 60)
         {
-            foreach (var step in MonthSteps)
+            // the step comes from the span, and the loop walks ticks, not months, so any span is quick
+            // the first whole month and the last month in the range, counted from 0001-01
+            var first = start.Day == 1 && start.TimeOfDay == TimeSpan.Zero ? Index(start) : Index(start) + 1;
+            var last = Index(end);
+            int Count(int step) => last / step - (first + step - 1) / step + 1;
+            var step = MonthSteps.FirstOrDefault(s => Count(s) <= max);
+            if (step == 0) step = (int)Math.Ceiling((double)(last - first + 1) / max / 1200) * 1200;
+            var ticks = new List<DateTime>();
+            for (var i = (first + step - 1) / step * step; i <= MaxIndex && ticks.Count <= max; i += step)
             {
-                var ticks = new List<DateTime>();
-                for (var month = new DateTime(start.Year, start.Month, 1); month <= end; month = month.AddMonths(1))
-                {
-                    if (month >= start && (month.Year * 12 + month.Month - 1) % step == 0) ticks.Add(month);
-                }
-                if (ticks.Count <= max) return Make(ticks, zone, "yyyy-MM");
+                var month = new DateTime(i / 12 + 1, i % 12 + 1, 1);
+                if (month > end) break;
+                if (month >= start) ticks.Add(month);
             }
+            return Make(ticks.Take(max).ToList(), zone, "yyyy-MM");
         }
 
         foreach (var step in (end - start).TotalDays >= 2 ? DaySteps : [])
@@ -58,6 +64,11 @@ public static class DateTicks
         }
         return [];
     }
+
+    // months since 0001-01, and the last month a DateTime can hold
+    private const int MaxIndex = 9999 * 12 - 1;
+
+    private static int Index(DateTime t) => (t.Year - 1) * 12 + t.Month - 1;
 
     private static int DayNumber(this DateTime day) => DateOnly.FromDateTime(day).DayNumber;
 

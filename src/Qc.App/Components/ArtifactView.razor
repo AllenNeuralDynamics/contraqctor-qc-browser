@@ -1,4 +1,5 @@
 @using Qc.Core.Results
+@implements IDisposable
 @inject Qc.Data.Results.ResultsClient Results
 
 @*
@@ -10,7 +11,7 @@
     <figcaption>
         <span class="a-name">@Artifact.Name</span>
         <span class="a-type">@Artifact.MediaType</span>
-        @if (uri is not null && kind is not ArtifactKind.Html)
+        @if (uri is not null && Linkable)
         {
             <a class="a-open" href="@uri" target="_blank" rel="noopener noreferrer">open</a>
         }
@@ -25,7 +26,14 @@
         @switch (kind)
         {
             case ArtifactKind.Image:
-                <a href="@uri" target="_blank" rel="noopener noreferrer"><img src="@uri" alt="@Artifact.Name" loading="lazy" @onerror="Failed" /></a>
+                @if (Linkable)
+                {
+                    <a href="@uri" target="_blank" rel="noopener noreferrer"><img src="@uri" alt="@Artifact.Name" loading="lazy" @onerror="Failed" /></a>
+                }
+                else
+                {
+                    <img src="@uri" alt="@Artifact.Name" loading="lazy" @onerror="Failed" />
+                }
                 break;
             case ArtifactKind.Video:
                 <video controls preload="metadata" src="@uri" @onerror="Failed"></video>
@@ -93,6 +101,15 @@
     private CsvTable? csv;
     private Artifact? shown;
 
+    private readonly CancellationTokenSource disposed = new();
+
+    // HTML and SVG opened on their own run their scripts on the data origin: they are only shown
+    // sandboxed (a frame without scripts) or as an image, never linked
+    private bool Linkable => kind is not ArtifactKind.Html && !IsSvg(Artifact.MediaType);
+
+    private static bool IsSvg(string mediaType) =>
+        mediaType.Split(';')[0].Trim().Equals("image/svg+xml", StringComparison.OrdinalIgnoreCase);
+
     private string KindClass => "a-" + kind.ToString().ToLowerInvariant();
 
     private string FileName => Artifact.Path.Split('/')[^1];
@@ -117,12 +134,12 @@
         {
             if (kind == ArtifactKind.Text)
             {
-                var bytes = await Results.ReadArtifactAsync(AssetName, Artifact, ResultDisplay.TextLimit);
+                var bytes = await Results.ReadArtifactAsync(AssetName, Artifact, ResultDisplay.TextLimit, disposed.Token);
                 text = ResultDisplay.Text(bytes, Artifact.MediaType);
             }
             else if (kind == ArtifactKind.Csv)
             {
-                var bytes = await Results.ReadArtifactAsync(AssetName, Artifact, ResultDisplay.CsvByteLimit);
+                var bytes = await Results.ReadArtifactAsync(AssetName, Artifact, ResultDisplay.CsvByteLimit, disposed.Token);
                 var cut = bytes.Length > ResultDisplay.CsvByteLimit;
                 var body = System.Text.Encoding.UTF8.GetString(bytes, 0, Math.Min(bytes.Length, ResultDisplay.CsvByteLimit));
                 // a file cut at the byte limit ends inside a row: keep whole lines only
@@ -131,6 +148,10 @@
                 csv = cut ? table with { Truncated = true } : table;
             }
         }
+        catch (OperationCanceledException) when (disposed.IsCancellationRequested)
+        {
+            // the card left the page; nothing to show
+        }
         catch (Exception e) when (e is HttpRequestException or InvalidDataException or TaskCanceledException)
         {
             error = e.Message;
@@ -138,4 +159,10 @@
     }
 
     private void Failed() => error = $"the file did not load ({uri}).";
+
+    public void Dispose()
+    {
+        disposed.Cancel();
+        disposed.Dispose();
+    }
 }

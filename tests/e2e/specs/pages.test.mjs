@@ -106,7 +106,8 @@ describe('session page', () => {
         { name: 'page', codec: 'html', media_type: 'text/html', path: 'assets/page.html' },
         { name: 'blob', codec: 'bin', media_type: 'application/octet-stream', path: 'assets/blob.bin' },
         { name: 'gone', codec: 'json', media_type: 'application/json', path: 'assets/gone.json' },
-        { name: 'escape', codec: 'png', media_type: 'image/png', path: '../../secret.png' });
+        { name: 'escape', codec: 'png', media_type: 'image/png', path: '../../secret.png' },
+        { name: 'vector', codec: 'svg', media_type: 'image/svg+xml', path: 'assets/pic.svg' });
       plot.data = { trials: [1, 2, 3], note: '<b>not bold</b>' };
       const rate = results.results.find(r => r.key === RATE);
       rate.status = 'error';
@@ -116,6 +117,7 @@ describe('session page', () => {
       'log.txt': ['text/plain', 'line one\n<script>alert(1)</script>'],
       'table.csv': ['text/csv', 'a,b\n1,"x, y"\n2,z\n'],
       'page.html': ['text/html', '<p id="inside">hello</p><script>parent.document.title = "pwned"</script>'],
+      'pic.svg': ['image/svg+xml', '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>'],
     };
     for (const [name, [type, body]] of Object.entries(files)) {
       await page.route(`**/${SESSION}/contraqctor_qc/assets/${name}`, r => r.fulfill({ status: 200, contentType: type, body }));
@@ -137,11 +139,17 @@ describe('session page', () => {
     await page.waitForSelector(`${card} .artifact[data-name="gone"] .artifact-error`);
     assert.match(await page.innerText(`${card} .artifact[data-name="gone"] .artifact-error`), /assets\/gone\.json/);
     assert.match(await page.innerText(`${card} .artifact[data-name="escape"] .artifact-error`), /\.\.\/\.\.\/secret\.png/);
-    assert.equal(await page.$(`${card} .artifact[data-name="escape"] img`), null);
+    assert.equal((await page.$$(`${card} .artifact[data-name="escape"] img`)).length, 0);
+    // an SVG is shown as an image only: opened on its own it could run script on the data origin
+    assert.ok(await page.$(`${card} .artifact[data-name="vector"] img`));
+    // (counts, not handles: a failing assert on an ElementHandle cannot even be printed)
+    assert.equal((await page.$$(`${card} .artifact[data-name="vector"] a`)).length, 0);
+    assert.equal((await page.$$(`${card} .artifact[data-name="page"] a`)).length, 0);
+    assert.ok(await page.$(`${card} .artifact[data-name="asset"] a.a-open`));
 
     // data as a JSON tree, strings escaped
     assert.match(await page.textContent(`${card} .data .json`), /trials/);
-    assert.equal(await page.$(`${card} .data b`), null);
+    assert.equal((await page.$$(`${card} .data b`)).length, 0);
     // the error and its collapsed traceback
     const rate = `.result[data-key="${RATE}"]`;
     assert.match(await page.innerText(`${rate} .error-info`), /ValueError: bad <input>/);
@@ -178,7 +186,7 @@ describe('test page', () => {
     assert.deepEqual(await page.$$eval('.chart', els => els.map(e => e.dataset.metric)), ['n_events', 'rate_hz']);
     assert.equal((await page.$$('.chart[data-metric="rate_hz"] svg circle.pt')).length, 3);
     assert.ok(await page.$('.chart[data-metric="rate_hz"] svg rect.band'));
-    assert.equal(await page.$('.chart[data-metric="n_events"] svg rect.band'), null);
+    assert.equal((await page.$$('.chart[data-metric="n_events"] svg rect.band')).length, 0);
     assert.ok((await page.$$('.chart[data-metric="rate_hz"] svg .ytick')).length >= 3);
     assert.deepEqual(problems, []);
     await context.close();

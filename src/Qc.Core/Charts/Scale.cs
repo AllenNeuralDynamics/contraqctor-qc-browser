@@ -22,10 +22,18 @@ public sealed class Scale
     /// <summary>
     /// A scale mapping <paramref name="min"/> to 0 and <paramref name="max"/> to <paramref name="pixels"/>.
     /// Reversed bounds are swapped; equal bounds are widened (by 1, or by a tenth of the value) so the
-    /// value maps to the middle.
+    /// value maps to the middle. A bound that is not finite (NaN or infinite) is replaced by the other one,
+    /// and with neither finite the scale is 0 to 1.
     /// </summary>
     public static Scale Linear(double min, double max, double pixels)
     {
+        (min, max) = (double.IsFinite(min), double.IsFinite(max)) switch
+        {
+            (true, true) => (min, max),
+            (true, false) => (min, min),
+            (false, true) => (max, max),
+            _ => (0, 1),
+        };
         if (min > max) (min, max) = (max, min);
         if (min == max)
         {

@@ -10,13 +10,13 @@ public sealed record PlotPoint(string SessionId, DateTimeOffset Date, string Rig
 
 /// <summary>The values of one metric of a check across sessions, ready to chart.</summary>
 /// <param name="Unit">Unit of the newest session that gives one.</param>
-/// <param name="Min">Lower end of the expected range in the newest session that gives one.</param>
-/// <param name="Max">Upper end of the expected range in the newest session that gives one.</param>
+/// <param name="Min">Lower end of the expected range in the newest session that gives a finite one.</param>
+/// <param name="Max">Upper end of the expected range in the newest session that gives a finite one.</param>
 /// <param name="Points">The plotted values, oldest session first.</param>
 /// <param name="Rigs">Rigs of the plotted values, sorted (ordinal).</param>
 /// <param name="Instances">Instances of the plotted values, sorted (ordinal); empty when the check has none.</param>
 /// <param name="Undated">Values not plotted because their session has no date.</param>
-/// <param name="Missing">Values not plotted because the check reported none.</param>
+/// <param name="Missing">Values not plotted because the check reported none, or one that is not finite.</param>
 public sealed record MetricPlot(
     string Name,
     string? Unit,
@@ -42,14 +42,15 @@ public sealed record MetricPlot(
         foreach (var name in metrics.GroupBy(m => m.Name, StringComparer.Ordinal).OrderBy(g => g.Key, StringComparer.Ordinal))
         {
             var known = name.Where(m => order.ContainsKey(m.SessionId)).OrderBy(m => order[m.SessionId].Index).ToList();
-            T? Newest<T>(Func<MetricPoint, T?> pick) where T : struct => known.Select(pick).FirstOrDefault(v => v is not null);
+            double? Newest(Func<MetricPoint, double?> pick) => known.Select(pick).FirstOrDefault(v => v is { } d && double.IsFinite(d));
 
             var points = new List<PlotPoint>();
             int undated = 0, missing = 0;
             foreach (var m in known)
             {
                 var column = order[m.SessionId].Column;
-                if (m.Value is not { } value) missing++;
+                // NaN and infinities cannot be placed on an axis: they count as no value
+                if (m.Value is not { } value || !double.IsFinite(value)) missing++;
                 else if (column.Date is not { } date) undated++;
                 else points.Add(new PlotPoint(m.SessionId, date, MatrixDisplay.Rig(column), m.Instance, value));
             }

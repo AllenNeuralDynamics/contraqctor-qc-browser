@@ -43,6 +43,41 @@ public class ChartScaleTests
         Assert.NotEmpty(scale.Ticks(5));
     }
 
+    [Theory]
+    [InlineData(double.NaN, 5)]
+    [InlineData(0, double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity, double.NaN)]
+    public void BoundsThatAreNotFiniteGiveAFiniteScale(double min, double max)
+    {
+        var scale = Scale.Linear(min, max, 100);
+
+        Assert.True(double.IsFinite(scale.Min) && double.IsFinite(scale.Max) && scale.Min < scale.Max);
+        Assert.True(double.IsFinite(scale.Map(scale.Min)));
+        Assert.NotEmpty(scale.Ticks(5));
+        Assert.NotEmpty(scale.Nice(5).Ticks(5));
+    }
+
+    [Fact]
+    public void ASingleValueAtZeroIsWidened()
+    {
+        var scale = Scale.Linear(0, 0, 100).Nice(5);
+
+        Assert.Equal(50, scale.Map(0), 9);
+        Assert.Contains(0.0, scale.Ticks(5));
+    }
+
+    [Fact]
+    public void DateTicksStayFewAndQuickOverAbsurdSpans()
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var ticks = DateTicks.Between(DateTimeOffset.MinValue, new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero), TimeZoneInfo.Utc, 6);
+        var all = DateTicks.Between(DateTimeOffset.MinValue, DateTimeOffset.MaxValue, TimeZoneInfo.Utc, 6);
+
+        Assert.InRange(ticks.Count, 1, 6);
+        Assert.InRange(all.Count, 1, 6);
+        Assert.True(watch.ElapsedMilliseconds < 500, $"took {watch.ElapsedMilliseconds} ms");
+    }
+
     [Fact]
     public void ReversedBoundsAreSwapped()
     {
@@ -129,6 +164,25 @@ public class ChartScaleTests
         Assert.Single(events.Points);
         Assert.Equal(1, events.Missing);
         Assert.Null(events.Min);
+    }
+
+    [Fact]
+    public void ValuesThatAreNotFiniteAreMissing()
+    {
+        MetricPoint[] metrics =
+        [
+            new("s3", "", "v", double.NaN, null, double.NaN, double.PositiveInfinity),
+            new("s2", "", "v", double.PositiveInfinity, null, null, null),
+            new("s1", "", "v", 2, null, 1, 3),
+        ];
+
+        var plot = Assert.Single(MetricPlot.Build(metrics, Sessions));
+
+        Assert.Equal(["s1"], plot.Points.Select(p => p.SessionId));
+        Assert.Equal(2, plot.Missing);
+        // a range that is not finite is no range: the next newest session's is used
+        Assert.Equal(1, plot.Min);
+        Assert.Equal(3, plot.Max);
     }
 
     [Fact]

@@ -128,23 +128,28 @@
             reveal = Key is not null;
             return;
         }
-        loaded = SessionId;
+        // the session this load is for: when the page moves to another session while it waits, `loaded`
+        // changes and this load's outcome (results or failure) is dropped
+        var id = SessionId;
+        loaded = id;
         (column, file, error, sections) = (null, null, null, []);
         try
         {
-            var found = await Cache.SessionAsync(SessionId);
+            var found = await Cache.SessionAsync(id);
+            if (loaded != id) return;
             if (found is null)
             {
-                error = $"Session {SessionId} is not in the QC cache at {Cache.ManifestUri}.";
+                error = $"Session {id} is not in the QC cache at {Cache.ManifestUri}.";
                 return;
             }
             var results = await Results.GetAsync(found.AssetName);
-            if (loaded != SessionId) return;
+            if (loaded != id) return;
             (column, file, sections) = (found, results, ResultDisplay.Sections(results.Results));
             reveal = Key is not null;
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
+            if (loaded != id) return;
             error = e.Message;
         }
     }
