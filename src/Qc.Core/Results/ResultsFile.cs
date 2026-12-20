@@ -84,33 +84,11 @@ public sealed record ResultEntry
     public ErrorInfo? Error { get; init; }
 
     /// <summary>
-    /// Key identifying the result across sessions, matching contraqctor's <c>ResultEntry.key</c>:
-    /// <c>"{suite short name}.{test} @ {location}"</c>, where the location is the stream path joined
-    /// by <c>.</c> (with <c>[*]</c> for dynamic collection instances), or the group
-    /// (<c>"ungrouped"</c> when null) if there is no stream.
+    /// Key identifying the result across sessions, as written by contraqctor. It is read from the
+    /// data and never derived here; rows of the cross-session matrix are keyed and grouped by it.
     /// </summary>
-    [JsonIgnore]
-    public string Key
-    {
-        get
-        {
-            var suiteName = Suite[(Suite.LastIndexOf('.') + 1)..];
-            string location;
-            if (Stream is not null)
-            {
-                location = Stream.PathText;
-                if (Stream.Instance.Count > 0)
-                {
-                    location += "[*]";
-                }
-            }
-            else
-            {
-                location = Group ?? "ungrouped";
-            }
-            return $"{suiteName}.{Test} @ {location}";
-        }
-    }
+    [JsonPropertyName("key")]
+    public string Key { get; init => field = value ?? ""; } = "";
 }
 
 /// <summary>Reference to the data stream a result checked.</summary>
@@ -121,10 +99,6 @@ public sealed record StreamRef
 
     /// <summary>Keys of the dynamic collection instance; empty when not inside one.</summary>
     public IReadOnlyList<string> Instance { get; init => field = value ?? []; } = [];
-
-    /// <summary>The stream path joined by <c>.</c>.</summary>
-    [JsonIgnore]
-    public string PathText => string.Join('.', Path);
 }
 
 /// <summary>Description of a metric: its unit and the range it is expected in.</summary>

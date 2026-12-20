@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "created": "2026-12-20T00:38:56.449111Z",
+  "created": "2026-12-20T01:07:48.149930Z",
   "contraqctor_version": "0.6.1",
   "contract": {
     "name": "ExampleDataset",
@@ -54,7 +54,8 @@
       "tables": {},
       "artifacts": [],
       "data": null,
-      "error": null
+      "error": null,
+      "key": "EventsQc.test_clock_drift @ events"
     },
     {
       "group": "Behavior",
@@ -81,7 +82,8 @@
         }
       ],
       "data": null,
-      "error": null
+      "error": null,
+      "key": "EventsQc.test_event_plot @ events"
     },
     {
       "group": "Behavior",
@@ -110,7 +112,8 @@
       "tables": {},
       "artifacts": [],
       "data": null,
-      "error": null
+      "error": null,
+      "key": "EventsQc.test_event_rate @ events"
     },
     {
       "group": "Behavior",
@@ -134,7 +137,8 @@
         "type": "ValueError",
         "message": "Unexpected event type 'foo'.",
         "traceback": "Traceback (most recent call last):\n  File \"base.py\", line 1012, in run_test\n    result = test_method()\n  File \"generate_contraqctor_qc_example.py\", line 93, in test_parse_events\n    raise ValueError(\"Unexpected event type 'foo'.\")\nValueError: Unexpected event type 'foo'.\n"
-      }
+      },
+      "key": "EventsQc.test_parse_events @ events"
     },
     {
       "group": "Behavior",
@@ -167,7 +171,8 @@
       },
       "artifacts": [],
       "data": null,
-      "error": null
+      "error": null,
+      "key": "EventsQc.test_register_errors @ events"
     },
     {
       "group": "Behavior",
@@ -187,7 +192,8 @@
       "tables": {},
       "artifacts": [],
       "data": null,
-      "error": null
+      "error": null,
+      "key": "EventsQc.test_video_sync @ events"
     }
   ]
 }

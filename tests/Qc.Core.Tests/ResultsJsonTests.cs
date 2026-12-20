@@ -19,7 +19,7 @@ public class ResultsJsonTests
 
         Assert.Equal(1, file.FormatVersion);
         Assert.Equal("0.6.1", file.ContraqctorVersion);
-        Assert.Equal(new DateTimeOffset(2026, 12, 20, 0, 38, 56, TimeSpan.Zero).AddTicks(4_491_110), file.Created);
+        Assert.Equal(new DateTimeOffset(2026, 12, 20, 1, 7, 48, TimeSpan.Zero).AddTicks(1_499_300), file.Created);
         Assert.NotNull(file.Contract);
         Assert.Equal("ExampleDataset", file.Contract.Name);
         Assert.Equal("1.0.0", file.Contract.Version);
@@ -116,7 +116,8 @@ public class ResultsJsonTests
               "another_unknown": true,
               "metrics": {"dropped": 3, "ok": false, "missing": null},
               "tables": {"gaps": [{"start": 1.5, "label": "a"}]},
-              "data": {"nested": [1, "two"]}
+              "data": {"nested": [1, "two"]},
+              "key": "Stored key, not derived @ anywhere"
             }
           ]
         }
@@ -135,7 +136,7 @@ public class ResultsJsonTests
         Assert.Equal(QcStatus.Failed, entry.Status);
         Assert.Null(entry.Group);
         Assert.Equal(["FaceCamera"], entry.Stream!.Instance);
-        Assert.Equal("CameraQc.test_frames @ Behavior.Cameras[*]", entry.Key);
+        Assert.Equal("Stored key, not derived @ anywhere", entry.Key);
         Assert.Equal(JsonValueKind.False, entry.Metrics["ok"].ValueKind);
         Assert.Equal(JsonValueKind.Null, entry.Metrics["missing"].ValueKind);
         Assert.Equal(1.5, entry.Tables["gaps"][0]["start"].GetDouble());
@@ -159,11 +160,28 @@ public class ResultsJsonTests
     }
 
     [Fact]
-    public void KeyUsesGroupWhenThereIsNoStream()
+    public void ReadsKeysFromTheFixture()
+    {
+        var keys = ParseExample().Results.Select(r => r.Key);
+
+        Assert.Equal(
+        [
+            "EventsQc.test_clock_drift @ events",
+            "EventsQc.test_event_plot @ events",
+            "EventsQc.test_event_rate @ events",
+            "EventsQc.test_parse_events @ events",
+            "EventsQc.test_register_errors @ events",
+            "EventsQc.test_video_sync @ events",
+        ], keys);
+    }
+
+    [Fact]
+    public void KeyIsReadVerbatimEvenWhenItDisagreesWithTheStream()
     {
         var json = Minimal
-            .Replace("\"stream\": {\"path\": [\"Behavior\", \"Cameras\"], \"instance\": [\"FaceCamera\"]}", "\"stream\": null");
+            .Replace("\"stream\": {\"path\": [\"Behavior\", \"Cameras\"], \"instance\": [\"FaceCamera\"]}", "\"stream\": null")
+            .Replace("Stored key, not derived @ anywhere", "CameraQc.test_frames @ Behavior.Cameras[*]");
 
-        Assert.Equal("CameraQc.test_frames @ ungrouped", ResultsJson.Parse(json).Results[0].Key);
+        Assert.Equal("CameraQc.test_frames @ Behavior.Cameras[*]", ResultsJson.Parse(json).Results[0].Key);
     }
 }
