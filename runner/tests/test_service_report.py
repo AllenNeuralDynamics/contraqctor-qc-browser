@@ -170,6 +170,8 @@ def test_report_content(tmp_path):
     previous = _previous(now, backlog=3)
     store.save_report(vrf.id, previous.day, json.dumps(previous.as_json()), previous.generated)
 
+    store.queue(vrf.id, ["s-new-version"])  # queued for a re-run: "in the queue"; the others just wait
+
     report = build_report(vrf, _content_snapshot(now), store, now=now, previous=previous, pins=PINS)
 
     assert report.day == datetime.date(2026, 12, 20) and report.since == previous.generated
@@ -180,7 +182,7 @@ def test_report_content(tmp_path):
     assert {item.session_id: item.reason for item in report.missing} == {
         "s-runner-err": "runner error: stopped at 1.25 GB",
         "s-timeout": "timed out",
-        "s-waiting": "in the queue",
+        "s-waiting": "waiting",
         "s-new-version": "in the queue",
     }
     # Waiting: the four missing ones and the recent one; the unsupported one is not.

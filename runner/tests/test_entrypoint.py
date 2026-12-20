@@ -32,6 +32,8 @@ STUBS = {
     # `stat -c %u <dir>` gives STUB_OWNER (root by default); `stat -- <mount>` fails with STUB_STAT_EXIT.
     "stat": 'if [[ $1 == -c ]]; then echo "${STUB_OWNER:-0}"; else exit "${STUB_STAT_EXIT:-0}"; fi',
     "chown": 'echo "$*" >>"$STUB_DIR/chown.calls"',
+    # `find <dir> ! -user 10001 -print -quit` gives STUB_FOREIGN (an entry not owned by the service user), if set.
+    "find": '[[ -n "${STUB_FOREIGN:-}" ]] && echo "$STUB_FOREIGN"; exit 0',
     "qc-runner-service": 'echo "service: $* HOME=$HOME USER=$USER"',
     "qc-runner": 'echo "cli: $* HOME=$HOME USER=$USER"',
 }
@@ -77,7 +79,7 @@ def entrypoint(tmp_path):
     return Entrypoint(tmp_path)
 
 
-DROP = "--reuid=10001 --regid=10001 --init-groups --inh-caps=-all --bounding-set=-all --"
+DROP = "--reuid=10001 --regid=10001 --init-groups --inh-caps=-all --bounding-set=-all --no-new-privs --"
 
 
 def test_serve_mounts_as_root_then_runs_the_service_as_qcrunner(entrypoint):
@@ -95,6 +97,14 @@ def test_serve_mounts_as_root_then_runs_the_service_as_qcrunner(entrypoint):
     assert result.stdout.strip() == f"service: --host 0.0.0.0 --data-dir {data} HOME=/home/qcrunner USER=qcrunner"
     # The data folder was root's (an existing volume): it is handed to the service user.
     assert entrypoint.calls("chown") == [f"-R 10001:10001 -- {data}"]
+
+
+@pytest.mark.parametrize(("foreign", "chowned"), [("", False), ("/data/logs/run-1.log", True)])
+def test_a_data_folder_of_qcrunner_is_handed_over_again_when_anything_in_it_is_not(entrypoint, foreign, chowned):
+    data = entrypoint.path(entrypoint.data)
+    result = entrypoint.run("serve", "--data-dir", data, STUB_OWNER="10001", STUB_FOREIGN=foreign)
+    assert result.returncode == 0, result.stderr
+    assert entrypoint.calls("chown") == ([f"-R 10001:10001 -- {data}"] if chowned else [])
 
 
 def test_a_data_folder_owned_by_another_user_is_left_alone(entrypoint):

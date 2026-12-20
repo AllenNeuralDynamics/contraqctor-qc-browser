@@ -14,9 +14,9 @@
 # Root is used for the mount only. The container starts as root; as root this script only mounts the bucket (FUSE
 # needs it; `--allow-other` lets the other users read the mount), checks that the service user can read the mount,
 # and hands the service's data folder to that user. It then execs the command as `qcrunner` (SERVICE_UID) with no
-# capabilities (setpriv: no inheritable or bounding capabilities), so uvicorn, the MCP endpoint, the scheduler,
-# `qc-runner run` and the QC processes all run unprivileged. Started as another user (`docker run --user ...`), it
-# runs the command as that user.
+# capabilities (setpriv: no inheritable or bounding capabilities, and no_new_privs so no setuid program can gain any
+# back), so uvicorn, the MCP endpoint, the scheduler, `qc-runner run` and the QC processes all run unprivileged.
+# Started as another user (`docker run --user ...`), it runs the command as that user.
 #
 # Unmounting: the mount belongs to root and to the container's mount namespace. Nothing unmounts it on stop: once
 # tini (PID 1) exits after `docker stop`, the kernel kills the rest of the container (the mount-s3 daemon included)
@@ -61,7 +61,7 @@ as_service_user() {
     if is_root; then
         dropped=(
             setpriv --reuid="$SERVICE_UID" --regid="$SERVICE_GID" --init-groups --inh-caps=-all --bounding-set=-all
-            -- env HOME="$SERVICE_HOME" USER="$SERVICE_USER" LOGNAME="$SERVICE_USER" "$@"
+            --no-new-privs -- env HOME="$SERVICE_HOME" USER="$SERVICE_USER" LOGNAME="$SERVICE_USER" "$@"
         )
     else
         dropped=("$@")
@@ -124,14 +124,17 @@ data_dir() {
     echo "${QC_RUNNER_SERVICE_DATA:-qc-runner-service}"
 }
 
-# A data folder still owned by root (a volume made by an image that ran the service as root) is handed to the service
-# user, with everything in it. One owned by anyone else (a host bind mount) is left alone.
+# A data folder owned by root (a volume made by an image that ran the service as root), or with anything in it not
+# owned by the service user (files a root `docker exec` left), is handed to the service user with everything in it
+# (chown -R does not follow symbolic links). One owned by anyone else (a host bind mount) is left alone.
 own_data_dir() {
     is_root || return 0
-    local dir
+    local dir owner
     dir=$(data_dir "$@")
-    if [[ -d $dir && $(stat -c %u -- "$dir") == 0 ]]; then
-        echo "Giving $dir to $SERVICE_USER (uid $SERVICE_UID): it was owned by root." >&2
+    [[ -d $dir ]] || return 0
+    owner=$(stat -c %u -- "$dir")
+    if [[ $owner == 0 || ($owner == "$SERVICE_UID" && -n $(find "$dir" ! -user "$SERVICE_UID" -print -quit)) ]]; then
+        echo "Giving $dir to $SERVICE_USER (uid $SERVICE_UID): some of it was not theirs." >&2
         chown -R "$SERVICE_UID:$SERVICE_GID" -- "$dir"
     fi
 }

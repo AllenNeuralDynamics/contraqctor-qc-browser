@@ -51,7 +51,9 @@ NO_NEW_PROBLEMS = "no new problems"
 NOTIFICATIONS_OFF = "notifications off"
 """Why a day's report was evaluated and not sent: the Teams notifications are off (the default)."""
 
-IN_QUEUE, PAUSED, TIMED_OUT = "in the queue", "paused", "timed out"
+IN_QUEUE, WAITING, PAUSED, TIMED_OUT = "in the queue", "waiting", "paused", "timed out"
+"""Why a missing session has no QC when no run failed on it: queued for a re-run (``IN_QUEUE``), waiting for a pass
+like any pending session (``WAITING``), or the runs are paused."""
 
 
 def _time(value: datetime.datetime | None) -> str | None:
@@ -69,7 +71,8 @@ class Missing:
     session_id: str
     acquired: datetime.datetime
     reason: str
-    """``"runner error: <text>"``, ``"timed out"``, ``"in the queue"`` or ``"paused"``."""
+    """``"runner error: <text>"``, ``"timed out"``, ``"in the queue"`` (queued for a re-run), ``"waiting"`` or
+    ``"paused"``. Reports stored before ``"waiting"`` existed say ``"in the queue"`` for waiting sessions."""
 
     def as_json(self) -> dict[str, Any]:
         return {"session_id": self.session_id, "acquired": _time(self.acquired), "reason": self.reason}
@@ -176,8 +179,10 @@ def failure_reasons(store: Store, platform_id: str, since: datetime.datetime) ->
 def missing_sessions(platform: Platform, snapshot: Snapshot, store: Store, now: datetime.datetime) -> list[Missing]:
     """The sessions found that were acquired more than :data:`MISSING_AFTER` before ``now``, that this runner can read
     and that have no QC, newest first, each with why: its last failure in the runs of the last
-    :data:`REASON_WINDOW`, else its runner error on record (in back-off or flagged), else paused or in the queue."""
+    :data:`REASON_WINDOW`, else its runner error on record (``runner error: <text>``, whether it is still in its
+    back-off or flagged: either way the runner failed on it), else paused, queued for a re-run, or waiting."""
     paused_since = store.paused(platform.id)
+    queued = store.queued(platform.id)
     reasons = failure_reasons(store, platform.id, now - REASON_WINDOW)
     cutoff = now - MISSING_AFTER
     missing: dict[str, Missing] = {}
@@ -193,8 +198,10 @@ def missing_sessions(platform: Platform, snapshot: Snapshot, store: Store, now: 
             continue
         reason = reasons.get(row.session_id)
         if reason is None and (entry := snapshot.runner_errors.get(row.session_id)) is not None:
-            reason = f"runner error: {entry.reason}" if entry.reason else "runner error"  # in back-off, or flagged
-        reason = reason or (PAUSED if paused_since is not None else IN_QUEUE)
+            # In its back-off or flagged: labelled with its runner error either way (it is missing because of it).
+            reason = f"runner error: {entry.reason}" if entry.reason else "runner error"
+        if reason is None:
+            reason = PAUSED if paused_since is not None else IN_QUEUE if row.session_id in queued else WAITING
         missing[row.session_id] = Missing(row.session_id, _aware(row.date), reason)
     return sorted(missing.values(), key=lambda item: (-item.acquired.timestamp(), item.session_id))
 
@@ -270,8 +277,10 @@ def build_report(
 def new_problems(report: DailyReport, previous: DailyReport | None) -> list[str]:
     """The sessions that make the report worth sending: those that failed QC in its period, or are flagged after too
     many runner errors, that the ``previous`` (last sent) report did not already list as such. A session that keeps
-    failing, or stays flagged, is in every card that is sent but never causes a send on its own; one still in its
-    runner-error back-off is not told at all until it is flagged."""
+    failing, or stays flagged, is in every card that is sent but never causes a send on its own. One still in its
+    runner-error back-off never causes a send either: it is not among the runner errors or the flagged sessions of
+    the card, but once it is over a day old it is among the missing sessions, labelled with its runner error
+    (``runner error: <text>``, see :func:`missing_sessions`)."""
     told_failed = set(previous.failed_ids) if previous is not None else set()
     told_flagged = set(previous.flagged_ids) if previous is not None else set()
     fresh = [session_id for session_id in report.failed_ids if session_id not in told_failed]
@@ -346,7 +355,7 @@ def report_message(report: DailyReport, link: str | None, viewer_link: str | Non
             f"{_plural(len(report.flagged_ids), 'session')} flagged after repeated runner errors: never retried "
             "automatically; Retry on the status page runs them again."
         )
-    stuck = [item for item in report.missing if item.reason not in (IN_QUEUE, PAUSED)]
+    stuck = [item for item in report.missing if item.reason not in (IN_QUEUE, WAITING, PAUSED)]
     if report.missing:
         counts: dict[str, int] = {}
         for item in report.missing:

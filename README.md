@@ -118,7 +118,7 @@ container needs `--device /dev/fuse --cap-add SYS_ADMIN`; `pipelines` needs neit
 docker run --rm ghcr.io/allenneuraldynamics/contraqctor-qc-runner pipelines
 docker run --rm --device /dev/fuse --cap-add SYS_ADMIN \
     -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_DEFAULT_REGION=us-west-2 \
-    ghcr.io/allenneuraldynamics/contraqctor-qc-runner                      # the nightly pass
+    ghcr.io/allenneuraldynamics/contraqctor-qc-runner                      # one pass with the defaults
 docker run --rm --device /dev/fuse --cap-add SYS_ADMIN -v ~/.aws:/home/qcrunner/.aws:ro -e AWS_PROFILE=<profile> \
     ghcr.io/allenneuraldynamics/contraqctor-qc-runner run --dry-run --limit 3
 ```
@@ -165,15 +165,15 @@ without signing). They come from the standard AWS variables (`AWS_ACCESS_KEY_ID`
 `ListBucket` statement with an `s3:prefix` condition does not grant (a `HeadBucket` request has no prefix), so with the
 policy above the check goes through `GetBucketLocation`.
 
-Schedule it once a night (for example a cron job or an EventBridge scheduled task at 02:00, after the session table
-is refreshed), and alert on a non-zero exit. A pass only processes new sessions, so a missed night is caught up by the
-next one; `--limit` caps a pass, and `--retry <session_id>` re-runs a session. The run lock keeps a pass that is still
-running from overlapping the next night's.
+The service (below) runs a pass every 15 minutes. To use the bare CLI without it, schedule the passes yourself (for
+example a cron job or an EventBridge scheduled task) and alert on a non-zero exit. A pass only processes new sessions,
+so a missed pass is caught up by the next one; `--limit` caps a pass, and `--retry <session_id>` re-runs a session.
+The run lock keeps a pass that is still running from overlapping the next scheduled one.
 
 To work through a large backlog (the first passes have thousands of sessions at about 13 s each, more than a day of
-work), give each nightly pass `--max-runtime 20` so it finishes before the next one starts, and use `--limit` to cap
-the sessions a pass takes on, for example `run --max-runtime 20 --limit 5000`. Each pass picks up where the last one
-stopped.
+work), give each scheduled pass a `--max-runtime` so no single pass holds the run lock for days (the service uses
+`QC_RUNNER_MAX_RUNTIME_HOURS`, 6 by default), and use `--limit` to cap the sessions a pass takes on, for example
+`run --max-runtime 6 --limit 5000`. Each pass picks up where the last one stopped.
 
 ### Service
 

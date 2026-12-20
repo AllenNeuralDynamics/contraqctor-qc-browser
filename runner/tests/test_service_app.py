@@ -108,7 +108,7 @@ def test_the_status_page_renders(app):
     assert 'data-watch=""' in html
     assert "#vr-foraging-qc" in html and "nothing sent yet" in html
     # The headline, the progress bar and the sessions missing after a day.
-    assert '<span class="state running">Catching up.</span>' in html
+    assert '<span class="state running" id="state">Catching up.</span>' in html
     assert "2 of 5 sessions this runner can read are QC'd; 3 left." in html
     assert "1 cannot be read by this runner" in html
     missing = html[html.index('id="missing-h"') : html.index('id="report-h"')]
@@ -117,7 +117,7 @@ def test_the_status_page_renders(app):
         "s-rc",
         "s-also-new",
     ]
-    assert '<td class="muted">In the queue</td>' in missing and "s-too-old" not in missing
+    assert '<td class="muted">Waiting</td>' in missing and "In the queue" not in missing and "s-too-old" not in missing
     # The daily report's preview is the card that would be sent.
     assert "VR Foraging: daily QC report" in html and 'class="card' in html
     assert "No run is going: the 1 worker is idle." in html
@@ -338,8 +338,8 @@ def test_api_shapes(app):
 
     status = app.client.get("/api/p/vr-foraging/status").json()
     assert set(status) == {
-        "platform", "state", "verdict", "coverage", "missing_after_24h", "running", "last_run", "next_run",
-        "last_checked", "backlog", "retry_ids", "stats", "pins", "paused_since",
+        "platform", "state", "state_tone", "pace", "verdict", "coverage", "missing_after_24h", "running", "last_run",
+        "next_run", "last_checked", "backlog", "retry_ids", "stats", "pins", "paused_since",
     }  # fmt: skip
     assert status["platform"] == {"id": "vr-foraging", "name": "VR Foraging"}
     assert status["state"] == "Catching up" and status["missing_after_24h"] == 3
@@ -574,6 +574,14 @@ def test_settings_hide_secrets(tmp_path, monkeypatch):
     secret = "https://example.invalid/workflows/hook?sig=SYNTHETIC-SECRET-0123"
     monkeypatch.setenv("QC_RUNNER_TEAMS_WEBHOOK", secret)
     monkeypatch.setenv("AWS_PROFILE", "SyntheticProfile")
+    for name in (
+        "QC_RUNNER_MAX_RUNTIME_HOURS",
+        "QC_RUNNER_WORKER_MEMORY_GB",
+        "QC_RUNNER_MOUNT_MEMORY_MB",
+        "QC_RUNNER_INTERVAL_MINUTES",
+        "QC_RUNNER_WORKERS",
+    ):
+        monkeypatch.delenv(name, raising=False)
     test_platform = platform(tmp_path)
     app = create_app(
         Settings(
@@ -600,6 +608,15 @@ def test_settings_hide_secrets(tmp_path, monkeypatch):
     assert str(escape(query)) in settings
     assert "QC_RUNNER_REPORT_TIME" in settings and "08:00[America/Los_Angeles]" in settings
     assert "SyntheticProfile" in settings
+    # The variables left unset show the value in effect, marked as a default (never "-").
+    for name, shown in (
+        ("QC_RUNNER_MAX_RUNTIME_HOURS", "6 (default)"),
+        ("QC_RUNNER_WORKER_MEMORY_GB", "1.25 (default)"),
+        ("QC_RUNNER_MOUNT_MEMORY_MB", "512 (default)"),
+        ("QC_RUNNER_INTERVAL_MINUTES", "15 (default)"),
+        ("QC_RUNNER_WORKERS", "1 (registry)"),
+    ):
+        assert f'<dt class="mono">{name}</dt>\n    <dd><span class="mono val">{shown}</span>' in settings, name
     for path in ("/p/vr-foraging", "/api/p/vr-foraging/status", "/api/p/vr-foraging/runs"):
         text = client.get(path).text
         assert secret not in text and "SYNTHETIC-SECRET" not in text
@@ -671,6 +688,8 @@ def test_workers_rows_from_active_run(tmp_path):
         "3 sessions pending (3 in the table, 0 already processed); processing 3.",
         "started s-worker-a",
         "started s-worker-b",
+        "s-worker-a passed passed=1 failed=0 warning=0 skipped=0 error=0 seconds=40.0 peak_rss_mb=600",
+        "started s-worker-c",
     )
     app = App(tmp_path, popen=lambda command, **kwargs: _HeldProcess(lines, gate, fed))
     try:
@@ -686,9 +705,28 @@ def test_workers_rows_from_active_run(tmp_path):
         html = app.client.get("/p/vr-foraging").text
         workers = html[html.index('id="workers-h"') : html.index('id="missing-h"')]
         assert workers.count("<tr>") == 3  # the header row and one row per worker
-        assert '<td class="mono">s-worker-a</td>' in workers and '<td class="mono">s-worker-b</td>' in workers
+        assert '<td class="mono">s-worker-c</td>' in workers and '<td class="mono">s-worker-b</td>' in workers
+        # The hooks app.js fills in while the run goes.
+        for hook in (
+            'id="workers-rows"',
+            'id="workers-peak"',
+            'id="state"',
+            'id="progress-bar"',
+            'id="progress-label"',
+        ):
+            assert hook in html, hook
+        # The API carries everything the table needs (app.js rebuilds the rows from it every few seconds).
         status = app.client.get("/api/p/vr-foraging/status").json()
-        assert [w["session_id"] for w in status["running"]["workers"]] == ["s-worker-a", "s-worker-b"]
+        running = status["running"]
+        assert [set(w) for w in running["workers"]] == [{"slot", "session_id", "seconds", "last_peak_mb"}] * 2
+        assert [(w["slot"], w["session_id"], w["last_peak_mb"]) for w in running["workers"]] == [
+            (1, "s-worker-c", 600),
+            (2, "s-worker-b", None),
+        ]
+        assert all(isinstance(w["seconds"], float) and w["seconds"] >= 0 for w in running["workers"])
+        assert running["peak_mb"] == 600 and running["done"] == 1
+        assert status["state"] == "Catching up" and status["state_tone"] == "running"
+        assert status["coverage"]["readable"] == 5 and status["backlog"]["sessions"] == 3
     finally:
         gate.set()
         app.service.manager.wait(1, 10)
@@ -707,3 +745,10 @@ def test_a_finished_session_frees_its_worker_and_keeps_its_peak():
     rows = [(w.slot, w.session_id, w.last_peak_mb) for w in parser.workers]
     assert rows == [(1, "s-c", 610), (2, None, 1300)]
     assert parser.peak_mb == 1300 and parser.done == 2
+
+
+def test_the_page_script_builds_no_html_from_data():
+    script = (Path(__file__).resolve().parents[1] / "src/qc_runner/service/static/app.js").read_text(encoding="utf-8")
+    assert "innerHTML" not in script and "insertAdjacentHTML" not in script and "outerHTML" not in script
+    for hook in ("workers-rows", "workers-peak", "progress-bar", "progress-label", '"state"'):
+        assert hook in script

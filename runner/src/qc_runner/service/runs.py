@@ -155,10 +155,12 @@ class Worker:
     """The peak memory of the last session this slot finished (logged with its result); None before one."""
 
     def as_json(self, at: datetime.datetime) -> dict[str, Any]:
+        # Read once: the run's thread may free the slot (setting both to None) while the page reads it.
+        session_id, since = self.session_id, self.since
         return {
             "slot": self.slot,
-            "session_id": self.session_id,
-            "seconds": (at - self.since).total_seconds() if self.since is not None else None,
+            "session_id": session_id,
+            "seconds": (at - since).total_seconds() if since is not None else None,
             "last_peak_mb": self.last_peak_mb,
         }
 

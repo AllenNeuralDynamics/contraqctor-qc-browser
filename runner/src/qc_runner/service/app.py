@@ -35,7 +35,15 @@ from qc_runner.service.mcp_server import create_mcp
 from qc_runner.service.mcp_tools import Tools
 from qc_runner.service.notify import Notifier
 from qc_runner.service.pins import Pins, runner_pins
-from qc_runner.service.report import IN_QUEUE, PAUSED, VERSIONS_BASELINE, Reporter, known_versions, missing_sessions
+from qc_runner.service.report import (
+    IN_QUEUE,
+    PAUSED,
+    VERSIONS_BASELINE,
+    WAITING,
+    Reporter,
+    known_versions,
+    missing_sessions,
+)
 from qc_runner.service.runs import (
     LAST_CHECKED,
     Busy,
@@ -343,49 +351,71 @@ class Service:
             return f"{self.settings.public_url.rstrip('/')}/mcp"
         return f"{str(request.base_url).rstrip('/')}{self.settings.base_path}/mcp"
 
-    def effective_settings(self, platform: Platform) -> list[dict[str, str]]:
-        """The configuration in effect, by variable: each value as the service uses it (the registry's when the
-        variable is not set). The Teams webhook is only said to be set or not; the metadata query is shown as JSON
-        (not a secret), but only here, never in an error."""
-        config = self.settings.config
+    def effective_settings(self, platform: Platform, environ: Any = None) -> list[dict[str, str]]:
+        """The configuration in effect, by variable: each value as the service uses it, marked ``(default)`` or
+        ``(registry)`` when the variable is not set and the value comes from the defaults or the platform registry.
+        The Teams webhook is only said to be set or not; the metadata query is shown as JSON (not a secret), but
+        only here, never in an error."""
+        environ = os.environ if environ is None else environ
+        config = self.settings.config or Config()
         notifier = self.events.notifier(platform.id)
         interval = self.settings.interval_minutes
-        report_time = config.report_time.text if config is not None else self.settings.report_time
+        report_time = self.settings.config.report_time.text if self.settings.config else self.settings.report_time
         query = json.dumps(platform.query_filter, separators=(",", ":")) if platform.query_filter else "-"
+
+        def value(name: str, text: str, source: str = "default") -> str:
+            return text if (environ.get(name) or "").strip() else f"{text} ({source})"
+
         rows = [
-            (PLATFORMS_FILE_ENV, str(self.platforms_path), f"platform {platform.id} ({platform.name})"),
-            (env.OUTPUT, platform.output, "results and the cache"),
-            (env.WORKERS, str(self.manager.workers(platform.id)), "sessions processed at once"),
-            (env.QUERY, query, "the metadata-DB filter that finds the sessions"),
+            (
+                PLATFORMS_FILE_ENV,
+                value(PLATFORMS_FILE_ENV, str(self.platforms_path), "packaged"),
+                f"platform {platform.id} ({platform.name})",
+            ),
+            (env.OUTPUT, value(env.OUTPUT, platform.output, "registry"), "results and the cache"),
+            (
+                env.WORKERS,
+                value(env.WORKERS, str(self.manager.workers(platform.id)), "registry"),
+                "sessions processed at once",
+            ),
+            (env.QUERY, value(env.QUERY, query, "registry"), "the metadata-DB filter that finds the sessions"),
             (
                 env.INTERVAL_MINUTES,
-                f"{interval}" if interval else "off",
+                value(env.INTERVAL_MINUTES, f"{interval}") if interval else "off",
                 "minutes between the starts of two passes" if interval else "no automatic pass",
             ),
             (
                 env.MAX_RUNTIME_HOURS,
-                f"{config.max_runtime_hours:g}" if config is not None else "-",
+                value(env.MAX_RUNTIME_HOURS, f"{config.max_runtime_hours:g}"),
                 "a pass starts no new session after this many hours",
             ),
-            (env.REPORT_TIME, report_time, "when the daily report is due; its zone is the local day"),
+            (
+                env.REPORT_TIME,
+                value(env.REPORT_TIME, report_time),
+                "when the daily report is due; its zone is the local day",
+            ),
             (env.TEAMS_WEBHOOK, "set" if notifier.configured else "not set", "a secret: never shown"),
-            (env.VIEWER_URL, platform.viewer_url or self.settings.browser_url, ""),
+            (
+                env.VIEWER_URL,
+                value(env.VIEWER_URL, platform.viewer_url or self.settings.browser_url, "registry or default"),
+                "",
+            ),
             (env.PUBLIC_URL, self.settings.public_url or "not set", "links in the daily report"),
             (env.BASE_PATH, self.settings.base_path or "not set (served at /)", ""),
             (
                 env.WORKER_MEMORY_GB,
-                f"{config.worker_memory_gb:g}" if config is not None else "-",
+                value(env.WORKER_MEMORY_GB, f"{config.worker_memory_gb:g}"),
                 "per-session memory cap, in GB",
             ),
             (
                 env.MOUNT_MEMORY_MB,
-                f"{config.mount_memory_mb}" if config is not None else "-",
+                value(env.MOUNT_MEMORY_MB, f"{config.mount_memory_mb}"),
                 "mount-s3 memory target, in MiB",
             ),
-            ("AWS_PROFILE", os.environ.get("AWS_PROFILE") or "not set", "the profile of the output credentials"),
-            ("AWS_CONFIG_FILE", os.environ.get("AWS_CONFIG_FILE") or "not set", "in HOST_AWS_DIR, at the same path"),
+            ("AWS_PROFILE", environ.get("AWS_PROFILE") or "not set", "the profile of the output credentials"),
+            ("AWS_CONFIG_FILE", environ.get("AWS_CONFIG_FILE") or "not set", "in HOST_AWS_DIR, at the same path"),
         ]
-        return [{"name": name, "value": value, "note": note} for name, value, note in rows]
+        return [{"name": name, "value": text, "note": note} for name, text, note in rows]
 
     def channel(self, platform: Platform) -> dict[str, Any]:
         notifier = self.events.notifier(platform.id)
@@ -526,7 +556,7 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
             status=status,
             backlog_items=(status["items"] or [])[:BACKLOG_ON_PAGE],
             missing_items=status["missing"][:MISSING_ON_PAGE],
-            missing_waiting=(IN_QUEUE, PAUSED),
+            missing_waiting=(IN_QUEUE, WAITING, PAUSED),
             runs=service.store.runs(platform_id, RUNS_ON_PAGE),
             versions=service.versions(platform, snapshot) if snapshot is not None else None,
             channel=service.channel(platform),
@@ -717,6 +747,8 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
         return {
             "platform": {"id": platform.id, "name": platform.name},
             "state": status["state"].text,
+            "state_tone": status["state"].tone,
+            "pace": status["pace"],
             "verdict": views.plain(status["verdict"]),
             "coverage": status["coverage"].as_json() if status["coverage"] is not None else None,
             "missing_after_24h": len(status["missing"]),

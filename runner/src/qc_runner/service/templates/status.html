@@ -9,7 +9,7 @@
 <div class="head">
   <div class="t">
     <h1>{{ platform.name }}</h1>
-    <p class="verdict"><span class="state {{ status.state.tone }}">{{ status.state.text }}.</span>
+    <p class="verdict"><span class="state {{ status.state.tone }}" id="state">{{ status.state.text }}.</span>
       <span id="progress" aria-live="polite">
       {%- for part in status.verdict -%}
       {%- if part.tone %}<span class="{{ part.tone }}">{{ part.text }}</span>{% else %}{{ part.text }}{% endif -%}
@@ -46,9 +46,9 @@
 {% set cover = status.coverage %}
 {% if cover is not none and cover.sessions %}
 <div class="progress" role="group" aria-label="QC progress">
-  <span class="bar wide" aria-hidden="true"><i style="width:{{ '%.1f' | format(cover.share * 100) }}%"></i></span>
+  <span class="bar wide" aria-hidden="true"><i id="progress-bar" style="width:{{ '%.1f' | format(cover.share * 100) }}%"></i></span>
   <div class="barlbl">
-    <span>{{ "{:,}".format(cover.done) }} of {{ plural(cover.readable, "session") }} this runner can read {{ "is" if cover.done == 1 else "are" }} QC'd
+    <span id="progress-label">{{ "{:,}".format(cover.done) }} of {{ plural(cover.readable, "session") }} this runner can read {{ "is" if cover.done == 1 else "are" }} QC'd
       {%- if status["items"] %}; {{ "{:,}".format(status["items"] | length) }} left{% if status.pace %}, {{ status.pace }}{% endif %}{% endif %}.</span>
     {% if cover.unreadable %}<span>{{ "{:,}".format(cover.unreadable) }} cannot be read by this runner (see Versions)</span>{% endif %}
   </div>
@@ -63,7 +63,7 @@
       {% if running %}
       <div class="scroll"><table>
         <thead><tr><th>Worker</th><th>Session</th><th class="n">Time</th><th class="n">Last peak</th></tr></thead>
-        <tbody>
+        <tbody id="workers-rows">
         {% for worker in status.progress.workers %}
         <tr>
           <td><span class="dot {% if not worker.session_id %}off{% endif %}" aria-hidden="true"></span>{{ worker.slot }}</td>
@@ -78,7 +78,7 @@
         {% endfor %}
         </tbody>
       </table></div>
-      {% if status.progress.peak_mb is not none %}<p class="lead after">Highest peak of a session in this run: {{ megabytes(status.progress.peak_mb) }}.</p>{% endif %}
+      <p class="lead after" id="workers-peak">{% if status.progress.peak_mb is not none %}Highest peak of a session in this run: {{ megabytes(status.progress.peak_mb) }}.{% endif %}</p>
       {% else %}
       <p class="muted">No run is going: the {{ plural(status.workers, "worker") }} {{ "is" if status.workers == 1 else "are" }} idle.</p>
       {% endif %}
