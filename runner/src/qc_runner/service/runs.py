@@ -468,26 +468,27 @@ class RunManager:
         """Stops a child whose output can no longer be followed, so it does not run on untracked.
 
         It is sent SIGTERM first, on which ``qc-runner run`` kills its sessions' QC processes and releases the run
-        lock. If it has not ended after ``TERM_GRACE`` seconds, it is killed along with the processes it started (the
-        QC processes run in their own sessions, so killing the run alone would leave them running).
+        lock. If it has not ended after ``TERM_GRACE`` seconds, it is killed. Either way, the processes it had started
+        (looked up before the SIGTERM: on Windows ``terminate()`` kills it at once, and its children are no longer
+        found through it) and those found when it is killed are killed if still alive: the QC processes run in their
+        own sessions, so stopping the run alone could leave them running.
         """
         try:
             if process.poll() is not None:
                 return
+            descendants = _descendants(process.pid)
             process.terminate()
             try:
                 process.wait(timeout=TERM_GRACE)
-                return
             except subprocess.TimeoutExpired:
-                pass
-            descendants = _descendants(process.pid)
-            process.kill()
+                descendants += _descendants(process.pid)
+                process.kill()
+                process.wait(timeout=30)
             for descendant in descendants:
                 try:
-                    descendant.kill()
+                    descendant.kill()  # psutil checks the process is still the same one (no reused pid is hit)
                 except Exception:
                     pass
-            process.wait(timeout=30)
         except Exception:
             logger.exception("Could not kill the run's process %s.", getattr(process, "pid", "?"))
 

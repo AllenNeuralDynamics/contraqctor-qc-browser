@@ -393,12 +393,13 @@ def _run(args: argparse.Namespace) -> int:
             return failed
         return _pass(args, selected, cache, lock, platform, cancel)
     finally:
-        if previous is not None:
-            signal.signal(signal.SIGTERM, previous)
         try:
             lock.release()
         except Exception:
             logger.exception("Could not release the run lock in %s.", cache)
+        # Restored only after the release: a SIGTERM during it must not end the process with the lock held.
+        if previous is not None:
+            signal.signal(signal.SIGTERM, previous)
 
 
 class _OnSigterm:
@@ -420,15 +421,21 @@ def _on_sigterm(cancel: threading.Event):
         return None
 
 
-def _shutdown(pool: ThreadPoolExecutor) -> None:
-    """Waits for the worker threads (and so for their QC processes) to end, even through repeated interrupts: the
-    run lock must not be released while a session process runs."""
+def _shutdown(pool: ThreadPoolExecutor, futures: Sequence[Future]) -> None:
+    """Waits for every session (and so for its QC process) to end, even through repeated interrupts: the run lock
+    must not be released while a session process runs.
+
+    It waits on the futures, not the threads: an interrupt during ``Thread.join`` marks a still-running thread as
+    stopped (bpo-45274), after which a repeated ``shutdown(wait=True)`` would return at once.
+    """
+    pool.shutdown(wait=False, cancel_futures=True)  # futures not started are cancelled, so they count as done
     while True:
         try:
-            pool.shutdown(wait=True, cancel_futures=True)
-            return
+            wait(futures)
+            break
         except KeyboardInterrupt:
             logger.warning("Waiting for the running sessions to be stopped before releasing the run lock.")
+    pool.shutdown(wait=True)
 
 
 def _refresh(lock: RunLock, cache: str) -> bool:
@@ -584,6 +591,7 @@ def _pass(
     state = _Pass(args, cache, lock)
     queue = deque(enumerate(selected))
     running: dict[Future, tuple[int, SessionRow]] = {}
+    submitted: list[Future] = []
     pool = ThreadPoolExecutor(max_workers=args.workers, thread_name_prefix="qc-session")
     completed = False
     try:
@@ -610,6 +618,7 @@ def _pass(
                     cancel=cancel,
                 )
                 running[future] = (order, row)
+                submitted.append(future)
             if not running:
                 break
             done, _ = wait(running, timeout=WATCHDOG_INTERVAL, return_when=FIRST_COMPLETED)
@@ -633,7 +642,7 @@ def _pass(
     finally:
         if not completed:
             cancel.set()
-        _shutdown(pool)
+        _shutdown(pool, submitted)
     try:
         _compact_if_needed(cache, args.compact_parts)
     except Exception:

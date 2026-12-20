@@ -665,6 +665,40 @@ def test_an_interrupt_kills_the_running_sessions_before_the_lock_is_released(run
     assert not (out / "cache" / "manifest.json").exists()
 
 
+def test_a_second_interrupt_while_stopping_still_waits_for_the_sessions(run, out, hanging, monkeypatch):
+    real_wait = cli.wait
+    interrupts = []
+    lock_seen = []
+
+    def interrupted(futures, **kwargs):
+        if "timeout" in kwargs:  # the pass's loop: interrupt it once s3 is in and s2 and s1 hang
+            done, _ = real_wait(futures, **kwargs)
+            if not done:
+                interrupts.append("main")
+                raise KeyboardInterrupt
+            return done, set(futures) - done
+        if "shutdown" not in interrupts:  # the first wait for the stopping sessions: a second Ctrl-C
+            interrupts.append("shutdown")
+            raise KeyboardInterrupt
+        return real_wait(futures, **kwargs)
+
+    real_release = RunLock.release
+
+    def release(self):
+        lock_seen.append(_descendants() - hanging)
+        real_release(self)
+
+    monkeypatch.setattr(cli, "wait", interrupted)
+    monkeypatch.setattr(RunLock, "release", release)
+
+    with pytest.raises(KeyboardInterrupt):
+        run("--workers", "3", "--session-timeout", "120", "--batch-size", "10")
+
+    assert interrupts == ["main", "shutdown"]
+    assert lock_seen == [set()]  # the sessions' processes had exited before the lock was released
+    assert _descendants() - hanging == set()
+
+
 def test_sigterm_stops_the_pass_and_kills_the_running_sessions(run, out, hanging, caplog):
     import signal
 

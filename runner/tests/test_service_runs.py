@@ -335,14 +335,27 @@ class _Stubborn:
 def test_a_run_is_stopped_with_sigterm_first(monkeypatch):
     from qc_runner.service import runs
 
+    class Child:
+        killed = False
+
+        def kill(self):
+            self.killed = True
+
     looked_up = []
-    monkeypatch.setattr(runs, "_descendants", lambda pid: looked_up.append(pid) or [])
+    children = [Child()]
+
+    def descendants(pid):
+        looked_up.append(list(process.signals))
+        return children
+
+    monkeypatch.setattr(runs, "_descendants", descendants)
     process = _Stubborn(honours_term=True)
 
     RunManager._kill(process)
 
     assert process.signals == ["term"]
-    assert looked_up == []
+    assert looked_up == [[]]  # looked up before SIGTERM (on Windows terminate() kills the run at once)
+    assert children[0].killed  # one still alive after the wait is killed
 
 
 def test_a_run_ignoring_sigterm_is_killed_with_its_session_processes(monkeypatch):
