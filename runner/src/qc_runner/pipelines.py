@@ -4,7 +4,7 @@ A pipeline is a callable ``run_qc(session, output)``: it reads the raw session f
 ``contraqctor_qc/`` folder under ``output``.
 
 An entry point that fails to load (for example a missing dependency) never stops discovery: it is logged, left
-out of the pipelines, and reported by :func:`broken_pipelines`.
+out of the pipelines, and returned by :func:`find_pipelines` next to the ones that loaded.
 """
 
 import importlib.metadata
@@ -40,8 +40,3 @@ def find_pipelines() -> tuple[dict[str, Pipeline], dict[str, str]]:
 def load_pipelines() -> dict[str, Pipeline]:
     """Returns the installed pipelines that load, by entry point name."""
     return find_pipelines()[0]
-
-
-def broken_pipelines() -> dict[str, str]:
-    """Returns the installed entry points that fail to load, mapped to the error."""
-    return find_pipelines()[1]

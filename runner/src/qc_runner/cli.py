@@ -3,11 +3,14 @@
 ``qc-runner run`` reads the session table, leaves out the sessions already in the cache at ``<output>/cache``, runs
 the pipeline on each remaining one (writing ``<output>/<asset name>/contraqctor_qc/``), and appends the results to
 the cache every ``--batch-size`` sessions and at the end, so an interrupted pass loses at most one batch of cache rows.
-The cache is compacted when a table has more than ``--compact-parts`` parts.
+If a cache append fails the pass stops, and the sessions of that batch (whose results folders were already written)
+are not in the cache, so the next pass runs them again. The cache is compacted when a table has more than
+``--compact-parts`` parts.
 
-Exit codes: 0 when the pass ran, even if sessions failed QC; 1 for a runner failure (unknown pipeline, unreadable
-session table or cache, a cache write that fails, or a batch in which no session could be processed at all);
-2 when no pipelines are installed.
+Exit codes: 0 when the pass ran, even if sessions failed QC or some sessions could not be processed, as long as at
+least one session was processed or none was pending; 1 for a runner failure (unknown pipeline, unreadable session
+table or cache, a cache write that fails, or runner errors with no session processed in the whole pass); 2 when no
+pipelines are installed.
 """
 
 import argparse
@@ -145,6 +148,9 @@ def _run(args: argparse.Namespace) -> int:
         print(error, file=sys.stderr)
         return RUNNER_FAILED
     pending = mounted_sessions(pending_sessions(table, done, retry=args.retry), mounts)
+    unmounted = (set(args.retry) & {row.session_id for row in table}) - {row.session_id for row, _ in pending}
+    if unmounted:
+        logger.warning("Cannot retry session(s) not under any mount: %s.", ", ".join(sorted(unmounted)))
     selected = pending if args.limit is None else pending[: max(args.limit, 0)]
     logger.info(
         "%d sessions pending (%d in the table, %d already processed); processing %d.",
@@ -162,7 +168,6 @@ def _run(args: argparse.Namespace) -> int:
 
     statuses: Counter[str] = Counter()
     runner_errors = 0
-    failing_batch = False
     for start in range(0, len(selected), args.batch_size):
         batch: list[Processed] = []
         for row, path in selected[start : start + args.batch_size]:
@@ -185,12 +190,11 @@ def _run(args: argparse.Namespace) -> int:
             logger.info("%s %s %s", row.session_id, status, _summary(processed))
             batch.append(processed)
         if not batch:
-            failing_batch = True
-            logger.error("No session of a batch could be processed; the runner itself is failing.")
             continue
         try:
             _append(cache, batch)
         except Exception:
+            # The sessions of this batch are left out of the cache, so the next pass runs them again.
             logger.exception("Could not append %d sessions to the cache %s; stopping.", len(batch), cache)
             return RUNNER_FAILED
     try:
@@ -200,7 +204,10 @@ def _run(args: argparse.Namespace) -> int:
         return RUNNER_FAILED
     counts = ", ".join(f"{count} {status}" for status, count in sorted(statuses.items())) or "none"
     logger.info("%d sessions processed (%s); %d runner errors.", statuses.total(), counts, runner_errors)
-    return RUNNER_FAILED if failing_batch else 0
+    if runner_errors and not statuses.total():
+        logger.error("No session could be processed in the whole pass; the runner itself is failing.")
+        return RUNNER_FAILED
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:

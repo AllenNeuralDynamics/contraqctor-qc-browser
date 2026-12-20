@@ -220,7 +220,7 @@ def test_session_that_raises_is_skipped_and_the_pass_continues(run, out, monkeyp
     assert any("1 runner error" in record.getMessage() for record in caplog.records)
 
 
-def test_a_batch_where_every_session_raises_still_finishes_but_exits_nonzero(run, out, monkeypatch):
+def test_a_batch_where_every_session_raises_still_finishes_and_exits_zero(run, out, monkeypatch):
     real = cli.process_session
     attempted = []
 
@@ -232,10 +232,26 @@ def test_a_batch_where_every_session_raises_still_finishes_but_exits_nonzero(run
 
     monkeypatch.setattr(cli, "process_session", broken_first_batch)
 
-    assert run("--batch-size", "2") != 0
+    assert run("--batch-size", "2") == 0
 
     assert attempted == ["s3", "s2", "s1"]
     assert processed_session_ids(out / "cache") == {"s1"}
+
+
+@pytest.mark.parametrize("batch_size", ["1", "2", "3"])
+def test_one_raising_session_among_successful_ones_exits_zero_at_any_batch_size(run, out, monkeypatch, batch_size):
+    real = cli.process_session
+
+    def flaky(row, **kwargs):
+        if row.session_id == "s2":
+            raise OSError("the output bucket is unreachable")
+        return real(row, **kwargs)
+
+    monkeypatch.setattr(cli, "process_session", flaky)
+
+    assert run("--batch-size", batch_size) == 0
+
+    assert processed_session_ids(out / "cache") == {"s1", "s3"}
 
 
 def test_every_session_raising_exits_nonzero_without_writing_the_cache(run, out, monkeypatch):
@@ -247,3 +263,27 @@ def test_every_session_raising_exits_nonzero_without_writing_the_cache(run, out,
     assert run() != 0
 
     assert not (out / "cache").exists()
+
+
+def test_nothing_pending_exits_zero(run, out):
+    assert run() == 0
+
+    assert run() == 0
+
+
+def test_retry_of_an_id_not_in_the_table_is_warned(run, caplog):
+    with caplog.at_level(logging.WARNING, logger="qc_runner"):
+        assert run("--retry", "ghost") == 0
+
+    assert any(record.levelno == logging.WARNING and "ghost" in record.getMessage() for record in caplog.records)
+
+
+def test_retry_of_a_session_without_a_mount_is_warned(table, out, tmp_path, caplog):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    args = ["run", "--pipeline", "writes", "--session-table", str(table), "--output", str(out)]
+    with caplog.at_level(logging.WARNING, logger="qc_runner"):
+        assert main([*args, "--mount", f"s3://other-bucket/={elsewhere}", "--retry", "s2", "--dry-run"]) == 0
+
+    warnings = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+    assert any("s2" in line and "mount" in line for line in warnings)

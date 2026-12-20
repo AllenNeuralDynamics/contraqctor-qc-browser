@@ -105,15 +105,18 @@ def test_broken_entry_point_is_left_out_and_logged(monkeypatch, caplog):
 
     monkeypatch.setattr(importlib.metadata, "entry_points", entry_points)
 
-    found = pipelines.load_pipelines()
+    found, broken = pipelines.find_pipelines()
 
     assert found == {"fake": fake_run_qc}
     assert "broken" in caplog.text and "missing_dependency" in caplog.text
-    assert pipelines.broken_pipelines() == {"broken": "ImportError: no module named 'missing_dependency'"}
+    assert broken == {"broken": "ImportError: no module named 'missing_dependency'"}
 
 
 def test_cli_pipelines_lists_broken_entry_points(monkeypatch, capsys):
+    discoveries = []
+
     def entry_points(*, group=None, **kwargs):
+        discoveries.append(group)
         return [FakeEntryPoint("fake", fake_run_qc), BrokenEntryPoint("broken", None)]
 
     monkeypatch.setattr(importlib.metadata, "entry_points", entry_points)
@@ -123,3 +126,4 @@ def test_cli_pipelines_lists_broken_entry_points(monkeypatch, capsys):
     lines = capsys.readouterr().out.splitlines()
     assert lines[0] == "fake"
     assert lines[1].startswith("broken") and "broken:" in lines[1] and "missing_dependency" in lines[1]
+    assert len(discoveries) == 1, "the entry points are loaded in a single discovery pass"
