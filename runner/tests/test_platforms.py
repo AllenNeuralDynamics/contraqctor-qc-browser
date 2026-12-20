@@ -1,0 +1,237 @@
+"""The platforms config: loading, version rules and the unsupported-version filter of ``qc-runner run``."""
+
+import datetime
+import logging
+from pathlib import Path
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+
+from qc_runner import child
+from qc_runner.cli import main
+from qc_runner.discover import SessionRow, read_session_table
+from qc_runner.platforms import (
+    DEFAULT_CONFIG,
+    PLATFORMS_ENV,
+    ConfigError,
+    filter_supported,
+    load_platforms,
+    minor_of,
+    platform_for,
+    release_of,
+)
+
+UTC = datetime.UTC
+TESTS = Path(__file__).parent
+
+
+@pytest.fixture(autouse=True)
+def fake_pipelines(monkeypatch):
+    monkeypatch.syspath_prepend(str(TESTS))
+    monkeypatch.setenv(child.EXTRA_PIPELINES_ENV, "writes=fake_pipelines:writes_results")
+
+
+# The version counts of the real VR Foraging session table, by full version string.
+REAL_COUNTS = {
+    "0.2.0": 16, "0.3.0": 660, "0.4.0": 1145, "0.5.1": 381, "0.5.2": 1351, "0.6.0": 12, "0.6.0-rc1": 95,
+    "0.6.0-rc13": 3, "0.6.0-rc2": 142, "0.6.1": 414, "0.6.1-rc1": 18, "0.6.1-rc2": 10, "0.6.1-rc3": 43, "0.6.2": 74,
+    "0.6.2-rc1": 36, "0.6.3": 655, "0.6.3-rc1": 1, "0.6.4": 233, "0.6.4-rc1": 14, "0.6.4-rc2": 1, "0.6.5": 124,
+    "0.6.5-rc0": 11, "0.6.7": 535, "0.6.8": 63, "0.6.9": 18, "1.0.0": 146, "1.0.0-rc6": 2, "1.1.0": 258, "1.1.1": 2,
+    "1.1.1-rc2": 6, "1.1.2": 414, "1.2.0": 39, "1.2.0-rc1": 2, "1.2.0-rc2": 4, "1.2.1": 361, "1.2.2": 192,
+    "1.2.2-rc1": 6, "1.2.3": 1, "1.2.4": 35, "1.2.5": 36, "1.2.6": 161, "1.2.7": 180, "1.3.0": 243, "1.3.1": 29,
+    "1.3.2": 182, "1.3.3": 2, "1.3.4": 135, "1.3.6": 321, "1.3.7": 1, "1.4.0": 2,
+}  # fmt: skip
+
+
+def test_the_packaged_config_has_vr_foraging_with_the_brief_rules():
+    platforms = load_platforms(DEFAULT_CONFIG)
+    assert list(platforms) == ["vr-foraging"]
+    vrf = platforms["vr-foraging"]
+    assert vrf.name == "VR Foraging"
+    assert vrf.pipeline == "vr_foraging"
+    assert vrf.version_column == "dataset_version"
+    assert vrf.schedule == "02:00"
+    assert vrf.mounts == {"s3://aind-open-data/": "/mnt/aind-open-data"}
+    assert vrf.cache == "s3://aind-scratch-data/vr-foraging/contraqctor-qc/cache"
+    assert [(str(rule.versions), rule.label, rule.supported) for rule in vrf.rules] == [
+        (">=1.0", "Yes", True),
+        ("<1.0,>=0.6", "Yes, through the v1 contract", True),
+        ("<0.6", "No", False),
+    ]
+    assert vrf.notifications.channel == "teams"
+    assert vrf.notifications.webhook_env == "QC_RUNNER_TEAMS_WEBHOOK_VR_FORAGING"
+
+
+@pytest.mark.parametrize(
+    ("version", "label", "supported"),
+    [
+        ("1.4.0", "Yes", True),
+        ("1.0.0-rc6", "Yes", True),
+        ("0.6.0-rc1", "Yes, through the v1 contract", True),
+        ("0.6.9", "Yes, through the v1 contract", True),
+        ("0.5.2", "No", False),
+        ("0.2.0", "No", False),
+        (None, "Unknown", True),
+        ("not a version", "Unknown", True),
+    ],
+)
+def test_version_rules_match_the_release_part(version, label, supported):
+    vrf = load_platforms(DEFAULT_CONFIG)["vr-foraging"]
+    assert vrf.label(version) == label
+    assert vrf.is_supported(version) is supported
+
+
+def test_the_rules_leave_out_3553_real_sessions():
+    vrf = load_platforms(DEFAULT_CONFIG)["vr-foraging"]
+    unsupported = sum(count for version, count in REAL_COUNTS.items() if not vrf.is_supported(version))
+    assert unsupported == 3553
+    by_minor: dict[str, int] = {}
+    for version, count in REAL_COUNTS.items():
+        by_minor[minor_of(version)] = by_minor.get(minor_of(version), 0) + count
+    assert by_minor == {
+        "0.2": 16, "0.3": 660, "0.4": 1145, "0.5": 1732, "0.6": 2502,
+        "1.0": 148, "1.1": 680, "1.2": 1017, "1.3": 913, "1.4": 2,
+    }  # fmt: skip
+
+
+def test_release_and_minor():
+    assert release_of("0.6.0-rc13") == "0.6.0"
+    assert minor_of("1") == "1.0"
+    assert release_of("x") is None and minor_of(None) is None
+
+
+def _config(tmp_path: Path, body: str) -> Path:
+    path = tmp_path / "platforms.yaml"
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ("platforms: []", "non-empty"),
+        ("platforms:\n  - id: a\n    name: A\n", "missing session_table, pipeline, output"),
+        (
+            "platforms:\n  - {id: a, name: A, session_table: t, pipeline: p, output: o, mount: nope}\n",
+            "mount",
+        ),
+        (
+            "platforms:\n  - {id: a, name: A, session_table: t, pipeline: p, output: o, schedule: '25:00'}\n",
+            "schedule",
+        ),
+        (
+            "platforms:\n  - id: a\n    name: A\n    session_table: t\n    pipeline: p\n    output: o\n"
+            "    supported_versions: [{versions: '>>1', label: x}]\n",
+            "supported_versions[0]",
+        ),
+        (
+            "platforms:\n  - {id: a, name: A, session_table: t, pipeline: p, output: o}\n"
+            "  - {id: a, name: B, session_table: t, pipeline: p, output: o}\n",
+            "listed twice",
+        ),
+    ],
+)
+def test_invalid_configs_are_reported(tmp_path, body, message):
+    with pytest.raises(ConfigError, match=message.replace("[", r"\[").replace("]", r"\]")):
+        load_platforms(_config(tmp_path, body))
+
+
+def test_the_config_comes_from_the_environment(tmp_path, monkeypatch):
+    path = _config(tmp_path, "platforms:\n  - {id: x, name: X, session_table: t, pipeline: p, output: o}\n")
+    monkeypatch.setenv(PLATFORMS_ENV, str(path))
+    assert list(load_platforms()) == ["x"]
+
+
+def test_platform_for_prefers_the_session_table():
+    platforms = load_platforms(DEFAULT_CONFIG)
+    vrf = platforms["vr-foraging"]
+    assert platform_for(platforms, "vr_foraging") is vrf
+    assert platform_for(platforms, "vr_foraging", "elsewhere.parquet") is vrf
+    assert platform_for(platforms, "other") is None
+
+
+def _row(session_id: str, version: str | None) -> SessionRow:
+    return SessionRow(session_id, f"s3://aind-open-data/{session_id}", session_id, None, None, version)
+
+
+def test_filter_supported_splits_rows():
+    vrf = load_platforms(DEFAULT_CONFIG)["vr-foraging"]
+    kept, left_out = filter_supported(vrf, [_row("a", "1.3.2"), _row("b", "0.5.2"), _row("c", None)])
+    assert [row.session_id for row in kept] == ["a", "c"]
+    assert [row.session_id for row in left_out] == ["b"]
+
+
+def _table(path: Path, versions: dict[str, str]) -> Path:
+    rows = [
+        {
+            "session_id": session_id,
+            "date": datetime.datetime(2026, 1, day + 1, tzinfo=UTC),
+            "data_contract_version": "1.2.6",
+            "dataset_version": version,
+            "raw_s3_location": f"s3://aind-open-data/{session_id}",
+        }
+        for day, (session_id, version) in enumerate(versions.items())
+    ]
+    pq.write_table(pa.Table.from_pylist(rows), path)
+    return path
+
+
+def test_read_session_table_keeps_the_version_column(tmp_path):
+    path = _table(tmp_path / "t.parquet", {"a": "1.3.2", "b": " "})
+    rows = {row.session_id: row for row in read_session_table(str(path), "dataset_version")}
+    assert rows["a"].version == "1.3.2"
+    assert rows["b"].version is None
+    assert {row.version for row in read_session_table(str(path))} == {None}
+    with pytest.raises(RuntimeError, match="missing column"):
+        read_session_table(str(path), "nope")
+
+
+@pytest.fixture
+def platform_config(tmp_path):
+    return _config(
+        tmp_path,
+        "platforms:\n"
+        "  - id: test\n    name: Test\n    session_table: t\n    pipeline: writes\n    output: o\n"
+        "    version_column: dataset_version\n"
+        "    supported_versions:\n"
+        "      - {versions: '>=1.0', label: 'Yes', supported: true}\n"
+        "      - {versions: '<1.0', label: 'No', supported: false}\n",
+    )
+
+
+def _dry_run(capsys, *extra: str) -> list[str]:
+    capsys.readouterr()
+    assert main(["run", *extra, "--dry-run"]) == 0
+    return [line.split("\t")[0] for line in capsys.readouterr().out.splitlines()[1:]]
+
+
+def test_run_leaves_out_unsupported_versions(tmp_path, platform_config, capsys, caplog):
+    table = _table(tmp_path / "s.parquet", {"new": "1.3.2", "old": "0.5.2", "rc": "1.0.0-rc6"})
+    common = [
+        "--pipeline", "writes", "--session-table", str(table), "--output", str(tmp_path / "out"),
+        "--mount", f"s3://aind-open-data/={tmp_path / 'raw'}", "--platforms", str(platform_config),
+    ]  # fmt: skip
+    with caplog.at_level(logging.INFO):
+        assert _dry_run(capsys, *common) == ["rc", "new"]
+    assert "Leaving out 1 pending sessions" in caplog.text
+    assert _dry_run(capsys, *common, "--include-unsupported") == ["rc", "old", "new"]
+    assert _dry_run(capsys, *common, "--retry", "old") == ["rc", "new"]
+    assert _dry_run(capsys, *common, "--platform", "test") == ["rc", "new"]
+
+
+def test_run_without_a_platform_runs_everything(tmp_path, capsys):
+    table = _table(tmp_path / "s.parquet", {"new": "1.3.2", "old": "0.5.2"})
+    args = ["--pipeline", "writes", "--session-table", str(table), "--output", str(tmp_path / "out")]
+    args += ["--mount", f"s3://aind-open-data/={tmp_path / 'raw'}"]
+    assert _dry_run(capsys, *args) == ["old", "new"]
+
+
+def test_run_rejects_an_unknown_platform(tmp_path, platform_config, capsys):
+    table = _table(tmp_path / "s.parquet", {"new": "1.3.2"})
+    code = main(
+        ["run", "--pipeline", "writes", "--session-table", str(table), "--output", str(tmp_path / "o")]
+        + ["--platforms", str(platform_config), "--platform", "nope", "--dry-run"]
+    )
+    assert code == 1
+    assert "Unknown platform 'nope'" in capsys.readouterr().err

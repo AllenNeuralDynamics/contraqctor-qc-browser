@@ -1,0 +1,36 @@
+# The platforms the runner and its service know about. `qc-runner run` picks the platform whose `pipeline` is the
+# `--pipeline` it is given (or the one named by `--platform`) and leaves out the sessions whose version is not
+# supported; `qc-runner-service` shows one status page per platform. Point QC_RUNNER_PLATFORMS (or --platforms) at a
+# copy of this file to change it.
+platforms:
+  - id: vr-foraging
+    name: VR Foraging
+    session_table: https://aind-scratch-data.s3.amazonaws.com/vr-foraging/vr-foraging-dataset/session.parquet
+    # module:function called as query(session_table, version_column) -> list[SessionRow].
+    query: qc_runner.discover:read_session_table
+    pipeline: vr_foraging
+    output: s3://aind-scratch-data/vr-foraging/contraqctor-qc
+    mount: s3://aind-open-data/=/mnt/aind-open-data
+    # Nightly run, HH:MM local time of the service (its TZ); leave empty for no nightly run.
+    schedule: "02:00"
+    # Extra `qc-runner run` options for the service's runs.
+    run_args: ["--max-runtime", "20"]
+    # The data contract the pipeline reads with: module:Class with a `version` attribute.
+    contract: aind_behavior_vr_foraging.data_contract.v1:VrForagingDataset
+    version_column: dataset_version
+    # First matching rule wins; the release part of the version is matched (1.0.0-rc6 is 1.0.0).
+    supported_versions:
+      - versions: ">=1.0"
+        label: "Yes"
+        supported: true
+      - versions: ">=0.6,<1.0"
+        label: "Yes, through the v1 contract"
+        supported: true
+      - versions: "<0.6"
+        label: "No"
+        supported: false
+    notifications:
+      channel: teams
+      name: "#vr-foraging-qc"
+      # The Teams Workflows webhook URL is a secret: it is read from this environment variable, never from here.
+      webhook_env: QC_RUNNER_TEAMS_WEBHOOK_VR_FORAGING

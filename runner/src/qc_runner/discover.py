@@ -32,6 +32,8 @@ class SessionRow:
     asset_name: str
     data_contract_version: str | None
     date: datetime.datetime | None
+    version: str | None = None
+    """The acquisition version from the platform's ``version_column``, when the table was read with one."""
 
 
 def _as_path(location: Any) -> Any:
@@ -76,7 +78,7 @@ def _asset_name(raw_s3_location: str) -> str:
     return posixpath.basename(path) if "/" in path else ""
 
 
-def _row(record: dict[str, Any]) -> SessionRow | None:
+def _row(record: dict[str, Any], version_column: str | None = None) -> SessionRow | None:
     """Returns a session row, or None after logging why the record cannot be processed."""
     session_id = record.get("session_id")
     location = record.get("raw_s3_location")
@@ -91,18 +93,22 @@ def _row(record: dict[str, Any]) -> SessionRow | None:
     if not asset_name:
         logger.info("Skipping session %r: raw_s3_location %r names no asset.", session_id, location)
         return None
-    version = record.get("data_contract_version")
+    contract_version = record.get("data_contract_version")
+    version = record.get(version_column) if version_column else None
     return SessionRow(
         session_id=str(session_id),
         raw_s3_location=location,
         asset_name=asset_name,
-        data_contract_version=None if version is None else str(version),
+        data_contract_version=None if contract_version is None else str(contract_version),
         date=_date(record.get("date")),
+        version=None if version is None or not str(version).strip() else str(version).strip(),
     )
 
 
-def read_session_table(url: str) -> list[SessionRow]:
+def read_session_table(url: str, version_column: str | None = None) -> list[SessionRow]:
     """Reads the session table from an ``https://`` or ``s3://`` URL or a local path.
+
+    With ``version_column``, that column is read too (it is then required) and kept as each row's ``version``.
 
     Rows without a ``session_id`` or a ``raw_s3_location`` are dropped, each logged at INFO with its reason and their
     count in one WARNING. Of rows sharing a ``session_id``, only the one with the newest ``date`` is kept.
@@ -113,13 +119,16 @@ def read_session_table(url: str) -> list[SessionRow]:
     try:
         data = _as_path(url).read_bytes()
         parquet = pq.ParquetFile(pa.BufferReader(data))
-        missing = [name for name in REQUIRED_COLUMNS if name not in parquet.schema_arrow.names]
+        columns = list(REQUIRED_COLUMNS)
+        if version_column and version_column not in columns:
+            columns.append(version_column)
+        missing = [name for name in columns if name not in parquet.schema_arrow.names]
         if missing:
             raise ValueError(f"missing column(s) {', '.join(missing)}")
-        records = parquet.read(columns=list(REQUIRED_COLUMNS)).to_pylist()
+        records = parquet.read(columns=columns).to_pylist()
     except Exception as error:
         raise RuntimeError(f"Could not read the session table {url}: {_cause(error)}") from error
-    rows = [row for row in map(_row, records) if row is not None]
+    rows = [row for row in (_row(record, version_column) for record in records) if row is not None]
     dropped = len(records) - len(rows)
     if dropped:
         logger.warning("Dropped %d of %d session table rows that cannot be processed.", dropped, len(records))

@@ -14,6 +14,11 @@ after each session and each batch, and the lock is released at the end. With ``-
 started once that many hours have passed; the pass then appends what it processed, compacts and exits. At the end,
 the sessions that timed out or hit runner errors are listed for ``--retry``.
 
+The platform of the pass is the entry of the platforms config (``--platforms``, else ``$QC_RUNNER_PLATFORMS``, else the
+packaged ``platforms.yaml``) named by ``--platform``, or the one whose pipeline is ``--pipeline``. Its
+``supported_versions`` rules leave out the sessions acquired with a version the pipeline cannot read (read from the
+table's ``version_column``); ``--include-unsupported`` keeps them. A pipeline with no platform runs every session.
+
 Exit codes: 0 when the pass ran (even if sessions failed QC or some sessions could not be processed, as long as at
 least one session was processed or none was pending) or another pass holds the lock; 1 for a runner failure (unknown
 pipeline, unreadable session table or cache, an output that cannot be written, a cache write that fails,
@@ -42,6 +47,7 @@ from qc_runner.discover import (
 )
 from qc_runner.lock import LockLost, RunLock, probe, store_for
 from qc_runner.pipelines import ENTRY_POINT_GROUP, Pipeline, find_pipelines
+from qc_runner.platforms import ConfigError, Platform, filter_supported, load_platforms, platform_for
 from qc_runner.process import Processed, process_session
 
 logger = logging.getLogger(__name__)
@@ -118,6 +124,15 @@ def _parser() -> argparse.ArgumentParser:
         "--compact-parts", type=int, default=50, help="compact the cache when a table has more parts (default 50)"
     )
     run.add_argument("--dry-run", action="store_true", help="print the pending sessions and exit")
+    run.add_argument(
+        "--platforms", metavar="YAML", help="platforms config (default: $QC_RUNNER_PLATFORMS or the packaged one)"
+    )
+    run.add_argument("--platform", help="id of the platform in the config (default: the one with this --pipeline)")
+    run.add_argument(
+        "--include-unsupported",
+        action="store_true",
+        help="also run the sessions acquired with a version the platform's pipeline does not support",
+    )
     return parser
 
 
@@ -180,14 +195,56 @@ def _compact_if_needed(cache: str, limit: int) -> None:
         compact_cache(cache)
 
 
-def _selection(args: argparse.Namespace, table: list[SessionRow], cache: str) -> list[tuple[SessionRow, Path]] | int:
+def _platform(args: argparse.Namespace) -> Platform | None | int:
+    """The platform of the pass (None when the pipeline has none), or an exit code after reporting a config error."""
+    try:
+        platforms = load_platforms(args.platforms)
+    except ConfigError as error:
+        if args.platforms or args.platform:
+            print(error, file=sys.stderr)
+            return RUNNER_FAILED
+        logger.warning("%s; running every session.", error)
+        return None
+    if args.platform:
+        if args.platform not in platforms:
+            print(f"Unknown platform '{args.platform}'. Configured platforms: {', '.join(platforms)}.", file=sys.stderr)
+            return RUNNER_FAILED
+        return platforms[args.platform]
+    return platform_for(platforms, args.pipeline, args.session_table)
+
+
+def _supported(args: argparse.Namespace, platform: Platform | None, rows: list[SessionRow]) -> list[SessionRow]:
+    """Leaves out the sessions with an unsupported version, unless ``--include-unsupported``."""
+    if platform is None or args.include_unsupported or not platform.version_column:
+        return rows
+    kept, left_out = filter_supported(platform, rows)
+    if left_out:
+        versions = sorted({row.version or "-" for row in left_out})
+        logger.info(
+            "Leaving out %d pending sessions acquired with a version %s does not support (%s); "
+            "--include-unsupported runs them.",
+            len(left_out),
+            platform.name,
+            ", ".join(versions),
+        )
+        retried = sorted(set(args.retry) & {row.session_id for row in left_out})
+        if retried:
+            logger.warning("Not retrying session(s) with an unsupported version: %s.", ", ".join(retried))
+    return kept
+
+
+def _selection(
+    args: argparse.Namespace, table: list[SessionRow], cache: str, platform: Platform | None = None
+) -> list[tuple[SessionRow, Path]] | int:
     """The sessions to process (pending ones under a mount, newest first, up to ``--limit``), or an exit code."""
     try:
         done = processed_session_ids(cache)
     except RuntimeError as error:
         print(error, file=sys.stderr)
         return RUNNER_FAILED
-    pending = mounted_sessions(pending_sessions(table, done, retry=args.retry), dict(args.mount))
+    pending = mounted_sessions(
+        _supported(args, platform, pending_sessions(table, done, retry=args.retry)), dict(args.mount)
+    )
     unmounted = (set(args.retry) & {row.session_id for row in table}) - {row.session_id for row, _ in pending}
     if unmounted:
         logger.warning("Cannot retry session(s) not under any mount: %s.", ", ".join(sorted(unmounted)))
@@ -211,14 +268,22 @@ def _run(args: argparse.Namespace) -> int:
     pipeline = _select(args.pipeline)
     if isinstance(pipeline, int):
         return pipeline
+    platform = _platform(args)
+    if isinstance(platform, int):
+        return platform
+    if platform is not None:
+        logger.info("Platform %s (%s).", platform.id, platform.name)
     cache = args.output.rstrip("/\\") + "/cache"
     try:
-        table = read_session_table(args.session_table)
+        if platform is None:
+            table = read_session_table(args.session_table)
+        else:
+            table = platform.read_sessions(args.session_table, with_version=not args.include_unsupported)
     except RuntimeError as error:
         print(error, file=sys.stderr)
         return RUNNER_FAILED
     if args.dry_run:
-        selected = _selection(args, table, cache)
+        selected = _selection(args, table, cache, platform)
         return selected if isinstance(selected, int) else 0
 
     store = store_for(cache)
@@ -240,7 +305,7 @@ def _run(args: argparse.Namespace) -> int:
         return RUNNER_FAILED
     try:
         # The pending sessions are read under the lock, after any earlier pass has finished appending.
-        selected = _selection(args, table, cache)
+        selected = _selection(args, table, cache, platform)
         if isinstance(selected, int):
             return selected
         return _pass(args, selected, cache, lock)
