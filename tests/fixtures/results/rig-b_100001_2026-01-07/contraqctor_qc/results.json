@@ -1,0 +1,258 @@
+{
+  "format_version": 1,
+  "created": "2026-01-07T16:00:00.000000Z",
+  "contraqctor_version": "0.6.1",
+  "contract": {
+    "name": "ExampleDataset",
+    "version": "1.1.0"
+  },
+  "session": {
+    "aind_behavior_services_pkg_version": "0.13.9",
+    "version": "0.13.9",
+    "experiment": "Example",
+    "experimenter": [
+      "Synthetic Operator"
+    ],
+    "date": "2026-01-07T14:45:00Z",
+    "session_name": "100001_20260107T144500Z",
+    "subject": "100001",
+    "notes": null,
+    "commit_hash": null,
+    "allow_dirty_repo": false,
+    "skip_hardware_validation": false
+  },
+  "rig": {
+    "version": "1.0.0",
+    "computer_name": "RIG-B-PC",
+    "rig_name": "rig-b"
+  },
+  "summary": {
+    "passed": 5,
+    "failed": 2,
+    "warning": 0,
+    "skipped": 0,
+    "error": 1
+  },
+  "results": [
+    {
+      "group": "Behavior",
+      "suite": "example.qc.EventsQc",
+      "test": "test_clock_drift",
+      "stream": {
+        "path": [
+          "events"
+        ],
+        "instance": []
+      },
+      "status": "passed",
+      "message": "Clock drift is nominal.",
+      "description": "Clock drift is small.",
+      "metrics": {
+        "drift_ms": 4.2
+      },
+      "metric_specs": {},
+      "tables": {},
+      "artifacts": [],
+      "data": null,
+      "error": null,
+      "key": "EventsQc.test_clock_drift @ events"
+    },
+    {
+      "group": "Behavior",
+      "suite": "example.qc.EventsQc",
+      "test": "test_event_plot",
+      "stream": {
+        "path": [
+          "events"
+        ],
+        "instance": []
+      },
+      "status": "passed",
+      "message": "Plot created.",
+      "description": "Plot of the event times.",
+      "metrics": {},
+      "metric_specs": {},
+      "tables": {},
+      "artifacts": [
+        {
+          "name": "asset",
+          "codec": "matplotlib-png",
+          "media_type": "image/png",
+          "path": "assets/Behavior.test_event_plot.asset.png"
+        }
+      ],
+      "data": null,
+      "error": null,
+      "key": "EventsQc.test_event_plot @ events"
+    },
+    {
+      "group": "Behavior",
+      "suite": "example.qc.EventsQc",
+      "test": "test_event_rate",
+      "stream": {
+        "path": [
+          "events"
+        ],
+        "instance": []
+      },
+      "status": "passed",
+      "message": "Event rate is nominal.",
+      "description": "The event rate is within the expected range.",
+      "metrics": {
+        "rate_hz": 30.0,
+        "n_events": 900
+      },
+      "metric_specs": {
+        "rate_hz": {
+          "unit": "Hz",
+          "min": 25.0,
+          "max": 35.0
+        }
+      },
+      "tables": {},
+      "artifacts": [],
+      "data": null,
+      "error": null,
+      "key": "EventsQc.test_event_rate @ events"
+    },
+    {
+      "group": "Behavior",
+      "suite": "example.qc.EventsQc",
+      "test": "test_parse_events",
+      "stream": {
+        "path": [
+          "events"
+        ],
+        "instance": []
+      },
+      "status": "error",
+      "message": "Error during test execution: Unexpected event type 'foo'.",
+      "description": "Every event can be parsed.",
+      "metrics": {},
+      "metric_specs": {},
+      "tables": {},
+      "artifacts": [],
+      "data": null,
+      "error": {
+        "type": "ValueError",
+        "message": "Unexpected event type 'foo'.",
+        "traceback": "Traceback (most recent call last):\n  File \"base.py\", line 1012, in run_test\n    result = test_method()\n  File \"generate_contraqctor_qc_example.py\", line 97, in test_parse_events\n    raise ValueError(\"Unexpected event type 'foo'.\")\nValueError: Unexpected event type 'foo'.\n"
+      },
+      "key": "EventsQc.test_parse_events @ events"
+    },
+    {
+      "group": "Behavior",
+      "suite": "example.qc.EventsQc",
+      "test": "test_register_errors",
+      "stream": {
+        "path": [
+          "events"
+        ],
+        "instance": []
+      },
+      "status": "failed",
+      "message": "Some requests got no response.",
+      "description": "Every request got a response.",
+      "metrics": {},
+      "metric_specs": {},
+      "tables": {
+        "register_errors": [
+          {
+            "register": "Motor2MoveAbsolute",
+            "requests": 3,
+            "responses": 1
+          },
+          {
+            "register": "OutputSet",
+            "requests": 2,
+            "responses": 0
+          }
+        ]
+      },
+      "artifacts": [],
+      "data": null,
+      "error": null,
+      "key": "EventsQc.test_register_errors @ events"
+    },
+    {
+      "group": "Cameras",
+      "suite": "example.qc.CameraQc",
+      "test": "test_frame_rate",
+      "stream": {
+        "path": [
+          "cameras"
+        ],
+        "instance": [
+          "FaceCamera"
+        ]
+      },
+      "status": "passed",
+      "message": "Frame rate is nominal.",
+      "description": "The camera frame rate is within the expected range.",
+      "metrics": {
+        "frame_rate_hz": 60.0
+      },
+      "metric_specs": {
+        "frame_rate_hz": {
+          "unit": "Hz",
+          "min": 59.0,
+          "max": 61.0
+        }
+      },
+      "tables": {},
+      "artifacts": [],
+      "data": null,
+      "error": null,
+      "key": "CameraQc.test_frame_rate @ cameras[*]"
+    },
+    {
+      "group": "Cameras",
+      "suite": "example.qc.CameraQc",
+      "test": "test_frame_rate",
+      "stream": {
+        "path": [
+          "cameras"
+        ],
+        "instance": [
+          "SideCamera"
+        ]
+      },
+      "status": "passed",
+      "message": "Frame rate is nominal.",
+      "description": "The camera frame rate is within the expected range.",
+      "metrics": {
+        "frame_rate_hz": 60.0
+      },
+      "metric_specs": {
+        "frame_rate_hz": {
+          "unit": "Hz",
+          "min": 59.0,
+          "max": 61.0
+        }
+      },
+      "tables": {},
+      "artifacts": [],
+      "data": null,
+      "error": null,
+      "key": "CameraQc.test_frame_rate @ cameras[*]"
+    },
+    {
+      "group": "Session",
+      "suite": "example.qc.SessionQc",
+      "test": "test_session_duration",
+      "stream": null,
+      "status": "failed",
+      "message": "Session lasted 412 s, below 1800 s.",
+      "description": "The session lasted long enough.",
+      "metrics": {
+        "duration_s": 3600.0
+      },
+      "metric_specs": {},
+      "tables": {},
+      "artifacts": [],
+      "data": null,
+      "error": null,
+      "key": "SessionQc.test_session_duration @ Session"
+    }
+  ]
+}

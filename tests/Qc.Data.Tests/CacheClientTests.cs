@@ -138,6 +138,42 @@ public class CacheClientTests
     }
 
     [Fact]
+    public async Task FacetsSortsTheValuesOfEachFacet()
+    {
+        var (client, _, _) = Create(sql => sql == CacheSql.Facets()
+            ?
+            [
+                new() { ["facet"] = "rig", ["value"] = "rig-b" },
+                new() { ["facet"] = "subject", ["value"] = "100002" },
+                new() { ["facet"] = "rig", ["value"] = "rig-a" },
+                new() { ["facet"] = "contract", ["value"] = "1.1.0" },
+                new() { ["facet"] = "subject", ["value"] = "100001" },
+                new() { ["facet"] = "contract", ["value"] = "1.0.0" },
+                new() { ["facet"] = "other", ["value"] = "x" },
+            ]
+            : []);
+
+        var facets = await client.FacetsAsync();
+
+        Assert.Equal(["rig-a", "rig-b"], facets.Rigs);
+        Assert.Equal(["100001", "100002"], facets.Subjects);
+        Assert.Equal(["1.0.0", "1.1.0"], facets.ContractVersions);
+    }
+
+    [Fact]
+    public async Task AMissingCacheHasNoFacets()
+    {
+        var (client, _, engine) = Create(withManifest: false);
+
+        var facets = await client.FacetsAsync();
+
+        Assert.Empty(facets.Rigs);
+        Assert.Empty(facets.Subjects);
+        Assert.Empty(facets.ContractVersions);
+        Assert.Empty(engine.Queries);
+    }
+
+    [Fact]
     public async Task CreatesTheViewsOnlyOnce()
     {
         var (client, http, engine) = Create();

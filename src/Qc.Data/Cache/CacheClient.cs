@@ -89,6 +89,21 @@ public sealed class CacheClient
             Text(r, "subject_id"))).ToList();
     }
 
+    /// <summary>The rigs, subjects and contract versions of the latest sessions; empty without a cache.</summary>
+    public async Task<SessionFacets> FacetsAsync(CancellationToken ct = default)
+    {
+        if (!await EnsureLoadedAsync(ct)) return SessionFacets.Empty;
+        var rows = await engine.QueryAsync(CacheSql.Facets(), ct);
+        List<string> Values(string facet) => rows
+            .Where(r => Text(r, "facet") == facet)
+            .Select(r => Text(r, "value"))
+            .OfType<string>()
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ToList();
+        return new SessionFacets(Values("rig"), Values("subject"), Values("contract"));
+    }
+
     /// <summary>
     /// The results of the latest run of each session, as matrix input; empty without a cache.
     /// Rows with a status this reader does not know are left out with a warning.

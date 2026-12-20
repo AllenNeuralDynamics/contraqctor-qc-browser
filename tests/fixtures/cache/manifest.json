@@ -1,0 +1,16 @@
+{
+  "format_version": 1,
+  "tables": {
+    "sessions": [
+      "sessions/part-20261220T014012911488Z-954abee6.parquet"
+    ],
+    "results": [
+      "results/part-20261220T014012911488Z-954abee6.parquet"
+    ],
+    "metrics": [
+      "metrics/part-20261220T014012911488Z-954abee6.parquet"
+    ]
+  },
+  "updated": "2026-12-20T01:40:12.972938+00:00",
+  "retired": []
+}

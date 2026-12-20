@@ -23,6 +23,7 @@ builder.Services.AddSingleton(sp => DataRootOptions.Resolve(
     builder.Configuration["DataRoot"]));
 var dataHttp = new HttpClient();
 builder.Services.AddSingleton<DuckDbEngine>();
+builder.Services.AddSingleton<AppState>();
 builder.Services.AddSingleton<IQueryEngine>(sp => sp.GetRequiredService<DuckDbEngine>());
 builder.Services.AddSingleton(sp => new CacheClient(
     dataHttp,

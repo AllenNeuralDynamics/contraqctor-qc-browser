@@ -1,0 +1,16 @@
+@page "/test"
+@inject Qc.App.Services.AppState State
+
+@* A placeholder until the test page is built (plan Task 5); the matrix links here. *@
+<PageTitle>contraqctor QC/test</PageTitle>
+
+<div class="stub">
+    <p class="crumbs"><a href="@State.Link("")">matrix</a> / test</p>
+    <h1>@(Key ?? "no test")</h1>
+    <p class="hint">The test page is not built yet.</p>
+</div>
+
+@code {
+    /// <summary>The result key.</summary>
+    [SupplyParameterFromQuery(Name = "key")] public string? Key { get; set; }
+}

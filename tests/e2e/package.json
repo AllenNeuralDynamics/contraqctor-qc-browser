@@ -1,0 +1,13 @@
+{
+  "name": "contraqctor-qc-browser-e2e",
+  "private": true,
+  "type": "module",
+  "description": "Browser tests for the QC browser. They run the published app against the synthetic fixtures in tests/fixtures, so they need no network.",
+  "scripts": {
+    "test": "node run.mjs",
+    "browsers": "playwright-core install chromium"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.49.0"
+  }
+}

@@ -122,6 +122,15 @@ public static class CacheSql
         "SELECT session_id, instance, name, \"value\", unit, \"min\", \"max\" FROM metrics"
         + $" WHERE \"key\" = {Literal(key)} AND {InSessions(sessionIds)} ORDER BY session_id, instance, name";
 
+    /// <summary>
+    /// The distinct rig names, subject ids and contract versions of the latest sessions, one per row,
+    /// with the columns <c>facet</c> (<c>rig</c>, <c>subject</c> or <c>contract</c>) and <c>value</c>.
+    /// </summary>
+    public static string Facets() =>
+        "SELECT 'rig' AS facet, rig_name AS \"value\" FROM sessions WHERE rig_name IS NOT NULL"
+        + " UNION SELECT 'subject', subject_id FROM sessions WHERE subject_id IS NOT NULL"
+        + " UNION SELECT 'contract', contract_version FROM sessions WHERE contract_version IS NOT NULL";
+
     /// <summary>A SQL string literal: the text in single quotes, with single quotes doubled.</summary>
     public static string Literal(string value) => "'" + value.Replace("'", "''", StringComparison.Ordinal) + "'";
 

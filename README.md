@@ -23,5 +23,18 @@ node scripts/vendor-duckdb.mjs          # DuckDB-WASM into src/Qc.App/wwwroot/li
 dotnet run --project src/Qc.App          # http://localhost:5113
 ```
 
+Add `?root=<address>` to the page address to read another data root, for example a local folder served with
+`node scripts/serve-published.mjs <folder> 8081 --data --cors` and opened with `?root=http://127.0.0.1:8081/`.
+
+The browser tests (`tests/e2e`, Playwright, Node 22) publish the app and run it against the synthetic fixtures in
+`tests/fixtures` (three sessions on two rigs, made by `tests/fixtures/make-fixtures.py`; never commit real session
+results there, they can hold people's names):
+
+```
+cd tests/e2e && npm ci && npx playwright-core install chromium
+npm test
+uv run tests/fixtures/make-fixtures.py   # rebuild the fixtures
+```
+
 Every push to `main` publishes the app to GitHub Pages
 (<https://allenneuraldynamics.github.io/contraqctor-qc-browser/>) through `.github/workflows/pages.yml`.

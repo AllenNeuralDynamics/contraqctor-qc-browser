@@ -1,0 +1,23 @@
+@page "/session/{SessionId}"
+@inject Qc.App.Services.AppState State
+
+@* A placeholder until the session page is built (plan Task 5); the matrix links here. *@
+<PageTitle>contraqctor QC/@SessionId</PageTitle>
+
+<div class="stub">
+    <p class="crumbs"><a href="@State.Link("")">matrix</a> / session</p>
+    <h1>@SessionId</h1>
+    @if (!string.IsNullOrEmpty(Key))
+    {
+        <p>Result <code>@Key</code></p>
+    }
+    <p class="hint">The session page is not built yet.</p>
+</div>
+
+@code {
+    /// <summary>The session id.</summary>
+    [Parameter] public string SessionId { get; set; } = "";
+
+    /// <summary>The result key to show, if any.</summary>
+    [SupplyParameterFromQuery(Name = "key")] public string? Key { get; set; }
+}

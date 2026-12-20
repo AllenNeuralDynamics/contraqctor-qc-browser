@@ -32,3 +32,13 @@ public sealed record MetricPoint(
     string? Unit,
     double? Min,
     double? Max);
+
+/// <summary>The values the session filters can take, each sorted (ordinal).</summary>
+public sealed record SessionFacets(
+    IReadOnlyList<string> Rigs,
+    IReadOnlyList<string> Subjects,
+    IReadOnlyList<string> ContractVersions)
+{
+    /// <summary>No values (no cache).</summary>
+    public static SessionFacets Empty { get; } = new([], [], []);
+}

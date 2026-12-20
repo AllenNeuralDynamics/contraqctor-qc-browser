@@ -1,8 +1,186 @@
 @page "/"
+@implements IDisposable
+@using Qc.Core.Cache
+@using Qc.Core.Matrix
+@using Qc.Core.View
+@using Qc.App.Components
+@inject Qc.Data.Cache.CacheClient Cache
 @inject Qc.Data.DataRootOptions Data
+@inject Qc.App.Services.AppState State
 
-<PageTitle>contraqctor QC</PageTitle>
+<PageTitle>contraqctor QC/matrix</PageTitle>
 
-<h1>contraqctor QC</h1>
-<p>Shows contraqctor QC results across sessions: which tests fail, and in which sessions.</p>
-<p class="hint">Data root: <code>@Data.Root</code></p>
+<div class="matrix-page">
+    <div class="pagehead">
+        <h1>qc across sessions</h1>
+        @if (matrix is not null)
+        {
+            <span class="count">@Summary()</span>
+        }
+    </div>
+
+    @if (stage == Stage.NoCache)
+    {
+        <div class="panel empty-panel">
+            <p class="empty">No QC results yet.</p>
+            <p class="hint">There is no cache at <code>@Cache.ManifestUri</code>. It is written by contraqctor's <code>build_cache</code>.</p>
+        </div>
+    }
+    else if (stage == Stage.Failed)
+    {
+        <p class="msg error">@error</p>
+        <p class="hint">Data root: <code>@Data.Root</code></p>
+    }
+    else
+    {
+        <FilterBar Query="query" Facets="facets" OnChange="q => State.Show(q)" />
+
+        <section class="panel matrix-panel">
+            <div class="panelbar">
+                <span class="legend" aria-label="legend">
+                    <span class="s-passed">✔ passed</span>
+                    <span class="s-warning">⚠ warning</span>
+                    <span class="s-failed">✖ failed</span>
+                    <span class="s-error">‼ error</span>
+                    <span class="s-skipped">○ skipped</span>
+                    <span class="s-none">– not in session</span>
+                    <span><span class="badge">2</span> instances</span>
+                </span>
+                <span class="spacer"></span>
+                <span class="pager">
+                    <button type="button" class="btn newer" disabled="@(query.Page == 0 || stage == Stage.Loading)"
+                            @onclick="() => State.Show(query with { Page = query.Page - 1 })">‹ newer</button>
+                    <span class="range">@Range()</span>
+                    <button type="button" class="btn older" disabled="@(!hasOlder || stage == Stage.Loading)"
+                            @onclick="() => State.Show(query with { Page = query.Page + 1 })">older ›</button>
+                </span>
+            </div>
+
+            @if (stage == Stage.Loading && matrix is null)
+            {
+                <p class="empty loading">@loadingText</p>
+            }
+            else if (matrix is null || matrix.Columns.Count == 0)
+            {
+                <p class="empty">No sessions match these filters.</p>
+            }
+            else if (groups.Count == 0)
+            {
+                <p class="empty">No failing checks in these sessions.</p>
+            }
+            else
+            {
+                <div class="@(stage == Stage.Loading ? "stale" : null)">
+                    <MatrixView Matrix="matrix" Groups="groups" Results="results" Query="query"
+                                OnToggleGroup="ToggleGroup" OnToggleKey="ToggleKey" />
+                </div>
+            }
+        </section>
+    }
+</div>
+
+@code {
+    private enum Stage { Loading, Ready, NoCache, Failed }
+
+    private Stage stage = Stage.Loading;
+    private string loadingText = "loading the QC cache…";
+    private string? error;
+    private MatrixQuery query = MatrixQuery.Default;
+    private MatrixQuery? loadedQuery;
+    private SessionFacets facets = SessionFacets.Empty;
+    private Matrix? matrix;
+    private ILookup<(string SessionId, string Key), ResultCellInput> results = Array.Empty<ResultCellInput>().ToLookup(r => (r.SessionId, r.Key));
+    private IReadOnlyList<VisibleGroup> groups = [];
+    private bool hasOlder;
+    private bool cacheLoaded;
+    private int loadId;
+
+    protected override async Task OnInitializedAsync()
+    {
+        State.Changed += OnAddressChanged;
+        await LoadAsync();
+    }
+
+    private void OnAddressChanged()
+    {
+        if (State.AtHome) InvokeAsync(LoadAsync);
+    }
+
+    private async Task LoadAsync()
+    {
+        query = State.Query;
+        if (stage is Stage.NoCache or Stage.Failed) return;
+        if (loadedQuery is not null && loadedQuery.SameSessions(query))
+        {
+            Arrange();
+            StateHasChanged();
+            return;
+        }
+
+        var id = ++loadId;
+        stage = Stage.Loading;
+        StateHasChanged();
+        try
+        {
+            if (!cacheLoaded)
+            {
+                var manifest = await Cache.LoadAsync();
+                cacheLoaded = true;
+                if (manifest is null)
+                {
+                    stage = Stage.NoCache;
+                    return;
+                }
+                facets = await Cache.FacetsAsync();
+            }
+
+            loadingText = "reading sessions…";
+            var page = await Cache.SessionsAsync(query.ToFilter(Qc.App.Services.AppState.Zone));
+            var columns = page.Take(MatrixQuery.PageSize).ToList();
+            var cells = columns.Count == 0 ? [] : await Cache.ResultsAsync(columns.Select(c => c.SessionId).ToList());
+            if (id != loadId) return;
+
+            hasOlder = page.Count > MatrixQuery.PageSize;
+            matrix = MatrixBuilder.Build(columns, cells, expandInstances: true);
+            results = cells.ToLookup(r => (r.SessionId, r.Key));
+            loadedQuery = query;
+            Arrange();
+            stage = Stage.Ready;
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            if (id != loadId) return;
+            error = e.Message;
+            stage = Stage.Failed;
+        }
+        finally
+        {
+            if (id == loadId) StateHasChanged();
+        }
+    }
+
+    private void Arrange() =>
+        groups = matrix is null ? [] : MatrixDisplay.Visible(matrix, query.Expanded, query.OnlyFailing);
+
+    private void ToggleGroup(string streamPath) =>
+        State.Show(query with { Collapsed = MatrixQuery.Toggle(query.Collapsed, streamPath) }, replace: true);
+
+    private void ToggleKey(string key) =>
+        State.Show(query with { Expanded = MatrixQuery.Toggle(query.Expanded, key) }, replace: true);
+
+    private string Summary()
+    {
+        var checks = matrix!.Groups.Sum(g => g.Rows.Count(r => r.Instance is null));
+        var failing = matrix.Groups.SelectMany(g => g.Rows).Count(r => r.Instance is null && MatrixDisplay.IsFailing(r));
+        return $"{matrix.Columns.Count} {(matrix.Columns.Count == 1 ? "session" : "sessions")} · {checks} checks · {failing} failing somewhere";
+    }
+
+    private string Range()
+    {
+        if (matrix is null || matrix.Columns.Count == 0) return "no sessions";
+        var first = query.Page * MatrixQuery.PageSize + 1;
+        return $"sessions {first}–{first + matrix.Columns.Count - 1}";
+    }
+
+    public void Dispose() => State.Changed -= OnAddressChanged;
+}

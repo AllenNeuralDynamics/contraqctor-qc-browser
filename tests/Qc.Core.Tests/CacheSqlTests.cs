@@ -171,6 +171,16 @@ public class CacheSqlTests
     }
 
     [Fact]
+    public void FacetsListsTheRigsSubjectsAndContractVersionsOfTheLatestSessions()
+    {
+        Assert.Equal(
+            "SELECT 'rig' AS facet, rig_name AS \"value\" FROM sessions WHERE rig_name IS NOT NULL"
+            + " UNION SELECT 'subject', subject_id FROM sessions WHERE subject_id IS NOT NULL"
+            + " UNION SELECT 'contract', contract_version FROM sessions WHERE contract_version IS NOT NULL",
+            CacheSql.Facets());
+    }
+
+    [Fact]
     public void LiteralDoublesSingleQuotes()
     {
         Assert.Equal("'it''s'''", CacheSql.Literal("it's'"));

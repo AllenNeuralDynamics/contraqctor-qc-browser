@@ -1,0 +1,104 @@
+@using System.Globalization
+@using Qc.Core.Cache
+@using Qc.Core.View
+
+@* The session filters of the cross-session page. Every change goes to OnChange as a new query, back on the first page. *@
+<div class="filters" role="search" aria-label="filter sessions">
+    <label class="f">
+        <span class="f-name">from</span>
+        <input type="date" class="from" value="@Day(Query.From)" @onchange="e => Set(Query with { From = ParseDay(e.Value) })" />
+    </label>
+    <label class="f">
+        <span class="f-name">to</span>
+        <input type="date" class="to" value="@Day(Query.To)" @onchange="e => Set(Query with { To = ParseDay(e.Value) })" />
+    </label>
+
+    <div class="f rigs" role="group" aria-label="rigs">
+        <span class="f-name">rig</span>
+        @foreach (var rig in Facets.Rigs.Union(Query.Rigs, StringComparer.Ordinal))
+        {
+            var on = Query.Rigs.Contains(rig, StringComparer.Ordinal);
+            <button type="button" class="opt" aria-pressed="@(on ? "true" : "false")"
+                    @onclick="() => Set(Query with { Rigs = MatrixQuery.Toggle(Query.Rigs, rig) })">@rig</button>
+        }
+        @if (Facets.Rigs.Count == 0 && Query.Rigs.Count == 0)
+        {
+            <span class="none">none</span>
+        }
+    </div>
+
+    <div class="f subjects">
+        <span class="f-name">subject</span>
+        @foreach (var subject in Query.Subjects)
+        {
+            <button type="button" class="opt" aria-pressed="true" title="remove @subject"
+                    @onclick="() => Set(Query with { Subjects = MatrixQuery.Toggle(Query.Subjects, subject) })">@subject ×</button>
+        }
+        <input class="subject" list="subject-list" placeholder="@(Query.Subjects.Count == 0 ? "any" : "add")" size="8"
+               aria-label="add a subject" @bind="newSubject" @bind:after="AddSubject" />
+        <datalist id="subject-list">
+            @foreach (var subject in Facets.Subjects.Except(Query.Subjects, StringComparer.Ordinal))
+            {
+                <option value="@subject"></option>
+            }
+        </datalist>
+    </div>
+
+    <label class="f">
+        <span class="f-name">contract</span>
+        <select class="contract" @onchange="e => Set(Query with { Contract = e.Value as string is { Length: > 0 } v ? v : null })">
+            <option value="" selected="@(Query.Contract is null)">any</option>
+            @foreach (var version in Facets.ContractVersions.Union(Query.Contract is { } c ? [c] : [], StringComparer.Ordinal))
+            {
+                <option value="@version" selected="@(version == Query.Contract)">@version</option>
+            }
+        </select>
+    </label>
+
+    <label class="f check">
+        <input type="checkbox" class="failing" checked="@Query.OnlyFailing"
+               @onchange="e => OnChange.InvokeAsync(Query with { OnlyFailing = e.Value is true })" />
+        only rows with failures
+    </label>
+
+    <span class="spacer"></span>
+    @if (Filtered)
+    {
+        <button type="button" class="linkish clear" @onclick="Clear">clear filters</button>
+    }
+</div>
+
+@code {
+    /// <summary>The view shown.</summary>
+    [Parameter, EditorRequired] public MatrixQuery Query { get; set; } = MatrixQuery.Default;
+
+    /// <summary>The values the filters can take.</summary>
+    [Parameter] public SessionFacets Facets { get; set; } = SessionFacets.Empty;
+
+    /// <summary>Receives the changed view.</summary>
+    [Parameter] public EventCallback<MatrixQuery> OnChange { get; set; }
+
+    private bool Filtered =>
+        Query.From is not null || Query.To is not null || Query.Rigs.Count > 0 || Query.Subjects.Count > 0
+        || Query.Contract is not null || Query.OnlyFailing;
+
+    private Task Set(MatrixQuery query) => OnChange.InvokeAsync(query with { Page = 0 });
+
+    private Task Clear() => Set(Query with { From = null, To = null, Rigs = [], Subjects = [], Contract = null, OnlyFailing = false });
+
+    private string newSubject = "";
+
+    private Task AddSubject()
+    {
+        var subject = newSubject.Trim();
+        newSubject = "";
+        return subject.Length > 0 && !Query.Subjects.Contains(subject, StringComparer.Ordinal)
+            ? Set(Query with { Subjects = [.. Query.Subjects, subject] })
+            : Task.CompletedTask;
+    }
+
+    private static string Day(DateOnly? day) => day?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "";
+
+    private static DateOnly? ParseDay(object? value) =>
+        DateOnly.TryParseExact(value as string, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day) ? day : null;
+}

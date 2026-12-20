@@ -1,10 +1,21 @@
 @inherits LayoutComponentBase
+@inject Qc.Data.DataRootOptions Data
 
 <header class="top">
-    <a class="wordmark" href="" title="contraqctor QC">contraqctor QC<span class="slash">/</span></a>
+    <a class="wordmark" href="@State.Link("")" title="contraqctor QC">contraqctor QC<span class="slash">/</span></a>
+    <nav>
+        <NavLink href="@State.Link("")" Match="NavLinkMatch.All">matrix</NavLink>
+    </nav>
     <span class="spacer"></span>
+    <span class="loadstate" title="where the QC results are read from (?root= in the address to change it)">@Data.Root</span>
 </header>
 
 <main>
     @Body
 </main>
+
+<div id="cell-tip" class="tip" role="tooltip" hidden></div>
+
+@code {
+    [Inject] private Qc.App.Services.AppState State { get; set; } = default!;
+}

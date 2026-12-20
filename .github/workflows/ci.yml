@@ -21,7 +21,7 @@ jobs:
       - run: dotnet test QcBrowser.slnx --no-build
 
   published:
-    name: publish (trimmed build)
+    name: browser tests (published, trimmed build)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -31,6 +31,18 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: tests/e2e/package-lock.json
       - run: node scripts/vendor-duckdb.mjs
       - run: dotnet publish src/Qc.App -c Release -o publish
+      - name: Install the browser
+        working-directory: tests/e2e
+        run: |
+          npm ci
+          npx playwright-core install --with-deps chromium
+      - name: Serve the published site with the fixtures and test it
+        working-directory: tests/e2e
+        env:
+          E2E_NO_PUBLISH: '1'
+        run: npm test
       - run: node scripts/prepare-pages.mjs publish/wwwroot "/contraqctor-qc-browser/"
