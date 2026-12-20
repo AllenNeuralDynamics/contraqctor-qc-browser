@@ -3,7 +3,6 @@
 @using Qc.Core.Insights
 @using Qc.Core.Matrix
 @using Qc.Core.Results
-@using Qc.App.Components
 @using static Qc.App.Components.Viz
 @inject Qc.Data.Cache.CacheClient Cache
 @inject Qc.Data.Cache.InsightsClient Insights
@@ -13,33 +12,48 @@
 <PageTitle>contraqctor viewer/compare</PageTitle>
 
 @*
-    View 7, two sessions side by side (?a=&b=, session ids): their metadata, every check whose status differs (worst
-    change first) and every metric that differs, with the change and whether each value is inside the expected range.
+    Compare sessions (?ref=&s=&s=…, session ids; the old ?a=&b= still reads): two to eight sessions side by side, each
+    compared with the first, the reference. Rows are the checks grouped by data stream as on the session page, columns
+    the sessions; a cell whose status is not the reference's is marked. Only rows where a session differs are shown
+    until asked for, then the metrics the same way, with each value's change from the reference.
 *@
-<div class="compare-page">
+<div class="compare-page @(Selection.Sessions.Count > 4 ? "wide" : null)">
     <p class="crumb"><a href="@State.ViewLink("insights")">← Insights</a></p>
-    <h1 class="title">Compare two sessions</h1>
+    <h1 class="title">Compare sessions</h1>
 
     <div class="compare-pick">
-        <label>
-            <span class="f-name">Session A</span>
-            @if (A is not null)
-            {
-                <span class="picked mono">@A</span>
-            }
-            <SessionPicker Id="pick-a" Label="Session A" Facets="facets" OnPick="id => Go(id, B)" />
-        </label>
-        <label>
-            <span class="f-name">Session B</span>
-            @if (B is not null)
-            {
-                <span class="picked mono">@B</span>
-            }
-            <SessionPicker Id="pick-b" Label="Session B" Facets="facets" OnPick="id => Go(A, id)" />
-        </label>
-        @if (A is not null && B is not null)
+        @if (Selection.Sessions.Count > 0)
         {
-            <button type="button" class="link-btn swap" @onclick="() => Go(B, A)">Swap A and B</button>
+            <ol class="compare-list" aria-label="Sessions compared">
+                @foreach (var id in Selection.Sessions)
+                {
+                    var isReference = id == Selection.Reference;
+                    <li class="@(isReference ? "ref" : null)" data-session="@id">
+                        <span class="sid mono">@id</span>
+                        @if (isReference)
+                        {
+                            <span class="ref-label">Reference</span>
+                        }
+                        else
+                        {
+                            <button type="button" class="link-btn quiet make-ref" @onclick="() => Go(Selection.WithReference(id))"
+                                    aria-label="Make @id the reference">Make reference</button>
+                        }
+                        <button type="button" class="link-btn quiet remove" @onclick="() => Go(Selection.Remove(id))" aria-label="Remove @id">Remove</button>
+                    </li>
+                }
+            </ol>
+        }
+        @if (!Selection.Full)
+        {
+            <label class="add">
+                <span class="f-name">@(Selection.Sessions.Count == 0 ? "Reference session" : "Add a session")</span>
+                <SessionPicker Id="pick-add" Label="@(Selection.Sessions.Count == 0 ? "Reference session" : "Add a session")" Facets="facets" OnPick="id => Go(Selection.Add(id))" />
+            </label>
+        }
+        else
+        {
+            <p class="note">@CompareSelection.Most sessions is the most a comparison shows; remove one to add another.</p>
         }
     </div>
 
@@ -47,107 +61,212 @@
     {
         <p class="state problem"><span class="msg error">@error</span></p>
     }
-    else if (A is null || B is null)
+    else if (!Selection.Ready)
     {
-        <p class="state empty">Pick @(A is null && B is null ? "two sessions" : "a second session") to compare: type part of a session id, asset name or session name above.</p>
+        <p class="state empty">@(Selection.Sessions.Count == 0
+            ? "Pick the sessions to compare, two to eight: type part of a session id, asset name or session name above. The first is the reference the others are compared with."
+            : "Pick another session to compare with the reference: type part of a session id, asset name or session name above.")</p>
     }
     else if (comparison is null)
     {
-        <p class="state loading">Reading both sessions…</p>
+        <p class="state loading">Reading the sessions…</p>
     }
     else
     {
-        var checksDiffer = comparison.Statuses.Count(s => s.Changed);
-        var metricsDiffer = comparison.Metrics.Count(m => m.Changed);
-        <p class="verdict">@CompareVerdict(checksDiffer, metricsDiffer)</p>
-        <div class="sub">
-            <label class="check"><input type="checkbox" class="show-unchanged" checked="@showUnchanged" @onchange="e => showUnchanged = e.Value is true" /> Show unchanged</label>
+        var shownGroups = comparison.ShownGroups(showAll);
+        var shownMetrics = comparison.ShownMetrics(showAll);
+        var unchanged = comparison.Checks - comparison.ChecksDiffering + comparison.Metrics.Count - comparison.MetricsDiffering;
+        var n = comparison.Sessions.Count;
+        <p class="verdict">@Verdict(comparison)</p>
+        <div class="sub result-filter">
+            <span>Each session is compared with the reference, the first column; a marked cell differs from it.</span>
+            @if (!showAll && unchanged > 0)
+            {
+                <button type="button" class="link-btn show-unchanged" @onclick="() => showAll = true">Show @unchanged unchanged</button>
+            }
+            else if (showAll && unchanged > 0)
+            {
+                <button type="button" class="link-btn hide-unchanged" @onclick="() => showAll = false">Hide unchanged</button>
+            }
+        </div>
+
+        <div class="table-scroll">
+            <table class="data compare-grid">
+                <thead>
+                    <tr>
+                        <th scope="col" class="check-col">Check</th>
+                        @for (var i = 0; i < n; i++)
+                        {
+                            var id = comparison.Sessions[i];
+                            var column = sessions[id].Column;
+                            <th scope="col" class="sess @(i == 0 ? "ref" : null)" data-session="@id">
+                                @if (i == 0)
+                                {
+                                    <span class="ref-label">Reference</span>
+                                }
+                                <a class="sid mono" href="@State.Link("session/" + Uri.EscapeDataString(id))" title="Open @column.AssetName">@id</a>
+                                <span class="sess-meta">
+                                    <span title="Subject">@MatrixDisplay.Subject(column)</span>
+                                    <span title="Rig">@MatrixDisplay.Rig(column)</span>
+                                    <span title="Date">@When(column.Date)</span>
+                                </span>
+                            </th>
+                        }
+                    </tr>
+                </thead>
+                @if (shownGroups.Count == 0)
+                {
+                    <tbody>
+                        <tr><td class="text note" colspan="@(n + 1)">@(comparison.Checks == 0 ? "None of the sessions has results." : "Every check has the reference's status in every session.")</td></tr>
+                    </tbody>
+                }
+                @foreach (var group in shownGroups)
+                {
+                    <tbody class="cgroup" data-group="@group.Group">
+                        <tr class="gh">
+                            <th scope="rowgroup" colspan="@(n + 1)">
+                                <span class="name" title="@group.Group">@group.Name</span>
+                                <span class="count">@Differ(comparison.Groups.First(g => g.Group == group.Group).Differing)</span>
+                            </th>
+                        </tr>
+                        @foreach (var row in group.Rows)
+                        {
+                            <tr class="@(row.Differs ? "differs" : "same")" data-key="@row.Key" data-instance="@(row.Instance.Length > 0 ? row.Instance : null)">
+                                <th scope="row" class="check-col">
+                                    <a href="@State.Link("test", ("key", row.Key))" title="@row.Key">@Readable.CheckOfKey(row.Key)</a>
+                                    @if (row.Instance.Length > 0)
+                                    {
+                                        <span class="inst">@row.Instance</span>
+                                    }
+                                </th>
+                                @for (var i = 0; i < n; i++)
+                                {
+                                    var id = comparison.Sessions[i];
+                                    var status = row.Statuses[i];
+                                    var changed = row.DiffersAt(i);
+                                    <td class="st @StatusClass(status) @(i == 0 ? "ref" : null) @(changed ? "changed" : null)" data-status="@(status is { } s ? MatrixDisplay.Name(s) : "none")">
+                                        @if (status is { } st)
+                                        {
+                                            <a href="@State.Link("session/" + Uri.EscapeDataString(id), ("key", row.Key))" title="@CellTitle(st, row.Statuses[0], i)"
+                                               aria-label="@CellTitle(st, row.Statuses[0], i) in @id"><Glyph Status="st" /></a>
+                                        }
+                                        else
+                                        {
+                                            <span class="absent" title="@CellTitle(null, row.Statuses[0], i)" aria-label="@CellTitle(null, row.Statuses[0], i)">–</span>
+                                        }
+                                    </td>
+                                }
+                            </tr>
+                        }
+                    </tbody>
+                }
+            </table>
         </div>
 
         <section class="section">
             <h2>Sessions</h2>
-            <table class="data compare-meta">
-                <thead><tr><th scope="col"></th><th scope="col">A</th><th scope="col">B</th></tr></thead>
-                <tbody>
-                    <tr>
-                        <th scope="row">Session</th>
-                        <td><a href="@State.Link("session/" + Uri.EscapeDataString(A))">@A</a></td>
-                        <td><a href="@State.Link("session/" + Uri.EscapeDataString(B))">@B</a></td>
-                    </tr>
-                    @foreach (var (name, label, a, b) in Meta())
-                    {
-                        <tr class="@(a != b ? "differs" : null)" data-field="@name"><th scope="row">@label</th><td>@a</td><td>@b</td></tr>
-                    }
-                </tbody>
-            </table>
-        </section>
-
-        <section class="section">
-            <h2>Checks <span class="count">@Changed(checksDiffer)</span></h2>
-            @{ var statuses = comparison.Statuses.Where(s => showUnchanged || s.Changed).ToList(); }
-            @if (statuses.Count == 0)
-            {
-                <p class="note">Every check has the same status in both sessions.</p>
-            }
-            else
-            {
-                <table class="data status-diff">
-                    <thead><tr><th scope="col">Check</th><th scope="col">Instance</th><th scope="col">A</th><th scope="col">B</th></tr></thead>
+            <div class="table-scroll">
+                <table class="data compare-meta">
+                    <thead>
+                        <tr>
+                            <th scope="col"></th>
+                            @for (var i = 0; i < n; i++)
+                            {
+                                <th scope="col" class="mono @(i == 0 ? "ref" : null)">@if (i == 0)
+                                    {
+                                        <span class="ref-label">Reference</span>
+                                    }@comparison.Sessions[i]</th>
+                            }
+                        </tr>
+                    </thead>
                     <tbody>
-                        @foreach (var s in statuses)
+                        @foreach (var (field, label, values) in Meta(comparison.Sessions))
                         {
-                            <tr class="@(s.Changed ? "changed" : "same")" data-key="@s.Key">
-                                <th scope="row"><a href="@State.Link("test", ("key", s.Key))" title="@s.Key">@Readable.CheckOfKey(s.Key)</a></th>
-                                <td>@s.Instance</td>
-                                <td class="st text @StatusClass(s.A)"><a href="@State.Link("session/" + Uri.EscapeDataString(A), ("key", s.Key))">@Status(s.A)</a></td>
-                                <td class="st text @StatusClass(s.B)"><a href="@State.Link("session/" + Uri.EscapeDataString(B), ("key", s.Key))">@Status(s.B)</a></td>
+                            <tr data-field="@field">
+                                <th scope="row">@label</th>
+                                @for (var i = 0; i < n; i++)
+                                {
+                                    <td class="@(i > 0 && values[i] != values[0] ? "changed" : null)">@values[i]</td>
+                                }
                             </tr>
                         }
                     </tbody>
                 </table>
-            }
+            </div>
         </section>
 
         <section class="section">
-            <h2>Metrics <span class="count">@Changed(metricsDiffer)</span></h2>
-            @{ var metrics = comparison.Metrics.Where(m => showUnchanged || m.Changed).ToList(); }
-            @if (metrics.Count == 0)
+            <h2>Metrics <span class="count">@Differ(comparison.MetricsDiffering)</span></h2>
+            @if (shownMetrics.Count == 0)
             {
-                <p class="note">@(comparison.Metrics.Count == 0 ? "Neither session reports metrics." : "Every metric has the same value in both sessions.")</p>
+                <p class="note">@(comparison.Metrics.Count == 0 ? "None of the sessions reports metrics." : "Every metric has the reference's value in every session.")</p>
             }
             else
             {
-                <table class="data metric-diff">
-                    <thead><tr><th scope="col">Check</th><th scope="col">Metric</th><th scope="col" class="num">A</th><th scope="col" class="num">B</th><th scope="col" class="num">B − A</th><th scope="col">Expected</th></tr></thead>
-                    <tbody>
-                        @foreach (var m in metrics)
-                        {
-                            <tr class="@(m.Changed ? "changed" : "same")" data-metric="@m.Name">
-                                <td class="text" title="@m.Key">@Readable.CheckOfKey(m.Key)@(m.Instance.Length > 0 ? " (" + m.Instance + ")" : "")</td>
-                                <th scope="row" class="mono">@m.Name</th>
-                                <td class="num">@Value(m.A, m.Inside(m.A))</td>
-                                <td class="num">@Value(m.B, m.Inside(m.B))</td>
-                                <td class="num">@(m.Delta is { } d ? (d > 0 ? "+" : "") + ResultDisplay.Number(d) : "")</td>
-                                <td>@Range(m)</td>
+                <div class="table-scroll">
+                    <table class="data compare-metrics">
+                        <thead>
+                            <tr>
+                                <th scope="col">Check</th>
+                                <th scope="col">Metric</th>
+                                @for (var i = 0; i < n; i++)
+                                {
+                                    <th scope="col" class="num mono @(i == 0 ? "ref" : null)">@if (i == 0)
+                                        {
+                                            <span class="ref-label">Reference</span>
+                                        }@comparison.Sessions[i]</th>
+                                }
+                                <th scope="col">Expected</th>
                             </tr>
-                        }
-                    </tbody>
-                </table>
+                        </thead>
+                        <tbody>
+                            @foreach (var m in shownMetrics)
+                            {
+                                <tr class="@(m.Differs ? "differs" : "same")" data-metric="@m.Name" data-key="@m.Key">
+                                    <td class="text" title="@m.Key">@Readable.CheckOfKey(m.Key)@(m.Instance.Length > 0 ? " (" + m.Instance + ")" : "")</td>
+                                    <th scope="row" class="mono">@m.Name</th>
+                                    @for (var i = 0; i < n; i++)
+                                    {
+                                        <td class="num @(m.DiffersAt(i) ? "changed" : null)">
+                                            @Value(m.Values[i], m.Inside(m.Values[i]))
+                                            @if (m.Delta(i) is { } d)
+                                            {
+                                                <span class="delta" title="Change from the reference">@((d > 0 ? "+" : d < 0 ? "−" : "±") + ResultDisplay.Number(Math.Abs(d)))</span>
+                                            }
+                                        </td>
+                                    }
+                                    <td>@Range(m)</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
             }
         </section>
     }
 </div>
 
 @code {
+    [SupplyParameterFromQuery(Name = "ref")] public string? Ref { get; set; }
+
+    [SupplyParameterFromQuery(Name = "s")] public string[]? Others { get; set; }
+
+    // the two-session page's parameters: a is the reference, b the other session
     [SupplyParameterFromQuery(Name = "a")] public string? A { get; set; }
 
     [SupplyParameterFromQuery(Name = "b")] public string? B { get; set; }
 
+    // read from the parameters on every use: the first render (while the facets load) already shows the picked sessions
+    private CompareSelection Selection => CompareSelection.From(Ref, Others, A, B);
+
     private SessionFacets facets = SessionFacets.Empty;
     private SessionComparison? comparison;
     private Dictionary<string, CompareSession> sessions = new(StringComparer.Ordinal);
-    private bool showUnchanged;
+    private IReadOnlyList<CompareResult> results = [];
+    private IReadOnlyList<Qc.Core.Insights.MetricRow> metrics = [];
+    private bool showAll;
     private string? error;
+    // the set of sessions read (in id order): making another session the reference reads nothing again
     private string? loaded;
 
     protected override async Task OnInitializedAsync()
@@ -164,32 +283,36 @@
 
     protected override async Task OnParametersSetAsync()
     {
-        if (string.IsNullOrEmpty(A)) A = null;
-        if (string.IsNullOrEmpty(B)) B = null;
-        if (A is null || B is null)
+        if (!Selection.Ready)
         {
-            comparison = null;
+            (comparison, loaded, error) = (null, null, null);
             return;
         }
-        var view = A + "\n" + B;
-        if (view == loaded) return;
+        var order = Selection.Sessions.ToList();
+        var view = string.Join("\n", order.Order(StringComparer.Ordinal));
+        if (view == loaded)
+        {
+            if (error is null) comparison = SessionComparison.Build(order, results, metrics);
+            return;
+        }
         loaded = view;
         (comparison, error) = (null, null);
         try
         {
-            string[] ids = [A, B];
-            var found = await Insights.CompareSessionsAsync(ids) ?? [];
-            var missing = ids.Where(id => found.All(s => s.Column.SessionId != id)).ToList();
+            var found = await Insights.CompareSessionsAsync(order) ?? [];
+            if (loaded != view) return;
+            var missing = order.Where(id => found.All(s => s.Column.SessionId != id)).ToList();
             if (missing.Count > 0)
             {
-                error = $"Not in the QC cache: {string.Join(", ", missing)}. Pick another session above.";
+                error = $"Not in the QC cache: {string.Join(", ", missing)}. Remove {(missing.Count == 1 ? "it" : "them")} above.";
                 return;
             }
-            var results = await Cache.ResultsAsync(ids);
-            var metrics = await Insights.MetricsOfAsync(ids) ?? [];
+            var read = await Insights.CompareResultsAsync(order) ?? [];
+            var values = await Insights.MetricsOfAsync(order) ?? [];
             if (loaded != view) return;
-            sessions = found.ToDictionary(s => s.Column.SessionId, StringComparer.Ordinal);
-            comparison = SessionComparison.Build(A, B, results, metrics);
+            (sessions, results, metrics) = (found.ToDictionary(s => s.Column.SessionId, StringComparer.Ordinal), read, values);
+            // the reference may have changed while reading
+            comparison = SessionComparison.Build(Selection.Sessions, results, metrics);
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
@@ -197,39 +320,45 @@
         }
     }
 
-    private void Go(string? a, string? b)
-    {
-        var parameters = new List<(string, string)>();
-        if (a is not null) parameters.Add(("a", a));
-        if (b is not null) parameters.Add(("b", b));
-        Navigation.NavigateTo(State.Link("compare", parameters.ToArray()));
-    }
+    private void Go(CompareSelection selection) =>
+        Navigation.NavigateTo(State.Link("compare", selection.Parameters().Select(p => (p.Key, p.Value)).ToArray()));
 
-    private IEnumerable<(string Name, string Label, string A, string B)> Meta()
+    private IEnumerable<(string Field, string Label, string[] Values)> Meta(IReadOnlyList<string> ids)
     {
-        var (a, b) = (sessions[A!], sessions[B!]);
+        var shown = ids.Select(id => sessions[id]).ToList();
         static string Or(string? value) => string.IsNullOrEmpty(value) ? MatrixDisplay.Unknown : value;
-        yield return ("subject", "Subject", MatrixDisplay.Subject(a.Column), MatrixDisplay.Subject(b.Column));
-        yield return ("rig", "Rig", MatrixDisplay.Rig(a.Column), MatrixDisplay.Rig(b.Column));
-        yield return ("experimenter", "Experimenter", MatrixDisplay.Experimenters(a.Column), MatrixDisplay.Experimenters(b.Column));
-        yield return ("date", "Date", When(a.Column.Date), When(b.Column.Date));
-        yield return ("contract", "Contract", Or(a.ContractName), Or(b.ContractName));
-        yield return ("contract version", "Contract version", Or(a.ContractVersion), Or(b.ContractVersion));
-        yield return ("contraqctor version", "contraqctor version", Or(a.ContraqctorVersion), Or(b.ContraqctorVersion));
+        yield return ("asset", "Asset", shown.Select(s => s.Column.AssetName).ToArray());
+        yield return ("experimenter", "Experimenter", shown.Select(s => MatrixDisplay.Experimenters(s.Column)).ToArray());
+        yield return ("contract", "Contract", shown.Select(s => Or(s.ContractName)).ToArray());
+        yield return ("contract version", "Contract version", shown.Select(s => Or(s.ContractVersion)).ToArray());
+        yield return ("contraqctor version", "contraqctor version", shown.Select(s => Or(s.ContraqctorVersion)).ToArray());
     }
 
-    private static string Changed(int n) => n == 0 ? "none differ" : $"{n} differ";
+    private static string Differ(int n) => n == 0 ? "none differ" : $"{n} differ";
 
-    private static string CompareVerdict(int checks, int metrics) => (checks, metrics) switch
+    private static string Verdict(SessionComparison c)
     {
-        (0, 0) => "The two sessions have the same statuses and metric values.",
-        (_, 0) => $"{checks} {(checks == 1 ? "check differs" : "checks differ")}; the metrics are the same.",
-        (0, _) => $"Every check has the same status; {metrics} {(metrics == 1 ? "metric differs" : "metrics differ")}.",
-        _ => $"{checks} {(checks == 1 ? "check" : "checks")} and {metrics} {(metrics == 1 ? "metric" : "metrics")} differ between A and B.",
-    };
+        var (checks, metrics) = (c.ChecksDiffering, c.MetricsDiffering);
+        var others = c.Sessions.Count - 1;
+        static string Of(int n, string one, string many) => $"{n} {(n == 1 ? one : many)}";
+        return (checks, metrics) switch
+        {
+            (0, 0) => others == 1
+                ? "The session has the reference's statuses and metric values."
+                : $"All {others} sessions have the reference's statuses and metric values.",
+            (_, 0) => $"{Of(checks, "check differs", "checks differ")} from the reference; the metrics are the same.",
+            (0, _) => $"Every check has the reference's status; {Of(metrics, "metric differs", "metrics differ")}.",
+            _ => $"{Of(checks, "check", "checks")} and {Of(metrics, "metric", "metrics")} differ from the reference.",
+        };
+    }
 
-    private static string Status(QcStatus? status) =>
-        status is { } s ? $"{MatrixDisplay.Symbol(s)} {MatrixDisplay.Name(s)}" : "not in session";
+    // "failed, was passed in the reference"
+    private static string CellTitle(QcStatus? status, QcStatus? reference, int column)
+    {
+        var name = status is { } s ? MatrixDisplay.Name(s) : "not in this session";
+        if (column == 0 || status == reference) return name;
+        return $"{name}; the reference: {(reference is { } r ? MatrixDisplay.Name(r) : "not run")}";
+    }
 
     private static RenderFragment Value(double? value, bool? inside) => builder =>
     {
@@ -240,11 +369,12 @@
         }
         builder.OpenElement(1, "span");
         builder.AddAttribute(2, "class", inside switch { true => "inside-yes", false => "inside-no", _ => null });
-        builder.AddContent(3, ResultDisplay.Number(v) + inside switch { true => " inside", false => " outside", _ => "" });
+        builder.AddAttribute(3, "title", inside switch { true => "inside the expected range", false => "outside the expected range", _ => null });
+        builder.AddContent(4, ResultDisplay.Number(v) + (inside == false ? " outside" : ""));
         builder.CloseElement();
     };
 
-    private static string Range(MetricDiff m)
+    private static string Range(MetricCompare m)
     {
         var unit = m.Unit is null ? "" : " " + m.Unit;
         return (m.Min, m.Max) switch

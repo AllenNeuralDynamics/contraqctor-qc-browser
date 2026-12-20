@@ -165,50 +165,157 @@ public class InsightsTests
 
     // ---- compare -------------------------------------------------------------------------------------------------
 
-    [Fact]
-    public void ComparisonListsChangedStatusesWorstFirst()
-    {
-        var results = new List<ResultCellInput>
-        {
-            new("a", "K.pass", null, "", QcStatus.Passed, null), new("b", "K.pass", null, "", QcStatus.Passed, null),
-            new("a", "K.warn", null, "", QcStatus.Passed, null), new("b", "K.warn", null, "", QcStatus.Warning, null),
-            new("a", "K.err", null, "", QcStatus.Passed, null), new("b", "K.err", null, "", QcStatus.Error, null),
-            new("a", "K.fixed", null, "", QcStatus.Failed, null), new("b", "K.fixed", null, "", QcStatus.Passed, null),
-            new("a", "K.cam", null, "Side", QcStatus.Passed, null), new("b", "K.cam", null, "Side", QcStatus.Failed, null),
-            new("b", "K.new", null, "", QcStatus.Skipped, null),
-            new("other", "K.pass", null, "", QcStatus.Error, null),
-        };
-        var diff = SessionComparison.Build("a", "b", results, []);
+    private static readonly string[] Three = ["r", "x", "y"];
 
-        Assert.Equal(["K.err", "K.cam", "K.fixed", "K.warn", "K.new", "K.pass"], diff.Statuses.Select(d => d.Key));
-        Assert.Equal(5, diff.Statuses.Count(d => d.Changed));
-        Assert.Equal("Side", diff.Statuses[1].Instance);
-        Assert.Null(diff.Statuses[4].A);
-        Assert.Equal(QcStatus.Skipped, diff.Statuses[4].B);
+    [Fact]
+    public void ComparisonGroupsChecksAsTheSessionPageAndMarksCellsThatDifferFromTheReference()
+    {
+        var results = new List<CompareResult>
+        {
+            new("r", "K.same @ e", "Behavior", "", QcStatus.Passed), new("x", "K.same @ e", "Behavior", "", QcStatus.Passed),
+            new("y", "K.same @ e", "Behavior", "", QcStatus.Passed),
+            new("r", "K.rate @ e", "Behavior", "", QcStatus.Passed), new("x", "K.rate @ e", "Behavior", "", QcStatus.Failed),
+            new("y", "K.rate @ e", "Behavior", "", QcStatus.Passed),
+            new("r", "C.fps @ cams", "VrCameras", "Side", QcStatus.Warning), new("y", "C.fps @ cams", "VrCameras", "Side", QcStatus.Warning),
+            new("x", "C.fps @ cams", "VrCameras", "Side", QcStatus.Warning),
+            new("x", "S.new", null, "", QcStatus.Skipped),
+            new("other", "K.same @ e", "Behavior", "", QcStatus.Error),
+        };
+        var c = SessionComparison.Build(Three, results, []);
+
+        Assert.Equal(["Behavior", "VrCameras", "(no group)"], c.Groups.Select(g => g.Group));
+        Assert.Equal(["Behavior", "VR cameras", "No group"], c.Groups.Select(g => g.Name));
+        Assert.Equal(["K.rate @ e", "K.same @ e"], c.Groups[0].Rows.Select(r => r.Key));
+        var rate = c.Groups[0].Rows[0];
+        Assert.Equal([QcStatus.Passed, QcStatus.Failed, QcStatus.Passed], rate.Statuses);
+        Assert.True(rate.Differs);
+        Assert.Equal([false, true, false], Enumerable.Range(0, 3).Select(rate.DiffersAt));
+        Assert.Equal("Side", c.Groups[1].Rows[0].Instance);
+        Assert.False(c.Groups[1].Rows[0].Differs);
+        // a check the reference did not run differs where it ran
+        var added = c.Groups[2].Rows[0];
+        Assert.Equal([null, QcStatus.Skipped, null], added.Statuses);
+        Assert.Equal([false, true, false], Enumerable.Range(0, 3).Select(added.DiffersAt));
+        Assert.Equal(2, c.ChecksDiffering);
+        Assert.Equal(4, c.Checks);
     }
 
     [Fact]
-    public void ComparisonListsChangedMetricsWithDeltaAndRange()
+    public void ComparisonShowsOnlyRowsThatDifferUntilAskedForAll()
+    {
+        var results = new List<CompareResult>
+        {
+            new("r", "A.same", "G1", "", QcStatus.Passed), new("x", "A.same", "G1", "", QcStatus.Passed),
+            new("r", "B.same", "G2", "", QcStatus.Failed), new("x", "B.same", "G2", "", QcStatus.Failed),
+            new("r", "B.diff", "G2", "", QcStatus.Failed), new("x", "B.diff", "G2", "", QcStatus.Passed),
+        };
+        var c = SessionComparison.Build(["r", "x"], results, []);
+
+        var shown = c.ShownGroups(all: false);
+        Assert.Equal(["G2"], shown.Select(g => g.Group));
+        Assert.Equal(["B.diff"], shown[0].Rows.Select(r => r.Key));
+        Assert.Equal(["G1", "G2"], c.ShownGroups(all: true).Select(g => g.Group));
+        Assert.Equal(2, c.ShownGroups(all: true)[1].Rows.Count);
+    }
+
+    [Fact]
+    public void ChangingTheReferenceComparesWithTheNewOne()
+    {
+        var results = new List<CompareResult>
+        {
+            new("r", "K.a", "G", "", QcStatus.Passed), new("x", "K.a", "G", "", QcStatus.Failed), new("y", "K.a", "G", "", QcStatus.Failed),
+        };
+        Assert.Equal([false, true, true], Enumerable.Range(0, 3).Select(SessionComparison.Build(["r", "x", "y"], results, []).Groups[0].Rows[0].DiffersAt));
+
+        var selection = CompareSelection.Of(["r", "x", "y"]).WithReference("x");
+        Assert.Equal(["x", "r", "y"], selection.Sessions);
+        var c = SessionComparison.Build(selection.Sessions, results, []);
+        Assert.Equal([QcStatus.Failed, QcStatus.Passed, QcStatus.Failed], c.Groups[0].Rows[0].Statuses);
+        Assert.Equal([false, true, false], Enumerable.Range(0, 3).Select(c.Groups[0].Rows[0].DiffersAt));
+    }
+
+    [Fact]
+    public void ComparisonListsMetricsWithTheirChangeFromTheReference()
     {
         var metrics = new List<MetricRow>
         {
-            new("a", "K", "", "same", 1, null, null, null), new("b", "K", "", "same", 1, null, null, null),
-            new("a", "K", "", "rate", 30, "Hz", 25, 35), new("b", "K", "", "rate", 31, "Hz", 25, 35),
-            new("a", "K", "", "fps", 60, "Hz", 59, 61), new("b", "K", "", "fps", 52, "Hz", 59, 61),
-            new("a", "K", "", "only_a", 3, null, null, null),
-            new("a", "K", "", "nan", double.NaN, null, null, null), new("b", "K", "", "nan", double.NaN, null, null, null),
+            new("r", "K", "", "same", 1, null, null, null), new("x", "K", "", "same", 1, null, null, null), new("y", "K", "", "same", 1, null, null, null),
+            new("r", "K", "", "fps", 60, "Hz", 59, 61), new("x", "K", "", "fps", 52, "Hz", 59, 61), new("y", "K", "", "fps", 60.5, "Hz", 59, 61),
+            new("x", "K", "", "only_x", 3, null, 0, 1),
+            new("r", "K", "", "nan", double.NaN, null, null, null), new("x", "K", "", "nan", double.NaN, null, null, null),
+            new("y", "K", "", "nan", double.NaN, null, null, null),
+            new("other", "K", "", "same", 9, null, null, null),
         };
-        var diff = SessionComparison.Build("a", "b", [], metrics);
+        var c = SessionComparison.Build(Three, [], metrics);
 
-        Assert.Equal(["fps", "only_a", "rate", "nan", "same"], diff.Metrics.Select(m => m.Name));
-        var fps = diff.Metrics[0];
-        Assert.Equal(-8, fps.Delta);
-        Assert.True(fps.Inside(fps.A));
-        Assert.False(fps.Inside(fps.B));
-        Assert.Null(diff.Metrics[1].Delta);
-        Assert.Null(diff.Metrics[1].Inside(diff.Metrics[1].A));
-        Assert.False(diff.Metrics[3].Changed);
-        Assert.Equal(3, diff.Metrics.Count(m => m.Changed));
+        Assert.Equal(["fps", "nan", "only_x", "same"], c.Metrics.Select(m => m.Name));
+        var fps = c.Metrics[0];
+        Assert.Equal([60, 52, 60.5], fps.Values);
+        Assert.Null(fps.Delta(0));
+        Assert.Equal(-8, fps.Delta(1));
+        Assert.Equal(0.5, fps.Delta(2));
+        Assert.True(fps.Inside(fps.Values[0]));
+        Assert.False(fps.Inside(fps.Values[1]));
+        Assert.Equal("Hz", fps.Unit);
+        var onlyX = c.Metrics[2];
+        Assert.Null(onlyX.Delta(1));
+        Assert.Equal((0d, 1d), (onlyX.Min, onlyX.Max));
+        Assert.False(onlyX.Inside(onlyX.Values[1]));
+        Assert.False(c.Metrics[1].Differs);
+        Assert.Equal(2, c.MetricsDiffering);
+        Assert.Equal(["fps", "only_x"], c.ShownMetrics(all: false).Select(m => m.Name));
+        Assert.Equal(4, c.ShownMetrics(all: true).Count);
+    }
+
+    // ---- compare: the address ------------------------------------------------------------------------------------
+
+    [Fact]
+    public void CompareAddressKeepsTheOrderWithTheReferenceFirst()
+    {
+        var selection = CompareSelection.Parse("?ref=r&s=x&s=y&root=fixtures%2F");
+        Assert.Equal(["r", "x", "y"], selection.Sessions);
+        Assert.Equal("r", selection.Reference);
+        Assert.True(selection.Ready);
+        Assert.Equal(
+            [new("ref", "r"), new("s", "x"), new KeyValuePair<string, string>("s", "y")],
+            selection.Parameters());
+    }
+
+    [Theory]
+    [InlineData("a=x&b=y", new[] { "x", "y" })]
+    [InlineData("?b=y&a=x", new[] { "x", "y" })]
+    [InlineData("a=x", new[] { "x" })]
+    [InlineData("ref=r&a=x&b=y", new[] { "r", "y" })]
+    [InlineData("s=x&s=y", new[] { "x", "y" })]
+    [InlineData("ref=r&s=r&s=&s=x", new[] { "r", "x" })]
+    [InlineData("ref=a%20b%2Fc&s=d%26e", new[] { "a b/c", "d&e" })]
+    [InlineData("", new string[0])]
+    public void CompareAddressReadsTheOldTwoSessionLinksAndDropsEmptiesAndRepeats(string query, string[] sessions)
+    {
+        Assert.Equal(sessions, CompareSelection.Parse(query).Sessions);
+    }
+
+    [Fact]
+    public void CompareSelectionTakesTwoToEightSessions()
+    {
+        var one = CompareSelection.Of(["r"]);
+        Assert.False(one.Ready);
+        var nine = CompareSelection.Of(Enumerable.Range(1, 9).Select(i => $"s{i}"));
+        Assert.Equal(CompareSelection.Most, nine.Sessions.Count);
+        Assert.True(nine.Full);
+        Assert.Equal(nine, nine.Add("s9"));
+        Assert.Equal(["r", "x"], one.Add("x").Sessions);
+        Assert.Equal(["r", "x"], one.Add("x").Add("r").Sessions);
+    }
+
+    [Fact]
+    public void RemovingTheReferenceMakesTheNextOneTheReference()
+    {
+        var selection = CompareSelection.Of(["r", "x", "y"]);
+        Assert.Equal(["x", "y"], selection.Remove("r").Sessions);
+        Assert.Equal(["r", "y"], selection.Remove("x").Sessions);
+        Assert.Equal(selection, selection.WithReference("missing"));
+        Assert.Equal(["y", "r", "x"], selection.WithReference("y").Sessions);
     }
 
     // ---- rig comparison and metric ranges ------------------------------------------------------------------------

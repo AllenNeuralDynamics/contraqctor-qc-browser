@@ -134,6 +134,18 @@ public sealed class InsightsClient(CacheClient cache)
             .ToList();
     }
 
+    /// <summary>The results of the sessions with their groups, read in one query; results with no key or an unknown status are left out.</summary>
+    public async Task<IReadOnlyList<CompareResult>?> CompareResultsAsync(IReadOnlyList<string> sessionIds, CancellationToken ct = default)
+    {
+        if (sessionIds.Count == 0) return [];
+        if (await cache.QueryAsync(InsightSql.CompareResults(sessionIds), ct) is not { } rows) return null;
+        return rows
+            .Select(r => (Row: r, Key: Text(r, "key"), Status: CacheClient.ParseStatus(Text(r, "status"))))
+            .Where(x => x.Key is not null && x.Status is not null)
+            .Select(x => new CompareResult(Text(x.Row, "session_id") ?? "", x.Key!, Text(x.Row, "group"), Text(x.Row, "instance") ?? "", x.Status!.Value))
+            .ToList();
+    }
+
     public async Task<IReadOnlyList<MetricRow>?> MetricsOfAsync(IReadOnlyList<string> sessionIds, CancellationToken ct = default)
     {
         if (sessionIds.Count == 0) return [];

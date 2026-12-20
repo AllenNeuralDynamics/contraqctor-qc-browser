@@ -23,7 +23,7 @@ public class AgentPromptTests
     [InlineData("/-joined")]
     [InlineData("query_cache")]
     [InlineData("show_view")]
-    [InlineData("show_insight(view, filters, a, b)")]
+    [InlineData("show_insight(view, filters, sessions)")]
     [InlineData("`cofail`")]
     [InlineData("`compare`")]
     [InlineData("run_python")]

@@ -27,7 +27,7 @@
                             <span class="subj">@MatrixDisplay.Subject(column)</span>
                         </a>
                         <input type="checkbox" class="pick" checked="@Picked.Contains(column.SessionId)"
-                               aria-label="Pick @column.AssetName to compare" title="Pick to compare (two at most)"
+                               aria-label="Pick @column.AssetName to compare" title="Pick to compare (eight at most; the first picked is the reference)"
                                @onchange="() => OnPick.InvokeAsync(column.SessionId)" />
                     </th>
                 }

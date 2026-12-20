@@ -11,7 +11,7 @@ describe('app shell: name, boot screen, status glyphs', () => {
 
   it('is called contraqctor viewer in the header and in every page title', async () => {
     const { page, context, problems } = await openApp(browser, `?${ROOT}`);
-    assert.equal(await page.innerText('header.top .wordmark'), 'contraqctor viewer/');
+    assert.equal(await page.textContent('header.top .wordmark'), 'contraqctor viewer/');
     assert.equal(await page.title(), 'contraqctor viewer/matrix');
     await page.goto(appUrl() + `session/rig-a_100002_2026-01-06?${ROOT}`);
     await page.waitForSelector('.session-page .result', { timeout: 90000 });
@@ -30,12 +30,12 @@ describe('app shell: name, boot screen, status glyphs', () => {
     let release;
     const held = new Promise(resolve => { release = resolve; });
     await page.route('**/_framework/blazor.webassembly*.js', async route => { await held; await route.continue(); });
-    await page.goto(appUrl() + `?${ROOT}`);
+    await page.goto(appUrl() + `?${ROOT}`, { waitUntil: 'commit' });
     const boot = page.locator('#app .boot');
     await boot.waitFor();
     assert.equal(await boot.getAttribute('role'), 'status');
     assert.equal(await boot.getAttribute('aria-label'), 'Loading contraqctor viewer');
-    assert.equal(await page.innerText('.boot-mark'), 'contraqctor viewer/');
+    assert.equal(await page.textContent('.boot-mark'), 'contraqctor viewer/');
     assert.equal(await page.title(), 'contraqctor viewer');
     release();
     await page.waitForSelector('table.matrix', { timeout: 90000 });
@@ -52,7 +52,7 @@ describe('app shell: name, boot screen, status glyphs', () => {
     let release;
     const held = new Promise(resolve => { release = resolve; });
     await page.route('**/_framework/blazor.webassembly*.js', async route => { await held; await route.continue(); });
-    await page.goto(appUrl() + `?${ROOT}`);
+    await page.goto(appUrl() + `?${ROOT}`, { waitUntil: 'commit' });
     await page.locator('.boot-bar > span').waitFor({ state: 'attached' });
     assert.equal(await page.$eval('.boot-bar > span', e => getComputedStyle(e).animationName), 'none');
     release();

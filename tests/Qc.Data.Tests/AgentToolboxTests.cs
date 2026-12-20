@@ -92,7 +92,7 @@ public class AgentToolboxTests
             AssertStrict(tool.InputSchema);
         }
         Assert.Equal(["sql"], Required(tools[0].InputSchema));
-        Assert.Equal(["view", "filters", "a", "b"], Required(tools[3].InputSchema));
+        Assert.Equal(["view", "filters", "sessions"], Required(tools[3].InputSchema));
         Assert.Equal(["code", "inputs"], Required(tools[4].InputSchema));
         Assert.Equal(["filters"], Required(tools[2].InputSchema));
     }
@@ -303,7 +303,7 @@ public class AgentToolboxTests
         view.Current = MatrixQuery.Default with { Page = 2, Expanded = ["k"] };
         var result = await Create().ExecuteAsync("show_insight", Args("""
             {"view": "rigs", "filters": {"range": "30d", "from": "", "to": "", "rigs": ["rig-a"], "subjects": [], "experimenters": [], "sessions": [],
-             "contract": "", "only_failing": true}, "a": "", "b": ""}
+             "contract": "", "only_failing": true}, "sessions": []}
             """), default);
 
         Assert.Empty(view.Shown);
@@ -325,24 +325,33 @@ public class AgentToolboxTests
     public async Task ShowInsightOpensEachView(string name, string path)
     {
         await Create().ExecuteAsync("show_insight", Args($$"""
-            {"view": "{{name}}", "filters": {"from": "", "to": "", "rigs": [], "subjects": [], "contract": "", "only_failing": false}, "a": "", "b": ""}
+            {"view": "{{name}}", "filters": {"from": "", "to": "", "rigs": [], "subjects": [], "contract": "", "only_failing": false}, "sessions": []}
             """), default);
         Assert.Equal(path, Assert.Single(view.Opened).Path);
     }
 
     [Fact]
-    public async Task ShowInsightComparesTwoSessions()
+    public async Task ShowInsightComparesSessionsWithTheFirstAsTheReference()
     {
         var result = await Create().ExecuteAsync("show_insight", Args("""
-            {"view": "compare", "filters": {"from": "", "to": "", "rigs": ["rig-a"], "subjects": [], "contract": "", "only_failing": false}, "a": "s1", "b": "s2"}
+            {"view": "compare", "filters": {"from": "", "to": "", "rigs": ["rig-a"], "subjects": [], "contract": "", "only_failing": false}, "sessions": ["s1", "s2", "s3"]}
             """), default);
         var (path, query, parameters) = Assert.Single(view.Opened);
         Assert.Equal("compare", path);
         Assert.Equal(MatrixQuery.Default, query);
-        Assert.Equal([new("a", "s1"), new KeyValuePair<string, string>("b", "s2")], parameters);
-        Assert.Equal("compare?a=s1&b=s2", (string)result["view"]!);
+        Assert.Equal([new("ref", "s1"), new("s", "s2"), new KeyValuePair<string, string>("s", "s3")], parameters);
+        Assert.Equal("compare?ref=s1&s=s2&s=s3", (string)result["view"]!);
         // the fake cache knows no sessions
         Assert.Contains("s1", string.Join(" ", result["warnings"]!.AsArray().Select(w => (string)w!)));
+    }
+
+    [Fact]
+    public async Task ShowInsightStillReadsACompareGivenAsAAndB()
+    {
+        var result = await Create().ExecuteAsync("show_insight", Args("""
+            {"view": "compare", "filters": {"from": "", "to": "", "rigs": [], "subjects": [], "contract": "", "only_failing": false}, "a": "s1", "b": "s2"}
+            """), default);
+        Assert.Equal("compare?ref=s1&s=s2", (string)result["view"]!);
     }
 
     [Fact]
@@ -350,9 +359,12 @@ public class AgentToolboxTests
     {
         const string filters = """{"from": "", "to": "", "rigs": [], "subjects": [], "contract": "", "only_failing": false}""";
         Assert.Contains("rigs, cofail, subjects, versions, compare",
-            await FailsAsync(Create(), "show_insight", $$"""{"view": "heatmap", "filters": {{filters}}, "a": "", "b": ""}"""));
-        Assert.Contains("both `a` and `b`",
-            await FailsAsync(Create(), "show_insight", $$"""{"view": "compare", "filters": {{filters}}, "a": "s1", "b": ""}"""));
+            await FailsAsync(Create(), "show_insight", $$"""{"view": "heatmap", "filters": {{filters}}, "sessions": []}"""));
+        Assert.Contains("2 to 8 different session_id values",
+            await FailsAsync(Create(), "show_insight", $$"""{"view": "compare", "filters": {{filters}}, "sessions": ["s1", "s1"]}"""));
+        var nine = string.Join(", ", Enumerable.Range(1, 9).Select(i => $"\"s{i}\""));
+        Assert.Contains("(it got 9)",
+            await FailsAsync(Create(), "show_insight", $$"""{"view": "compare", "filters": {{filters}}, "sessions": [{{nine}}]}"""));
         Assert.Empty(view.Opened);
     }
 
@@ -360,7 +372,7 @@ public class AgentToolboxTests
     public void ShowInsightHasAStrictSchema()
     {
         var schema = Create().Tools.Single(t => t.Name == "show_insight").InputSchema;
-        Assert.Equal(["view", "filters", "a", "b"], schema["required"]!.AsArray().Select(n => (string)n!));
+        Assert.Equal(["view", "filters", "sessions"], schema["required"]!.AsArray().Select(n => (string)n!));
         Assert.False((bool)schema["additionalProperties"]!);
         Assert.Equal("only_failing", schema["properties"]!["filters"]!["properties"]!.AsObject().Last().Key);
     }

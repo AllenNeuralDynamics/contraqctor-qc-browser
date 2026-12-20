@@ -244,6 +244,14 @@ public static class InsightSql
         "SELECT session_id, run_id, asset_name, session_date AS \"date\", rig_name, subject_id, experimenter, location,"
         + $" contract_name, contract_version, contraqctor_version FROM sessions WHERE {InSessions(sessionIds)} ORDER BY session_id";
 
+    /// <summary>
+    /// The results of the sessions <paramref name="sessionIds"/>, all in one query, with the columns <c>session_id</c>,
+    /// <c>key</c>, <c>group</c>, <c>instance</c> and <c>status</c>.
+    /// </summary>
+    public static string CompareResults(IReadOnlyList<string> sessionIds) =>
+        "SELECT session_id, \"key\", \"group\", instance, status FROM results"
+        + $" WHERE {InSessions(sessionIds)} ORDER BY \"group\", \"key\", instance, session_id";
+
     /// <summary>Every metric of the sessions, with the columns <c>session_id</c>, <c>key</c>, <c>instance</c>, <c>name</c>, <c>value</c>, <c>unit</c>, <c>min</c> and <c>max</c>.</summary>
     public static string MetricsOf(IReadOnlyList<string> sessionIds) =>
         "SELECT session_id, \"key\", instance, name, \"value\", unit, \"min\", \"max\" FROM metrics"

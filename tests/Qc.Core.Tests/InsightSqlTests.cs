@@ -142,6 +142,18 @@ public class InsightSqlTests
     }
 
     [Fact]
+    public void ComparisonReadsEverySessionInOneEscapedQuery()
+    {
+        Assert.Equal(
+            "SELECT session_id, \"key\", \"group\", instance, status FROM results"
+            + " WHERE session_id IN ('r', 'x', 'it''s') ORDER BY \"group\", \"key\", instance, session_id",
+            InsightSql.CompareResults(["r", "x", "it's"]));
+        Assert.Contains("WHERE session_id IN ('r', 'x', 'it''s')", InsightSql.CompareSessions(["r", "x", "it's"]));
+        Assert.Contains("WHERE session_id IN ('r', 'x', 'it''s')", InsightSql.MetricsOf(["r", "x", "it's"]));
+        Assert.Contains("WHERE false", InsightSql.CompareResults([]));
+    }
+
+    [Fact]
     public void ComparisonReadsTheTwoSessions()
     {
         Assert.Equal(

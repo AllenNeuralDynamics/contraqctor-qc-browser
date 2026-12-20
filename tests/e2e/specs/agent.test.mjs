@@ -216,12 +216,12 @@ describe('the chat', () => {
     assert.match(await app.page.textContent('.agent'), /Showing rig-a\./);
   });
 
-  it('opens an insight with show_insight: two sessions compared', async () => {
+  it('opens an insight with show_insight: sessions compared with a reference', async () => {
     await installFakeAnthropic(app.page, [
       message('tool_use', [toolUse('a', 'show_insight', {
         view: 'compare',
         filters: { range: '', from: '', to: '', rigs: [], subjects: [], experimenters: [], sessions: [], contract: '', only_failing: false },
-        a: 'rig-a_100001_2026-01-05', b: 'rig-a_100002_2026-01-06',
+        sessions: ['rig-a_100001_2026-01-05', 'rig-a_100002_2026-01-06'],
       })]),
       message('end_turn', [text('Comparing the two rig-a sessions.')]),
     ]);
@@ -229,9 +229,9 @@ describe('the chat', () => {
     await saveKey();
     await ask('how do the two rig-a sessions differ?');
     await settled(1);
-    await app.page.waitForSelector('.compare-page table.status-diff', { timeout: 90000 });
-    assert.match(app.page.url(), /\/compare\?a=rig-a_100001_2026-01-05&b=rig-a_100002_2026-01-06&root=/);
-    assert.match(await resultOf(0), /"view":"compare\?a=rig-a_100001_2026-01-05&b=rig-a_100002_2026-01-06"/);
+    await app.page.waitForSelector('.compare-page table.compare-grid', { timeout: 90000 });
+    assert.match(app.page.url(), /\/compare\?ref=rig-a_100001_2026-01-05&s=rig-a_100002_2026-01-06&root=/);
+    assert.match(await resultOf(0), /"view":"compare\?ref=rig-a_100001_2026-01-05&s=rig-a_100002_2026-01-06"/);
   });
 
   it('keeps the conversation across questions', async () => {

@@ -82,4 +82,22 @@ public class InsightsClientTests
         Assert.Equal(["c", "a"], await client.FailingAllAsync(["c", "b", "a"], ["K1", "K2"]));
         Assert.Empty((await client.FailingAllAsync([], ["K1"]))!);
     }
+
+    [Fact]
+    public async Task CompareResultsReadEverySessionInOneQueryWithTheirGroups()
+    {
+        var (client, engine) = Create(_ =>
+        [
+            new() { ["session_id"] = "r", ["key"] = "K.a", ["group"] = "Behavior", ["instance"] = null, ["status"] = "Failed" },
+            new() { ["session_id"] = "x", ["key"] = "K.a", ["group"] = null, ["instance"] = "Side", ["status"] = "passed" },
+            new() { ["session_id"] = "y", ["key"] = "K.a", ["group"] = "Behavior", ["instance"] = "", ["status"] = "unknown" },
+            new() { ["session_id"] = "y", ["key"] = null, ["group"] = "Behavior", ["instance"] = "", ["status"] = "passed" },
+        ]);
+        var results = (await client.CompareResultsAsync(["r", "x", "y"]))!;
+        Assert.Equal(
+            [new CompareResult("r", "K.a", "Behavior", "", Qc.Core.Matrix.QcStatus.Failed), new CompareResult("x", "K.a", null, "Side", Qc.Core.Matrix.QcStatus.Passed)],
+            results);
+        Assert.Single(engine.Queries, q => q.Contains("FROM results", StringComparison.Ordinal) && q.Contains("session_id IN ('r', 'x', 'y')", StringComparison.Ordinal));
+        Assert.Empty((await client.CompareResultsAsync([]))!);
+    }
 }

@@ -43,7 +43,7 @@
             <span class="experimenter"><b>@MatrixDisplay.Experimenters(column)</b></span>
             <span class="when"><b>@When(header.Date ?? column.Date)</b></span>
             <span class="spacer"></span>
-            <a class="compare-with quiet" href="@State.Link("compare", ("a", SessionId))" title="Compare this session with another">Compare with…</a>
+            <a class="compare-with quiet" href="@State.Link("compare", ("ref", SessionId))" title="Compare other sessions with this one">Compare with…</a>
             <button type="button" class="link-btn quiet details-toggle" aria-expanded="@(showDetails ? "true" : "false")" aria-controls="session-details"
                     @onclick="() => showDetails = !showDetails">Versions and details @(showDetails ? "▴" : "▾")</button>
         </div>
@@ -136,7 +136,7 @@
         @foreach (var (section, rows) in shownRows)
         {
             <section class="group" data-group="@section.Group">
-                <h2 class="gh"><span class="name" title="@section.Group">@GroupName(section.Group)</span> <span class="g-counts">@GroupCounts(section.Summary)</span></h2>
+                <h2 class="gh"><span class="name" title="@section.Group">@ResultDisplay.GroupName(section.Group)</span> <span class="g-counts">@GroupCounts(section.Summary)</span></h2>
                 @foreach (var block in rows)
                 {
                     if (block.Merged)
@@ -291,8 +291,6 @@
             ? $"In {Plural(total, "data stream", "data streams")}"
             : $"In {withProblems} of {Plural(total, "data stream", "data streams")}";
     }
-
-    private static string GroupName(string group) => group == ResultDisplay.NoGroup ? "No group" : Readable.Group(group);
 
     // a group's header names only its problems, each after its glyph; a group without problems shows a quiet check
     private static RenderFragment GroupCounts(Summary s)

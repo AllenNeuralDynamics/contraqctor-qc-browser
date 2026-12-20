@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Qc.Core.Agent;
+using Qc.Core.Insights;
 using Qc.Core.View;
 using Qc.Data.Cache;
 using Qc.Data.Results;
@@ -57,9 +58,9 @@ public sealed class AgentToolbox
             new("show_insight",
                 "Open one of the cross-session views, with the session filters (the same as show_view's; only_failing is ignored): " +
                 "rigs (rig health: failing share per rig and week), cofail (checks that fail together), subjects (subject timeline), " +
-                "versions (failing share per week by contract version) or compare (two sessions side by side: give a and b, session_id values).",
+                "versions (failing share per week by contract version) or compare (2 to 8 sessions side by side, each compared with the first, the reference: give their session_id values in sessions).",
                 Schema(("view", S, "rigs, cofail, subjects, versions or compare"), ("filters", "object", "the filters"),
-                    ("a", S, "for compare: the first session_id; else empty"), ("b", S, "for compare: the second session_id; else empty"))),
+                    ("sessions", L, "for compare: 2 to 8 session_id values, the reference first; else empty"))),
         };
         if (sandbox is not null)
         {
@@ -253,15 +254,17 @@ public sealed class AgentToolbox
         var parameters = new List<KeyValuePair<string, string>>();
         if (name == "compare")
         {
-            var a = args.ContainsKey("a") ? Str(args, "a", allowEmpty: true).Trim() : "";
-            var b = args.ContainsKey("b") ? Str(args, "b", allowEmpty: true).Trim() : "";
-            if (a.Length == 0 || b.Length == 0) throw new AgentToolException("compare needs both `a` and `b`, each a session_id.");
+            // `sessions`, the reference first; a call in the older shape gives `a` (the reference) and `b`
+            var ids = args.ContainsKey("sessions")
+                ? Values(args, "sessions")
+                : new[] { "a", "b" }.Where(args.ContainsKey).Select(k => Str(args, k, allowEmpty: true).Trim()).Where(s => s.Length > 0).Distinct().ToList();
+            if (ids.Count is < CompareSelection.Fewest or > CompareSelection.Most)
+                throw new AgentToolException($"compare needs {CompareSelection.Fewest} to {CompareSelection.Most} different session_id values in `sessions`, the reference first (it got {ids.Count}).");
             var known = (await cache.FacetsAsync(ct)).Sessions;
-            foreach (var id in new[] { a, b }.Where(id => !known.Any(v => v.Value == id && v.SessionId == id)))
+            foreach (var id in ids.Where(id => !known.Any(v => v.Value == id && v.SessionId == id)))
                 warnings.Add($"No session in the cache has session_id `{id}`.");
-            parameters.Add(new("a", a));
-            parameters.Add(new("b", b));
-            // the compare page shows two sessions, whatever the filters
+            parameters.AddRange(CompareSelection.Of(ids).Parameters());
+            // the compare page shows the sessions named, whatever the filters
             query = MatrixQuery.Default;
         }
 

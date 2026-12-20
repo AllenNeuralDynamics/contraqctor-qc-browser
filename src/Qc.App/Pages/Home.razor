@@ -51,9 +51,10 @@
                 @if (picked.Count > 0)
                 {
                     <span class="compare-picked">
-                        @if (picked.Count == 2)
+                        @if (picked.Count >= CompareSelection.Fewest)
                         {
-                            <a class="compare-go" href="@State.Link("compare", ("a", picked[0]), ("b", picked[1]))">Compare the 2 picked sessions</a>
+                            <a class="compare-go" href="@State.Link("compare", CompareSelection.Of(picked).Parameters().Select(p => (p.Key, p.Value)).ToArray())"
+                               title="The first picked is the reference">Compare the @picked.Count picked sessions</a>
                         }
                         else
                         {
@@ -198,16 +199,15 @@
         }
     }
 
-    // sessions ticked in the column headers to compare: two at most, a third replaces the first
+    // sessions ticked in the column headers to compare, in the order ticked (the first is the reference): eight at
+    // most, a ninth replaces the eighth (so a ticked box is always a picked session)
     private List<string> picked = [];
 
     private void Pick(string sessionId)
     {
-        if (!picked.Remove(sessionId))
-        {
-            picked.Add(sessionId);
-            if (picked.Count > 2) picked.RemoveAt(0);
-        }
+        if (picked.Remove(sessionId)) return;
+        if (picked.Count >= CompareSelection.Most) picked.RemoveAt(picked.Count - 1);
+        picked.Add(sessionId);
     }
 
     private void Arrange() =>

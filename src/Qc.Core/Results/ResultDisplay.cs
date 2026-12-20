@@ -87,6 +87,9 @@ public static class ResultDisplay
     /// <summary>Name shown for results without a group; such results come last.</summary>
     public const string NoGroup = "(no group)";
 
+    /// <summary>A group as people read it (<see cref="Readable.Group"/>); "No group" for <see cref="NoGroup"/>.</summary>
+    public static string GroupName(string group) => group == NoGroup ? "No group" : Readable.Group(group);
+
     /// <summary>Largest text artifact shown, in bytes (200 KB).</summary>
     public const int TextLimit = 200 * 1024;
 
