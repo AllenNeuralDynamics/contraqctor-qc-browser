@@ -381,6 +381,10 @@ def test_left_running_note_without_a_live_process():
 def test_left_running_note_names_a_live_qc_runner():
     process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", "-m", "qc_runner.cli", "run"])
     try:
+        # Just after fork, /proc shows the parent's command line until the child execs.
+        deadline = time.monotonic() + 10
+        while not running_qc_runner(process.pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
         assert running_qc_runner(process.pid)
         assert f"pid {process.pid}) was left to finish" in left_running_note(process.pid)
     finally:
