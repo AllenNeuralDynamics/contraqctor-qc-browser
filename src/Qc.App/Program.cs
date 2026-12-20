@@ -1,11 +1,40 @@
+using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.AspNetCore.Components.WebAssembly.Hosting;
+using Microsoft.Extensions.Logging;
 using Qc.App;
+using Qc.App.Services;
+using Qc.Data;
+using Qc.Data.Cache;
+using Qc.Data.Results;
 
 var builder = WebAssemblyHostBuilder.CreateDefault(args);
 builder.RootComponents.Add<App>("#app");
 builder.RootComponents.Add<HeadOutlet>("head::after");
 
+// the app's own files
 builder.Services.AddSingleton(new HttpClient { BaseAddress = new Uri(builder.HostEnvironment.BaseAddress) });
 
-await builder.Build().RunAsync();
+// The QC data: ?root= in the address, else DataRoot in appsettings.json. Data clients request absolute
+// addresses under that root, never relative to the app's base address.
+builder.Services.AddSingleton(sp => DataRootOptions.Resolve(
+    sp.GetRequiredService<NavigationManager>().Uri,
+    builder.HostEnvironment.BaseAddress,
+    builder.Configuration["DataRoot"]));
+var dataHttp = new HttpClient();
+builder.Services.AddSingleton<DuckDbEngine>();
+builder.Services.AddSingleton<IQueryEngine>(sp => sp.GetRequiredService<DuckDbEngine>());
+builder.Services.AddSingleton(sp => new CacheClient(
+    dataHttp,
+    sp.GetRequiredService<IQueryEngine>(),
+    sp.GetRequiredService<DataRootOptions>().Root,
+    sp.GetRequiredService<ILogger<CacheClient>>()));
+builder.Services.AddSingleton(sp => new ResultsClient(
+    dataHttp,
+    sp.GetRequiredService<DataRootOptions>().Root,
+    sp.GetRequiredService<ILogger<ResultsClient>>()));
+
+var host = builder.Build();
+// read ?root= from the address the app was opened with, before any navigation can drop it
+host.Services.GetRequiredService<DataRootOptions>();
+await host.RunAsync();

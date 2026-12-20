@@ -1,0 +1,137 @@
+using System.Globalization;
+using System.Text;
+
+namespace Qc.Core.Cache;
+
+/// <summary>
+/// SQL text (DuckDB dialect) for reading the QC results cache. Every value is written as an
+/// escaped literal (single quotes doubled), never spliced in raw.
+/// </summary>
+/// <remarks>
+/// <see cref="LatestViews"/> defines three views over the Parquet parts the manifest lists:
+/// <c>sessions</c> holds the latest run of each <c>session_id</c> (greatest <c>created</c>), and
+/// <c>results</c> and <c>metrics</c> hold only rows of those runs. The other queries read the views.
+/// </remarks>
+public static class CacheSql
+{
+    // Columns and types of the cache tables (contraqctor's src/contraqctor/qc/results/_cache.py),
+    // used to define an empty view for a table without parts.
+    private static readonly IReadOnlyDictionary<string, (string Name, string Type)[]> Columns =
+        new Dictionary<string, (string Name, string Type)[]>(StringComparer.Ordinal)
+        {
+            ["sessions"] =
+            [
+                ("run_id", "VARCHAR"), ("session_id", "VARCHAR"), ("asset_name", "VARCHAR"), ("location", "VARCHAR"),
+                ("created", "TIMESTAMPTZ"), ("contract_name", "VARCHAR"), ("contract_version", "VARCHAR"),
+                ("contraqctor_version", "VARCHAR"), ("passed", "INTEGER"), ("failed", "INTEGER"), ("warning", "INTEGER"),
+                ("skipped", "INTEGER"), ("error", "INTEGER"), ("subject_id", "VARCHAR"), ("session_name", "VARCHAR"),
+                ("session_date", "TIMESTAMPTZ"), ("rig_name", "VARCHAR"), ("computer_name", "VARCHAR"),
+            ],
+            ["results"] =
+            [
+                ("run_id", "VARCHAR"), ("session_id", "VARCHAR"), ("key", "VARCHAR"), ("group", "VARCHAR"),
+                ("suite", "VARCHAR"), ("test", "VARCHAR"), ("stream_path", "VARCHAR"), ("instance", "VARCHAR"),
+                ("status", "VARCHAR"), ("message", "VARCHAR"), ("artifact_count", "INTEGER"),
+            ],
+            ["metrics"] =
+            [
+                ("run_id", "VARCHAR"), ("session_id", "VARCHAR"), ("key", "VARCHAR"), ("instance", "VARCHAR"),
+                ("name", "VARCHAR"), ("value", "DOUBLE"), ("unit", "VARCHAR"), ("min", "DOUBLE"), ("max", "DOUBLE"),
+            ],
+        };
+
+    private const string SessionDate = "coalesce(session_date, created)";
+
+    /// <summary>
+    /// Statements (separated by <c>;</c>) that (re)define the <c>sessions</c>, <c>results</c> and
+    /// <c>metrics</c> views over the parts of <paramref name="manifest"/>.
+    /// </summary>
+    /// <remarks>
+    /// <c>sessions</c> keeps, per <c>session_id</c>, the row with the greatest <c>created</c>.
+    /// <c>results</c> and <c>metrics</c> keep the rows whose <c>run_id</c> is in <c>sessions</c>, and
+    /// of a run listed in several parts (the same folder appended twice) only the rows of the first
+    /// part by name, so nothing is counted twice. A table without parts is an empty view with the
+    /// table's columns. Retired parts are not in <see cref="Manifest.Tables"/> and are never read.
+    /// </remarks>
+    /// <param name="cacheRoot">Address of the cache folder (holding <c>manifest.json</c>), ending in <c>/</c>.</param>
+    /// <exception cref="InvalidDataException">A part path is not a relative path inside the cache.</exception>
+    public static string LatestViews(Manifest manifest, Uri cacheRoot)
+    {
+        string Parts(string table) => string.Join(", ",
+            manifest.Tables.GetValueOrDefault(table, []).Select(p => Literal(RelativePath.Resolve(cacheRoot, p).AbsoluteUri)));
+
+        bool Empty(string table) => manifest.Tables.GetValueOrDefault(table, []).Count == 0;
+
+        var sql = new StringBuilder();
+        sql.Append("CREATE OR REPLACE VIEW sessions AS ");
+        sql.Append(Empty("sessions")
+            ? EmptyTable("sessions")
+            : $"SELECT * FROM read_parquet([{Parts("sessions")}]) QUALIFY row_number() OVER (PARTITION BY session_id ORDER BY created DESC) = 1");
+        sql.Append(";\n");
+        foreach (var table in new[] { "results", "metrics" })
+        {
+            sql.Append($"CREATE OR REPLACE VIEW {table} AS ");
+            sql.Append(Empty(table)
+                ? EmptyTable(table)
+                : $"SELECT * EXCLUDE (filename) FROM read_parquet([{Parts(table)}], filename = true)"
+                  + " WHERE run_id IN (SELECT run_id FROM sessions)"
+                  + " QUALIFY dense_rank() OVER (PARTITION BY run_id ORDER BY filename) = 1");
+            sql.Append(table == "metrics" ? ";" : ";\n");
+        }
+
+        return sql.ToString();
+    }
+
+    /// <summary>
+    /// A page of sessions matching <paramref name="filter"/>, newest first, with the columns
+    /// <c>session_id</c>, <c>run_id</c>, <c>asset_name</c>, <c>date</c>, <c>rig_name</c> and <c>subject_id</c>.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">The limit is below 1 or the offset below 0.</exception>
+    public static string Sessions(SessionFilter filter)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(filter.Limit, 1, nameof(filter));
+        ArgumentOutOfRangeException.ThrowIfNegative(filter.Offset, nameof(filter));
+
+        var conditions = new List<string>();
+        if (filter.From is { } from) conditions.Add($"{SessionDate} >= {Timestamp(from)}");
+        if (filter.To is { } to) conditions.Add($"{SessionDate} <= {Timestamp(to)}");
+        if (filter.Rigs.Count > 0) conditions.Add($"rig_name IN ({List(filter.Rigs)})");
+        if (filter.Subjects.Count > 0) conditions.Add($"subject_id IN ({List(filter.Subjects)})");
+        if (filter.ContractVersion is { } version) conditions.Add($"contract_version = {Literal(version)}");
+
+        var where = conditions.Count > 0 ? string.Join(" AND ", conditions) : "true";
+        return $"SELECT session_id, run_id, asset_name, {SessionDate} AS \"date\", rig_name, subject_id FROM sessions"
+            + $" WHERE {where} ORDER BY \"date\" DESC NULLS LAST, session_id"
+            + string.Create(CultureInfo.InvariantCulture, $" LIMIT {filter.Limit} OFFSET {filter.Offset}");
+    }
+
+    /// <summary>
+    /// The results of the sessions, with the columns <c>session_id</c>, <c>key</c>, <c>stream_path</c>,
+    /// <c>instance</c>, <c>status</c> and <c>message</c>.
+    /// </summary>
+    public static string ResultsFor(IReadOnlyList<string> sessionIds) =>
+        "SELECT session_id, \"key\", stream_path, instance, status, message FROM results"
+        + $" WHERE {InSessions(sessionIds)} ORDER BY session_id, \"key\", instance";
+
+    /// <summary>
+    /// The metrics of the result <paramref name="key"/> in the sessions, with the columns
+    /// <c>session_id</c>, <c>instance</c>, <c>name</c>, <c>value</c>, <c>unit</c>, <c>min</c> and <c>max</c>.
+    /// </summary>
+    public static string MetricsFor(string key, IReadOnlyList<string> sessionIds) =>
+        "SELECT session_id, instance, name, \"value\", unit, \"min\", \"max\" FROM metrics"
+        + $" WHERE \"key\" = {Literal(key)} AND {InSessions(sessionIds)} ORDER BY session_id, instance, name";
+
+    /// <summary>A SQL string literal: the text in single quotes, with single quotes doubled.</summary>
+    public static string Literal(string value) => "'" + value.Replace("'", "''", StringComparison.Ordinal) + "'";
+
+    private static string List(IEnumerable<string> values) => string.Join(", ", values.Select(Literal));
+
+    private static string InSessions(IReadOnlyList<string> sessionIds) =>
+        sessionIds.Count == 0 ? "false" : $"session_id IN ({List(sessionIds)})";
+
+    private static string Timestamp(DateTimeOffset value) =>
+        "TIMESTAMPTZ " + Literal(value.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture) + "+00");
+
+    private static string EmptyTable(string table) =>
+        "SELECT " + string.Join(", ", Columns[table].Select(c => $"CAST(NULL AS {c.Type}) AS \"{c.Name}\"")) + " LIMIT 0";
+}

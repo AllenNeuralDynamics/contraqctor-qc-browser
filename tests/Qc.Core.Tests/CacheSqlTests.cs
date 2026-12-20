@@ -1,0 +1,169 @@
+using Qc.Core.Cache;
+
+namespace Qc.Core.Tests;
+
+public class CacheSqlTests
+{
+    private static readonly Uri CacheRoot = new("https://data.example.org/qc/cache/");
+
+    private static Manifest ManifestWith(
+        IReadOnlyList<string>? sessions = null,
+        IReadOnlyList<string>? results = null,
+        IReadOnlyList<string>? metrics = null) =>
+        new(1, new Dictionary<string, IReadOnlyList<string>>
+        {
+            ["sessions"] = sessions ?? [],
+            ["results"] = results ?? [],
+            ["metrics"] = metrics ?? [],
+        }, null);
+
+    private static SessionFilter NoFilter(int limit = 60, int offset = 0) => new(null, null, [], [], null, limit, offset);
+
+    [Fact]
+    public void LatestViewsKeepsTheLatestRunOfEachSession()
+    {
+        var sql = CacheSql.LatestViews(
+            ManifestWith(["sessions/a.parquet", "sessions/b.parquet"], ["results/a.parquet"], ["metrics/a.parquet"]),
+            CacheRoot);
+
+        Assert.Equal(
+            "CREATE OR REPLACE VIEW sessions AS SELECT * FROM read_parquet(["
+            + "'https://data.example.org/qc/cache/sessions/a.parquet', 'https://data.example.org/qc/cache/sessions/b.parquet'"
+            + "]) QUALIFY row_number() OVER (PARTITION BY session_id ORDER BY created DESC) = 1;\n"
+            + "CREATE OR REPLACE VIEW results AS SELECT * EXCLUDE (filename) FROM read_parquet(["
+            + "'https://data.example.org/qc/cache/results/a.parquet'"
+            + "], filename = true) WHERE run_id IN (SELECT run_id FROM sessions)"
+            + " QUALIFY dense_rank() OVER (PARTITION BY run_id ORDER BY filename) = 1;\n"
+            + "CREATE OR REPLACE VIEW metrics AS SELECT * EXCLUDE (filename) FROM read_parquet(["
+            + "'https://data.example.org/qc/cache/metrics/a.parquet'"
+            + "], filename = true) WHERE run_id IN (SELECT run_id FROM sessions)"
+            + " QUALIFY dense_rank() OVER (PARTITION BY run_id ORDER BY filename) = 1;",
+            sql);
+    }
+
+    [Fact]
+    public void LatestViewsGivesEmptyTypedViewsForTablesWithoutParts()
+    {
+        var sql = CacheSql.LatestViews(ManifestWith(), CacheRoot);
+
+        Assert.DoesNotContain("read_parquet", sql);
+        Assert.Contains(
+            "CREATE OR REPLACE VIEW sessions AS SELECT CAST(NULL AS VARCHAR) AS \"run_id\", CAST(NULL AS VARCHAR) AS \"session_id\",",
+            sql);
+        Assert.Contains("CAST(NULL AS TIMESTAMPTZ) AS \"created\"", sql);
+        Assert.Contains("CAST(NULL AS INTEGER) AS \"passed\"", sql);
+        Assert.Contains("CAST(NULL AS DOUBLE) AS \"value\"", sql);
+        Assert.Contains("CAST(NULL AS INTEGER) AS \"artifact_count\" LIMIT 0;", sql);
+    }
+
+    [Fact]
+    public void LatestViewsTreatsAMissingTableAsEmpty()
+    {
+        var manifest = new Manifest(1, new Dictionary<string, IReadOnlyList<string>>
+        {
+            ["sessions"] = ["sessions/a.parquet"],
+        }, null);
+
+        var sql = CacheSql.LatestViews(manifest, CacheRoot);
+
+        Assert.Contains("CREATE OR REPLACE VIEW results AS SELECT CAST(NULL AS VARCHAR) AS \"run_id\"", sql);
+        Assert.Contains("CREATE OR REPLACE VIEW metrics AS SELECT CAST(NULL AS VARCHAR) AS \"run_id\"", sql);
+    }
+
+    [Fact]
+    public void LatestViewsEscapesPartPaths()
+    {
+        var sql = CacheSql.LatestViews(ManifestWith(["sessions/it's here.parquet"]), CacheRoot);
+
+        Assert.Contains("'https://data.example.org/qc/cache/sessions/it%27s%20here.parquet'", sql);
+    }
+
+    [Theory]
+    [InlineData("../outside.parquet")]
+    [InlineData("sessions/./a.parquet")]
+    [InlineData("https://elsewhere.example.org/a.parquet")]
+    [InlineData("/rooted.parquet")]
+    [InlineData("")]
+    public void LatestViewsKeepsPartsInsideTheCache(string part)
+    {
+        Assert.Throws<InvalidDataException>(() => CacheSql.LatestViews(ManifestWith([part]), CacheRoot));
+    }
+
+    [Fact]
+    public void SessionsWithoutFiltersPagesTheNewestFirst()
+    {
+        Assert.Equal(
+            "SELECT session_id, run_id, asset_name, coalesce(session_date, created) AS \"date\", rig_name, subject_id"
+            + " FROM sessions WHERE true ORDER BY \"date\" DESC NULLS LAST, session_id LIMIT 60 OFFSET 120",
+            CacheSql.Sessions(NoFilter(60, 120)));
+    }
+
+    [Fact]
+    public void SessionsEscapesEveryLiteralOfTheFilter()
+    {
+        var filter = new SessionFilter(
+            new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.FromHours(-8)),
+            new DateTimeOffset(2026, 2, 1, 0, 0, 0, TimeSpan.Zero),
+            ["rig-1", "O'Brien's rig"],
+            ["000'1"],
+            "1.0'0",
+            30,
+            0);
+
+        Assert.Equal(
+            "SELECT session_id, run_id, asset_name, coalesce(session_date, created) AS \"date\", rig_name, subject_id"
+            + " FROM sessions"
+            + " WHERE coalesce(session_date, created) >= TIMESTAMPTZ '2026-01-02 11:04:05.000000+00'"
+            + " AND coalesce(session_date, created) <= TIMESTAMPTZ '2026-02-01 00:00:00.000000+00'"
+            + " AND rig_name IN ('rig-1', 'O''Brien''s rig')"
+            + " AND subject_id IN ('000''1')"
+            + " AND contract_version = '1.0''0'"
+            + " ORDER BY \"date\" DESC NULLS LAST, session_id LIMIT 30 OFFSET 0",
+            CacheSql.Sessions(filter));
+    }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(10, -1)]
+    public void SessionsRejectsABadPage(int limit, int offset)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => CacheSql.Sessions(NoFilter(limit, offset)));
+    }
+
+    [Fact]
+    public void ResultsForSelectsTheCellInputsOfTheSessions()
+    {
+        Assert.Equal(
+            "SELECT session_id, \"key\", stream_path, instance, status, message FROM results"
+            + " WHERE session_id IN ('a', 'b''c') ORDER BY session_id, \"key\", instance",
+            CacheSql.ResultsFor(["a", "b'c"]));
+    }
+
+    [Fact]
+    public void ResultsForNoSessionsSelectsNothing()
+    {
+        Assert.Contains("WHERE false", CacheSql.ResultsFor([]));
+    }
+
+    [Fact]
+    public void MetricsForSelectsTheMetricsOfAKey()
+    {
+        Assert.Equal(
+            "SELECT session_id, instance, name, \"value\", unit, \"min\", \"max\" FROM metrics"
+            + " WHERE \"key\" = 'EventsQc.test_rate @ it''s' AND session_id IN ('a')"
+            + " ORDER BY session_id, instance, name",
+            CacheSql.MetricsFor("EventsQc.test_rate @ it's", ["a"]));
+    }
+
+    [Fact]
+    public void MetricsForNoSessionsSelectsNothing()
+    {
+        Assert.Contains("AND false", CacheSql.MetricsFor("k", []));
+    }
+
+    [Fact]
+    public void LiteralDoublesSingleQuotes()
+    {
+        Assert.Equal("'it''s'''", CacheSql.Literal("it's'"));
+    }
+}
