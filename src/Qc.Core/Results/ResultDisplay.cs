@@ -30,6 +30,19 @@ public sealed record ResultRow(IReadOnlyList<ResultEntry> Entries)
     public IReadOnlyList<string> Instances => Entries.Select(ResultDisplay.Instance).ToList();
 }
 
+/// <summary>
+/// One entry of a group on the session page: a single row, or several problem rows of different checks with the same
+/// status and the identical message, shown once as "N checks". Rows are in the order they ran.
+/// </summary>
+public sealed record ResultBlock(IReadOnlyList<ResultRow> Rows)
+{
+    /// <summary>The first row, which the block's status and message are taken from.</summary>
+    public ResultRow First => Rows[0];
+
+    /// <summary>Several checks are merged into this block.</summary>
+    public bool Merged => Rows.Count > 1;
+}
+
 /// <summary>A metric of a result with its spec.</summary>
 /// <param name="Value">The value as text: a number, <c>true</c>/<c>false</c>, or <c>–</c> when there is none.</param>
 /// <param name="OutOfRange">The value is below <paramref name="Min"/> or above <paramref name="Max"/>.</param>
@@ -164,6 +177,31 @@ public static class ResultDisplay
             if (Instance(entry).Length > 0) byCheck.TryAdd(id, created);
         }
         return rows.Select(r => new ResultRow(r)).ToList();
+    }
+
+    /// <summary>
+    /// The blocks of a group: its <see cref="Rows"/>, where problem rows (failed, error, warning) of different checks with
+    /// the same status and the identical, non-empty message are one block, placed where the first of them ran.
+    /// </summary>
+    public static IReadOnlyList<ResultBlock> Blocks(ResultSection section)
+    {
+        var blocks = new List<List<ResultRow>>();
+        var byMessage = new Dictionary<(QcStatus Status, string Message), List<ResultRow>>();
+        foreach (var row in Rows(section))
+        {
+            var message = (row.First.Message ?? "").Trim();
+            var problem = row.First.Status is QcStatus.Failed or QcStatus.Error or QcStatus.Warning;
+            var id = (row.First.Status, message);
+            if (problem && message.Length > 0 && byMessage.TryGetValue(id, out var block) && block.All(r => r.First.Key != row.First.Key))
+            {
+                block.Add(row);
+                continue;
+            }
+            var created = new List<ResultRow> { row };
+            blocks.Add(created);
+            if (problem && message.Length > 0) byMessage.TryAdd(id, created);
+        }
+        return blocks.Select(b => new ResultBlock(b)).ToList();
     }
 
     /// <summary>The instance of a result, <c>/</c>-joined; empty when it has none.</summary>

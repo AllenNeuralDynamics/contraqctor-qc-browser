@@ -1,0 +1,48 @@
+@using Qc.Core.Matrix
+@using Qc.Core.Results
+
+@*
+    Problems of several checks in one group with the same status and the identical message: one row, "N checks", with
+    the message once. Open, it lists the checks, each still a row that opens to its own evidence and footer.
+*@
+<details class="result block s-@Status" data-count="@Block.Rows.Count" open="@Open">
+    <summary>
+        <span class="mark s-@Status" title="@Status">@MatrixDisplay.Symbol(Block.First.First.Status)</span>
+        <span class="name"><span class="test">@Block.Rows.Count checks</span></span>
+        <span class="msg-line">@Message</span>
+    </summary>
+    <div class="body">
+        @if (Message.Length > 90 || Message.Contains('\n'))
+        {
+            <p class="message">@Message</p>
+        }
+        <div class="checks">
+            @foreach (var row in Block.Rows)
+            {
+                var highlighted = Key is not null && row.Entries.Any(e => e.Key == Key);
+                <ResultCard Row="row" AssetName="@AssetName" Group="@Group" Highlight="highlighted" Open="highlighted" InBlock="true" />
+            }
+        </div>
+    </div>
+</details>
+
+@code {
+    /// <summary>The checks of the block, in the order they ran.</summary>
+    [Parameter, EditorRequired] public ResultBlock Block { get; set; } = default!;
+
+    /// <summary>The session's asset name, for the rows' links.</summary>
+    [Parameter, EditorRequired] public string AssetName { get; set; } = "";
+
+    /// <summary>The group the block sits in.</summary>
+    [Parameter] public string Group { get; set; } = "";
+
+    /// <summary>The key asked for in the address (<c>?key=</c>), whose row is opened and highlighted.</summary>
+    [Parameter] public string? Key { get; set; }
+
+    /// <summary>Whether the block starts open.</summary>
+    [Parameter] public bool Open { get; set; }
+
+    private string Status => MatrixDisplay.Name(Block.First.First.Status);
+
+    private string Message => (Block.First.First.Message ?? "").Trim();
+}

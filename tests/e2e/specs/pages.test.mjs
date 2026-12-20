@@ -234,6 +234,62 @@ describe('session page', () => {
     await context.close();
   });
 
+  it('problems of several checks with one message are one row, "N checks", that lists the checks', async () => {
+    const context = await browser.newContext({ timezoneId: 'UTC' });
+    const page = await context.newPage();
+    const keys = ['VideoQc.test_frame_count @ video', 'VideoQc.test_is_start_bounded @ video', 'VideoQc.test_match_expected_fps @ video'];
+    await patchResults(page, results => {
+      for (const key of keys) {
+        const test = key.split(' @ ')[0].split('.')[1];
+        results.results.push({
+          group: 'Video', suite: 'example.qc.VideoQc', test, stream: null, status: 'error', message: 'No video file found.',
+          description: `About ${test}.`, metrics: {}, metric_specs: {}, tables: {}, artifacts: [], data: null,
+          error: { type: 'FileNotFoundError', message: 'No video file found.', traceback: 'Traceback' }, key,
+        });
+      }
+    });
+    const { appUrl } = await import('../helpers.mjs');
+    await page.goto(appUrl() + sessionUrl(SESSION));
+    await page.waitForSelector('.group[data-group="Video"] .result.block', { timeout: 90000 });
+    const block = page.locator('.group[data-group="Video"] > .result.block');
+    assert.equal(await block.count(), 1);
+    assert.equal(await block.locator('> summary .test').textContent(), '3 checks');
+    assert.equal(await block.locator('> summary .msg-line').textContent(), 'No video file found.');
+    // the message once: the checks inside show no message line of their own
+    assert.equal(await block.locator('.checks .msg-line').count(), 0);
+
+    await block.locator('> summary').click();
+    const checks = block.locator('.checks > details.result');
+    assert.deepEqual(await checks.locator('> summary .test').allTextContents(), ['Frame count', 'Is start bounded', 'Match expected FPS']);
+    // each check still opens to its own evidence and footer
+    const fps = block.locator(`.checks > details.result[data-key="${keys[2]}"]`);
+    assert.equal(await fps.evaluate(e => e.open), false);
+    await fps.locator('> summary').click();
+    assert.match(await fps.locator('.error-info').innerText(), /FileNotFoundError/);
+    assert.equal(await fps.locator('.foot .key').textContent(), keys[2]);
+    await context.close();
+  });
+
+  it('a ?key= inside a block of checks opens the block and highlights the check', async () => {
+    const context = await browser.newContext({ timezoneId: 'UTC' });
+    const page = await context.newPage();
+    const keys = ['VideoQc.test_a @ video', 'VideoQc.test_b @ video'];
+    await patchResults(page, results => {
+      for (const key of keys) {
+        results.results.push({ group: 'Video', suite: 'example.qc.VideoQc', test: key.split(' @ ')[0].split('.')[1], stream: null,
+          status: 'failed', message: 'Same.', description: null, metrics: {}, metric_specs: {}, tables: {}, artifacts: [], data: null, error: null, key });
+      }
+    });
+    const { appUrl } = await import('../helpers.mjs');
+    await page.goto(appUrl() + sessionUrl(SESSION, `key=${encodeURIComponent(keys[1])}&`));
+    const hl = page.locator('.result.block .result.hl');
+    await hl.waitFor({ timeout: 90000 });
+    assert.equal(await hl.getAttribute('data-key'), keys[1]);
+    assert.equal(await page.locator('.result.block').evaluate(e => e.open), true);
+    assert.equal(await hl.evaluate(e => e.open), true);
+    await context.close();
+  });
+
   it('an unknown session says it is not in the cache', async () => {
     const { page, context } = await openApp(browser, sessionUrl('nope'), { wait: SESSION_READY });
     assert.match(await page.innerText('.session-page .msg.error'), /not in the QC cache/);

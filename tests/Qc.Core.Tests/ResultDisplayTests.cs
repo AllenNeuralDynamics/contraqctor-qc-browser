@@ -102,6 +102,33 @@ public class ResultDisplayTests
     }
 
     [Fact]
+    public void ProblemsOfDifferentChecksWithTheIdenticalMessageAreOneBlock()
+    {
+        var file = Parse("""
+            {"group": "FaceCamera", "suite": "a.Video", "test": "t1", "status": "error", "message": "No video file", "key": "k1"},
+            {"group": "FaceCamera", "suite": "a.Video", "test": "t2", "status": "failed", "message": "shape", "key": "k2"},
+            {"group": "FaceCamera", "suite": "a.Video", "test": "t3", "status": "error", "message": " No video file ", "key": "k3"},
+            {"group": "FaceCamera", "suite": "a.Video", "test": "t4", "status": "failed", "message": "No video file", "key": "k4"},
+            {"group": "FaceCamera", "suite": "a.Video", "test": "t5", "status": "passed", "message": "ok", "key": "k5"},
+            {"group": "FaceCamera", "suite": "a.Video", "test": "t6", "status": "passed", "message": "ok", "key": "k6"},
+            {"group": "FaceCamera", "suite": "a.Video", "test": "t7", "status": "error", "message": "No video file", "key": "k7", "stream": {"path": ["c"], "instance": ["A"]}},
+            {"group": "FaceCamera", "suite": "a.Video", "test": "t7", "status": "error", "message": "No video file", "key": "k7", "stream": {"path": ["c"], "instance": ["B"]}},
+            {"group": "FaceCamera", "suite": "a.Video", "test": "t8", "status": "error", "message": "", "key": "k8"},
+            {"group": "FaceCamera", "suite": "a.Video", "test": "t9", "status": "error", "message": "", "key": "k9"}
+            """);
+
+        var blocks = ResultDisplay.Blocks(ResultDisplay.Sections(file.Results).Single());
+
+        // the three errors with one message are one block, where the first ran; the same-check instances stay one row (×2)
+        Assert.Equal(["k1", "k3", "k7"], blocks[0].Rows.Select(r => r.First.Key));
+        Assert.True(blocks[0].Merged);
+        Assert.Equal(2, blocks[0].Rows[2].Count);
+        // another status, passed results and empty messages are never merged
+        Assert.Equal(["k2", "k4", "k5", "k6", "k8", "k9"], blocks.Skip(1).Select(b => b.First.First.Key));
+        Assert.All(blocks.Skip(1), b => Assert.False(b.Merged));
+    }
+
+    [Fact]
     public void MetricRowsJoinValuesWithTheirSpecs()
     {
         var entry = Entry("""

@@ -68,12 +68,23 @@ public static class Readable
         return words;
     }
 
-    // the first word capitalised, the others lower case unless they are acronyms (two or more capitals)
+    /// <summary>
+    /// Words always written in capitals, however the name spells them: <c>VrForaging</c> is "VR foraging",
+    /// <c>test_fw_version</c> is "FW version". Harp is a name, not an acronym, so <c>HARP</c> reads "Harp".
+    /// </summary>
+    public static readonly IReadOnlySet<string> Acronyms = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "VR", "FW", "FPS", "ADC", "ID", "IO", "USB",
+    };
+
+    // the first word capitalised, the others lower case unless they are acronyms (listed, or two or more capitals)
     private static string Sentence(List<string> words)
     {
         if (words.Count == 0) return "";
         var parts = words.Select((w, i) =>
         {
+            if (Acronyms.Contains(w)) return w.ToUpperInvariant();
+            if (w.Equals("harp", StringComparison.OrdinalIgnoreCase)) return "Harp";
             var acronym = w.Length > 1 && w.All(ch => !char.IsLetter(ch) || char.IsUpper(ch));
             if (acronym) return w;
             var lower = w.ToLowerInvariant();

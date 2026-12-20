@@ -33,7 +33,6 @@ details.result .test { font-weight: 500; }
 details.result .times { margin-left: 6px; font-size: 12px; color: var(--muted); }
 details.result .inst { margin-left: 8px; font: 12px var(--mono); color: var(--muted); }
 details.result .msg-line { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #3d434a; }
-details.result[open] .msg-line { white-space: normal; }
 details.result.s-passed .test, details.result.s-skipped .test { font-weight: 400; }
 details.result.s-passed .msg-line, details.result.s-skipped .msg-line { color: var(--muted); }
 details.result.hl > summary { background: #e9effb; }
@@ -99,3 +98,8 @@ details.result .foot details p { margin: 6px 0 0; color: var(--ink); white-space
 }
 .session-meta .compare-with { color: var(--muted); font-size: var(--t-small); }
 .session-meta .compare-with:hover { color: var(--ink); }
+
+/* several checks with one message: the block's body lists them, each still a row */
+details.result.block > .body { padding-top: 0; }
+details.result.block .checks > details.result:first-child { border-top: 0; }
+details.result.block .checks > details.result > summary { grid-template-columns: 18px minmax(0, 1fr); }

@@ -23,11 +23,14 @@
                 <span class="inst">@instance</span>
             }
         </span>
-        <span class="msg-line">@(string.IsNullOrWhiteSpace(Row.First.Message) ? "" : Row.First.Message!.Trim())</span>
+        @if (!InBlock)
+        {
+            <span class="msg-line">@(string.IsNullOrWhiteSpace(Row.First.Message) ? "" : Row.First.Message!.Trim())</span>
+        }
     </summary>
 
     <div class="body">
-        @if (Row.First.Message is { } message && (message.Length > 90 || message.Contains('\n')))
+        @if (!InBlock && Row.First.Message is { } message && (message.Length > 90 || message.Contains('\n')))
         {
             @* the closed row cuts a long message; the whole of it is here *@
             <p class="message">@message.Trim()</p>
@@ -158,6 +161,9 @@
 
     /// <summary>Show the row open.</summary>
     [Parameter] public bool Open { get; set; }
+
+    /// <summary>The row sits in a block of checks with one message, which the block shows once.</summary>
+    [Parameter] public bool InBlock { get; set; }
 
     private string Status => MatrixDisplay.Name(Row.First.Status);
 
