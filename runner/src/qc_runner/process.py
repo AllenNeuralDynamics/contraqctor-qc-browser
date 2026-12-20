@@ -1,0 +1,161 @@
+"""Running one session's QC in a subprocess with a timeout.
+
+Whatever the pipeline does (raise, exit, hang or write nothing), the session ends up with a ``contraqctor_qc`` folder:
+when the subprocess does not leave fresh results, the runner writes one holding a single ``error`` result (group
+``"runner"``) with the reason and the tail of the subprocess's stderr. Only a failure to write or read that folder
+itself (for example the output bucket being unreachable) raises.
+"""
+
+import datetime
+import logging
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import IO, Any
+
+from contraqctor.qc.base import Result, Status
+from contraqctor.qc.results import RESULTS_FOLDER, ResultsFile, read_results, write_results
+
+from qc_runner.discover import SessionRow, _as_path
+
+logger = logging.getLogger(__name__)
+
+GROUP = "runner"
+SUITE = __name__
+TEST = "process_session"
+TRACEBACK_LIMIT = 20 * 1024
+"""Most bytes of the subprocess's stderr kept in an error result's traceback (the tail is kept)."""
+TRUNCATED = "[... earlier output truncated]\n"
+_LAST_LINE_LIMIT = 500
+
+
+class QCProcessError(Exception):
+    """Why a session's QC subprocess left no results; recorded as the error of the runner's ``error`` result."""
+
+
+@dataclass
+class Processed:
+    """A processed session: its row, the URL of its ``contraqctor_qc`` folder, and the results read from it."""
+
+    row: SessionRow
+    location: str
+    results: ResultsFile
+
+
+def _tail(stderr: IO[bytes]) -> str:
+    """Returns the end of the captured stderr, at most ``TRACEBACK_LIMIT`` bytes plus a truncation marker."""
+    stderr.seek(0, os.SEEK_END)
+    size = stderr.tell()
+    stderr.seek(max(size - TRACEBACK_LIMIT, 0))
+    text = stderr.read().decode("utf-8", errors="ignore")
+    return TRUNCATED + text if size > TRACEBACK_LIMIT else text
+
+
+def _last_line(text: str) -> str:
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return lines[-1][:_LAST_LINE_LIMIT] if lines else ""
+
+
+def _kill_tree(process: subprocess.Popen) -> None:
+    """Kills the subprocess and, on POSIX, every process in its session (pipelines may start their own)."""
+    if sys.platform == "win32":
+        process.kill()
+        return
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        process.kill()
+
+
+def _run_child(pipeline: str, session_path: Path, output: str, timeout_s: float) -> tuple[int | None, str]:
+    """Runs the child; returns its exit code (None when it timed out and was killed) and the tail of its stderr."""
+    command = [sys.executable, "-m", "qc_runner.child", pipeline, str(session_path), output]
+    env = {**os.environ, "MPLBACKEND": "Agg"}
+    with tempfile.TemporaryFile() as stderr:
+        process = subprocess.Popen(
+            command, stdin=subprocess.DEVNULL, stderr=stderr, env=env, start_new_session=sys.platform != "win32"
+        )
+        try:
+            code: int | None = process.wait(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            code = None
+            _kill_tree(process)
+            process.wait()
+        else:
+            if sys.platform != "win32":
+                try:  # clear processes the pipeline left behind
+                    os.killpg(process.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+        return code, _tail(stderr)
+
+
+def _fresh_results(folder: Any, since: datetime.datetime) -> tuple[ResultsFile | None, str]:
+    """Returns the results in ``folder`` if written at or after ``since``, else None and why."""
+    try:
+        results = read_results(folder)
+    except Exception as error:
+        return None, f"{type(error).__name__}: {error}"
+    if results.created < since:
+        return None, f"the results in {folder} are from an earlier run ({results.created.isoformat()})"
+    return results, ""
+
+
+def _write_error(output: Any, message: str, traceback: str) -> None:
+    """Writes a ``contraqctor_qc`` folder with one ``error`` result, replacing any earlier results and assets."""
+    result = Result(
+        status=Status.ERROR,
+        result=None,
+        test_name=TEST,
+        suite_name=SUITE,
+        message=message,
+        exception=QCProcessError(message),
+        traceback=traceback or None,
+    )
+    write_results({GROUP: [result]}, output)
+
+
+def process_session(
+    row: SessionRow, *, pipeline: str, session_path: Path, output_root: str, timeout_s: float
+) -> Processed:
+    """Runs a pipeline's QC on one session in a subprocess and returns the results it leaves.
+
+    Runs ``python -m qc_runner.child <pipeline> <session_path> <output_root>/<asset_name>``, killing it (and, on POSIX,
+    the processes it started) after ``timeout_s`` seconds. If it times out, exits non-zero, or exits without writing
+    fresh results, a results folder with one ``error`` result is written in their place.
+
+    Args:
+        row: The session.
+        pipeline: Entry point name of the pipeline.
+        session_path: Local folder of the raw session.
+        output_root: Local path or URL (``s3://...``) the session's output folder is created under.
+        timeout_s: Seconds the subprocess may run.
+
+    Returns:
+        The session, the URL of its ``contraqctor_qc`` folder and the results read back from it.
+
+    Raises:
+        Exception: Only if the error results folder cannot be written or no results can be read back.
+    """
+    output = _as_path(output_root) / row.asset_name
+    folder = output / RESULTS_FOLDER
+    started = datetime.datetime.now(datetime.UTC)
+    code, stderr = _run_child(pipeline, session_path, str(output), timeout_s)
+    message = None
+    if code is None:
+        message = f"The QC process timed out after {timeout_s:g} s."
+    elif code != 0:
+        reason = _last_line(stderr)
+        message = f"The QC process failed with exit code {code}" + (f": {reason}" if reason else ".")
+    else:
+        results, reason = _fresh_results(folder, started)
+        if results is not None:
+            return Processed(row=row, location=str(folder), results=results)
+        message = f"The QC process exited with code 0 but wrote no results: {reason}"
+    logger.warning("Session %s (%s): %s", row.session_id, pipeline, message)
+    _write_error(output, message, stderr)
+    return Processed(row=row, location=str(folder), results=read_results(folder))

@@ -1,0 +1,188 @@
+import os
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from contraqctor.qc.results import RESULTS_FOLDER, read_results
+
+from qc_runner import child
+from qc_runner.discover import SessionRow
+from qc_runner.process import Processed, process_session
+
+TESTS = Path(__file__).parent
+FAKES = {
+    "writes": "writes_results",
+    "raises": "raises",
+    "exits": "exits",
+    "nothing": "writes_nothing",
+    "hangs": "hangs",
+    "grandchild": "hangs_with_grandchild",
+}
+
+
+@pytest.fixture(autouse=True)
+def fake_pipelines(monkeypatch):
+    """Makes the fake pipelines importable by the child process and registers them through the env var hook."""
+    path = os.environ.get("PYTHONPATH")
+    monkeypatch.setenv("PYTHONPATH", str(TESTS) if not path else os.pathsep.join([str(TESTS), path]))
+    monkeypatch.setenv(
+        child.EXTRA_PIPELINES_ENV, ",".join(f"{name}=fake_pipelines:{func}" for name, func in FAKES.items())
+    )
+
+
+@pytest.fixture
+def row():
+    return SessionRow(
+        session_id="s1",
+        raw_s3_location="s3://raw/841299_2026-05-07_19-32-56",
+        asset_name="841299_2026-05-07_19-32-56",
+        data_contract_version="0.6.0",
+        date=None,
+    )
+
+
+@pytest.fixture
+def session(tmp_path):
+    folder = tmp_path / "session"
+    folder.mkdir()
+    return folder
+
+
+def run(row, session, output_root, pipeline, timeout_s=60.0):
+    return process_session(
+        row, pipeline=pipeline, session_path=session, output_root=str(output_root), timeout_s=timeout_s
+    )
+
+
+def only_error(processed: Processed):
+    assert processed.results.summary.error == 1
+    assert len(processed.results.results) == 1
+    entry = processed.results.results[0]
+    assert entry.status == "error"
+    assert entry.group == "runner"
+    assert entry.suite == "qc_runner.process"
+    assert entry.test == "process_session"
+    return entry
+
+
+def test_pipeline_results_are_read_back(row, session, tmp_path):
+    out = tmp_path / "out"
+
+    processed = run(row, session, out, "writes")
+
+    assert processed.row == row
+    assert processed.results.summary.passed == 2
+    assert processed.results.summary.failed == 1
+    assert processed.results.summary.error == 0
+    folder = out / row.asset_name / RESULTS_FOLDER
+    assert Path(processed.location) == folder
+    assert read_results(folder) == processed.results
+
+
+def test_url_output_root_is_written_through_upath(row, session, tmp_path):
+    out = tmp_path / "out"
+    root = out.as_uri()
+
+    processed = run(row, session, root, "writes")
+
+    assert processed.results.summary.passed == 2
+    assert processed.location.startswith("file://")
+    assert processed.location.endswith(f"{row.asset_name}/{RESULTS_FOLDER}")
+    assert (out / row.asset_name / RESULTS_FOLDER / "results.json").exists()
+
+
+def test_raising_pipeline_gives_an_error_with_the_exception(row, session, tmp_path):
+    processed = run(row, session, tmp_path / "out", "raises")
+
+    entry = only_error(processed)
+    assert "exit code 1" in entry.message
+    assert "ValueError: the fake pipeline broke" in entry.message
+    assert "Traceback" in entry.error.traceback
+    assert "the fake pipeline broke" in entry.error.traceback
+
+
+def test_nonzero_exit_gives_an_error_with_the_exit_code(row, session, tmp_path):
+    processed = run(row, session, tmp_path / "out", "exits")
+
+    assert "exit code 3" in only_error(processed).message
+
+
+def test_unknown_pipeline_gives_an_error(row, session, tmp_path):
+    entry = only_error(run(row, session, tmp_path / "out", "not-a-pipeline"))
+
+    assert "not-a-pipeline" in entry.message
+
+
+def test_pipeline_that_writes_nothing_gives_an_error(row, session, tmp_path):
+    entry = only_error(run(row, session, tmp_path / "out", "nothing"))
+
+    assert "no results" in entry.message
+
+
+def test_stale_results_are_not_taken_for_new_ones(row, session, tmp_path):
+    out = tmp_path / "out"
+    run(row, session, out, "writes")
+
+    entry = only_error(run(row, session, out, "nothing"))
+
+    assert "no results" in entry.message
+
+
+def test_error_clears_stale_assets(row, session, tmp_path):
+    out = tmp_path / "out"
+    stale = out / row.asset_name / RESULTS_FOLDER / "assets" / "old.png"
+    stale.parent.mkdir(parents=True)
+    stale.write_bytes(b"old")
+
+    only_error(run(row, session, out, "raises"))
+
+    assert not stale.exists()
+
+
+def test_hanging_pipeline_times_out(row, session, tmp_path):
+    start = time.monotonic()
+
+    processed = run(row, session, tmp_path / "out", "hangs", timeout_s=2)
+
+    assert time.monotonic() - start < 30
+    entry = only_error(processed)
+    assert "timed out after 2 s" in entry.message
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the process group is only killed on POSIX")
+def test_timeout_kills_the_pipeline_children(row, session, tmp_path):
+    processed = run(row, session, tmp_path / "out", "grandchild", timeout_s=2)
+
+    assert "timed out" in only_error(processed).message
+    ticks = session / "ticks"
+    time.sleep(0.5)
+    size = ticks.stat().st_size
+    time.sleep(1.0)
+    assert ticks.stat().st_size == size
+
+
+def test_traceback_is_capped(row, session, tmp_path, monkeypatch):
+    from qc_runner import process
+
+    monkeypatch.setattr(process, "TRACEBACK_LIMIT", 100)
+
+    entry = only_error(run(row, session, tmp_path / "out", "raises"))
+
+    assert len(entry.error.traceback.encode()) <= 100 + len(process.TRUNCATED)
+    assert "the fake pipeline broke" in entry.error.traceback
+
+
+def test_child_extra_pipelines_override_entry_points(monkeypatch):
+    monkeypatch.setenv(child.EXTRA_PIPELINES_ENV, "vr_foraging=fake_pipelines:raises")
+    monkeypatch.syspath_prepend(str(TESTS))
+    import fake_pipelines
+
+    assert child.pipelines()["vr_foraging"] is fake_pipelines.raises
+
+
+def test_child_rejects_a_malformed_hook(monkeypatch):
+    monkeypatch.setenv(child.EXTRA_PIPELINES_ENV, "no-equals-sign")
+
+    with pytest.raises(ValueError, match=child.EXTRA_PIPELINES_ENV):
+        child.pipelines()
