@@ -6,9 +6,26 @@
 # /mnt/aind-open-data with Mountpoint, unless something is already mounted there (for example a bind mount of a
 # host-side mount). `run --help`/`-h` and other subcommands (`pipelines`) run as given, without a mount. qc-runner
 # rejects abbreviated options, so an option given as `--out` cannot be followed by the default `--output` here.
+#
+# `serve <qc-runner-service arguments>` mounts the bucket the same way and starts the runner service, whose runs
+# are `qc-runner run` subprocesses that read the sessions through that mount.
 set -euo pipefail
 
 MOUNT_POINT=/mnt/aind-open-data
+
+mount_raw() {
+    if ! mountpoint -q "$MOUNT_POINT"; then
+        mkdir -p "$MOUNT_POINT"
+        if ! mount-s3 --read-only --no-sign-request aind-open-data "$MOUNT_POINT"; then
+            cat >&2 <<EOF
+error: could not mount s3://aind-open-data at $MOUNT_POINT with mount-s3.
+Mountpoint needs FUSE inside the container: run it with --device /dev/fuse --cap-add SYS_ADMIN
+(or mount the bucket on the host and bind it with -v <host folder>:$MOUNT_POINT:ro).
+EOF
+            exit 1
+        fi
+    fi
+}
 
 is_help() {
     local arg
@@ -17,6 +34,12 @@ is_help() {
     done
     return 1
 }
+
+if [[ ${1:-} == serve ]]; then
+    shift
+    is_help "$@" || mount_raw
+    exec qc-runner-service "$@"
+fi
 
 if [[ ${1:-} == run ]] && ! is_help "$@"; then
     args=("$@")
@@ -34,17 +57,7 @@ if [[ ${1:-} == run ]] && ! is_help "$@"; then
     has --mount || args+=(--mount "s3://aind-open-data/=$MOUNT_POINT")
     set -- "${args[@]}"
 
-    if ! mountpoint -q "$MOUNT_POINT"; then
-        mkdir -p "$MOUNT_POINT"
-        if ! mount-s3 --read-only --no-sign-request aind-open-data "$MOUNT_POINT"; then
-            cat >&2 <<EOF
-error: could not mount s3://aind-open-data at $MOUNT_POINT with mount-s3.
-Mountpoint needs FUSE inside the container: run it with --device /dev/fuse --cap-add SYS_ADMIN
-(or mount the bucket on the host and bind it with -v <host folder>:$MOUNT_POINT:ro).
-EOF
-            exit 1
-        fi
-    fi
+    mount_raw
 fi
 
 exec qc-runner "$@"

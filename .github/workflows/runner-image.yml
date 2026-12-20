@@ -37,11 +37,14 @@ jobs:
           context: runner
           load: true
           tags: qc-runner:smoke
+          build-args: GIT_SHA=${{ github.sha }}
           cache-from: type=gha
       - name: Smoke check
         run: |
           docker run --rm qc-runner:smoke pipelines | grep -x vr_foraging
           docker run --rm qc-runner:smoke run --help | grep -q -- --max-runtime
+          docker run --rm qc-runner:smoke run --help | grep -q -- --include-unsupported
+          docker run --rm qc-runner:smoke serve --help | grep -q -- --dry-run
 
   # Pushes to main and manual runs publish :<sha>; only main also publishes :latest.
   publish:
@@ -60,12 +63,15 @@ jobs:
           context: runner
           load: true
           tags: qc-runner:smoke
+          build-args: GIT_SHA=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Smoke check
         run: |
           docker run --rm qc-runner:smoke pipelines | grep -x vr_foraging
           docker run --rm qc-runner:smoke run --help | grep -q -- --max-runtime
+          docker run --rm qc-runner:smoke run --help | grep -q -- --include-unsupported
+          docker run --rm qc-runner:smoke serve --help | grep -q -- --dry-run
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -76,6 +82,7 @@ jobs:
         with:
           context: runner
           push: true
+          build-args: GIT_SHA=${{ github.sha }}
           tags: |
             ${{ env.IMAGE }}:${{ github.sha }}
             ${{ github.ref == 'refs/heads/main' && format('{0}:latest', env.IMAGE) || '' }}

@@ -2,6 +2,8 @@
 #
 #   docker build -t qc-runner runner
 #   docker run --rm --device /dev/fuse --cap-add SYS_ADMIN -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY qc-runner
+#
+# The same image runs the runner service with `serve` (see compose.service.yaml).
 
 # Build stage: git is needed here only, to fetch the git dependencies of uv.lock.
 FROM python:3.12-slim AS build
@@ -42,15 +44,20 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /mnt/aind-open-data
 
+# The commit the image is built from, shown on the service's status page.
+ARG GIT_SHA=""
+
 COPY --from=build /app/.venv /app/.venv
 COPY docker-entrypoint.sh /app/docker-entrypoint.sh
 RUN chmod +x /app/docker-entrypoint.sh
 
 ENV PATH=/app/.venv/bin:$PATH \
     MPLBACKEND=Agg \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    QC_RUNNER_COMMIT=$GIT_SHA
 
 WORKDIR /app
+EXPOSE 8080
 # tini runs as PID 1: it forwards signals (docker stop) and reaps the processes the pipelines leave behind.
 ENTRYPOINT ["tini", "--", "/app/docker-entrypoint.sh"]
 CMD ["run", "--pipeline", "vr_foraging", "--session-table", "https://aind-scratch-data.s3.amazonaws.com/vr-foraging/vr-foraging-dataset/session.parquet", "--output", "s3://aind-scratch-data/vr-foraging/contraqctor-qc", "--mount", "s3://aind-open-data/=/mnt/aind-open-data"]

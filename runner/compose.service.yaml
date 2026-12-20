@@ -1,0 +1,38 @@
+# The runner service: status pages, Run now / Retry, versions and Teams notifications around `qc-runner run`.
+#
+#   docker compose -f runner/compose.service.yaml up -d
+#
+# It has no login: publish its port on the internal network only (the example binds the host's loopback; put a
+# reverse proxy or an internal address in front of it, never a public one).
+services:
+  qc-runner-service:
+    image: ghcr.io/allenneuraldynamics/contraqctor-qc-runner:latest
+    # 0.0.0.0 inside the container, so the published port reaches it; the host side decides who can connect.
+    command: ["serve", "--host", "0.0.0.0", "--port", "8080", "--data-dir", "/data", "--timezone", "America/Los_Angeles"]
+    ports:
+      - "127.0.0.1:8080:8080"
+    # Mountpoint for Amazon S3 needs FUSE to mount aind-open-data for the runs.
+    devices:
+      - /dev/fuse
+    cap_add:
+      - SYS_ADMIN
+    environment:
+      # The nightly schedule (platforms.yaml `schedule`) is in the --timezone above; TZ is for the log times.
+      TZ: America/Los_Angeles
+      # AWS credentials for the output under s3://aind-scratch-data (see the README for the policy), for example:
+      AWS_PROFILE: ${AWS_PROFILE:-default}
+      AWS_DEFAULT_REGION: us-west-2
+      # The Teams Workflows webhook URL: a secret, kept in an untracked .env file next to this one.
+      QC_RUNNER_TEAMS_WEBHOOK_VR_FORAGING: ${QC_RUNNER_TEAMS_WEBHOOK_VR_FORAGING:-}
+      # Uncomment to use an edited platforms config mounted below.
+      # QC_RUNNER_PLATFORMS: /config/platforms.yaml
+    volumes:
+      - qc-runner-service:/data
+      - ${HOME}/.aws:/root/.aws:ro
+      # - ./platforms.yaml:/config/platforms.yaml:ro
+    restart: unless-stopped
+    # tini forwards docker stop to the service; give a running pass time to write its batch.
+    stop_grace_period: 60s
+
+volumes:
+  qc-runner-service:

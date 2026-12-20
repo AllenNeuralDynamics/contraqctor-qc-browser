@@ -65,6 +65,13 @@ session and each batch, and it is deleted at the end. If another pass holds it, 
 warning. `--max-runtime <hours>` stops a pass from starting new sessions after that long; it then appends what it
 processed, compacts and exits.
 
+Sessions acquired with a version the platform's pipeline cannot read are left out. The platforms config
+(`runner/src/qc_runner/platforms.yaml`, or the file named by `--platforms` / `QC_RUNNER_PLATFORMS`) lists each
+platform's session table, pipeline, output, mount, nightly time and `supported_versions` rules, matched against the
+session table's `version_column`. A pass uses the platform named by `--platform`, else the one whose `pipeline` is
+`--pipeline`. For VR Foraging, sessions from 1.0 on are read natively, 0.6 sessions through the v1 contract, and the
+sessions before 0.6 (3,553 today) are not run. `--include-unsupported` runs them anyway.
+
 It is a Python 3.12 project managed with [uv](https://docs.astral.sh/uv/) (`runner/`). QC pipelines are found through
 the `contraqctor.qc_pipelines` entry point group; VrForaging's `aind-behavior-vr-foraging[data]` registers
 `vr_foraging`.
@@ -160,3 +167,44 @@ To work through a large backlog (the first passes have thousands of sessions at 
 work), give each nightly pass `--max-runtime 20` so it finishes before the next one starts, and use `--limit` to cap
 the sessions a pass takes on, for example `run --max-runtime 20 --limit 5000`. Each pass picks up where the last one
 stopped.
+
+### Service
+
+`qc-runner-service` (in the same package, `runner/src/qc_runner/service/`) is a small web service around the runner:
+
+- a status page per platform at `/p/<platform>`: the backlog, the recent runs, the versions and the notifications;
+- Run now and Retry failed buttons;
+- the nightly run at each platform's `schedule`;
+- version-mismatch reporting;
+- Microsoft Teams notifications.
+
+Each run is a `qc-runner run` subprocess, so a crash cannot take the service down. A run is recorded as skipped when
+the S3 run lock is held. The state (runs, notification settings, the re-run queue) is a SQLite file in `--data-dir`.
+The same data is served as JSON under `/api/` (see `/api/docs`).
+
+**It has no login, so it must only be reachable from the internal network.** It binds to `127.0.0.1` unless `--host`
+says otherwise. Every POST must come from the same origin and carry the page's form token.
+
+```
+cd runner
+uv run qc-runner-service --dry-run                     # http://127.0.0.1:8080, runs only list what they would do
+uv run qc-runner-service --platforms my-platforms.yaml --data-dir ./service-data --port 8080
+```
+
+To try it against a local output folder, copy `platforms.yaml`, set `output` to the folder (its cache is
+`<output>/cache`) and `mount` to a local folder, and pass the copy with `--platforms`.
+
+In Docker, `serve` mounts `aind-open-data` like `run` does and starts the service. `runner/compose.service.yaml` is an
+example: `docker compose -f runner/compose.service.yaml up -d`.
+
+Notifications go to a Teams channel through a Workflows webhook:
+
+1. In Teams, open the channel's **...** menu, choose **Workflows**, then the template **Post to a channel when a
+   webhook request is received**.
+2. Name it, pick the team and the channel, and create it.
+3. Copy the URL the last step shows.
+4. Give that URL to the service in the environment variable named by the platform's `notifications.webhook_env`
+   (`QC_RUNNER_TEAMS_WEBHOOK_VR_FORAGING`), for example in an untracked `.env` file next to the compose file.
+
+The URL is a secret: it is never logged or shown. Use **Send a test message** on the status page to check it, then
+choose the events to be told about.
