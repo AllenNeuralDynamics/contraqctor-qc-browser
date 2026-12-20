@@ -61,3 +61,8 @@ def infers_1_3_6(session):
 
 def infers_nothing(session):
     return None
+
+
+def prints_and_writes(session, output):
+    print("hello from the pipeline")
+    return writes_results(session, output)

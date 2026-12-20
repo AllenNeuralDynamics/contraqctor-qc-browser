@@ -11,6 +11,7 @@ or read that folder itself (for example the output bucket being unreachable) rai
 import datetime
 import logging
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -23,7 +24,7 @@ from typing import IO, Any
 from contraqctor.qc.base import Result, Status
 from contraqctor.qc.results import ResultsFile, read_results, write_results
 
-from qc_runner.child import UNSUPPORTED_MARKER, UNSUPPORTED_VERSION
+from qc_runner.child import RUNNER_SETUP_FAILED, UNSUPPORTED_MARKER, UNSUPPORTED_VERSION
 from qc_runner.discover import SessionRow, _as_path
 
 logger = logging.getLogger(__name__)
@@ -41,6 +42,10 @@ FRESHNESS_TOLERANCE = datetime.timedelta(seconds=2)
 
 class QCProcessError(Exception):
     """Why a session's QC subprocess left no results; recorded as the error of the runner's ``error`` result."""
+
+
+class ChildSetupError(RuntimeError):
+    """The QC subprocess could not set up (exit code 4): a runner error, nothing is written for the session."""
 
 
 @dataclass
@@ -86,20 +91,25 @@ def _kill_tree(process: subprocess.Popen) -> None:
 def _unsupported(stdout: IO[bytes]) -> str | None:
     """The version of the child's ``QC-RUNNER-UNSUPPORTED <version>`` stdout line, if it printed one."""
     stdout.seek(0)
-    for line in stdout.read().decode("utf-8", errors="ignore").splitlines():
-        marker, _, version = line.strip().partition(" ")
+    for raw in stdout:
+        marker, _, version = raw.decode("utf-8", errors="ignore").strip().partition(" ")
         if marker == UNSUPPORTED_MARKER and version.strip():
             return version.strip()
     return None
 
 
 def _forward(stdout: IO[bytes]) -> None:
-    """Writes the child's captured stdout to the runner's own (the pass's log)."""
+    """Copies the child's captured stdout to the runner's own (the pass's log), in chunks."""
     stdout.seek(0)
-    text = stdout.read().decode("utf-8", errors="replace")
-    if text:
-        sys.stdout.write(text)
-        sys.stdout.flush()
+    sys.stdout.flush()
+    target = getattr(sys.stdout, "buffer", None)
+    if target is not None:
+        shutil.copyfileobj(stdout, target)
+        target.flush()
+        return
+    while chunk := stdout.read(64 * 1024):
+        sys.stdout.write(chunk.decode("utf-8", errors="replace"))
+    sys.stdout.flush()
 
 
 def _run_child(
@@ -192,13 +202,17 @@ def process_session(
         for a session whose inferred version is unsupported, that version, no results and no folder written.
 
     Raises:
-        Exception: Only if the error results folder cannot be written or no results can be read back.
+        ChildSetupError: If the subprocess could not set up (exit code 4); nothing is written.
+        Exception: If the error results folder cannot be written or no results can be read back.
     """
     folder = _as_path(output_root) / row.asset_name
     started = datetime.datetime.now(datetime.UTC)
     code, stderr, unsupported = _run_child(pipeline, session_path, str(folder), timeout_s, child_args)
     if unsupported is not None:
         return Processed(row=row, location=str(folder), results=None, unsupported_version=unsupported)
+    if code == RUNNER_SETUP_FAILED:
+        reason = _last_line(stderr)
+        raise ChildSetupError(f"The QC process could not set up: {reason or 'exit code 4'}")
     message = None
     if code is None:
         message = f"The QC process timed out after {timeout_s:g} s."

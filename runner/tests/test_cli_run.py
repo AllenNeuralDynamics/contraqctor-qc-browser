@@ -592,3 +592,16 @@ def test_query_failure_raises(db, capsys):
     assert run_db() == 1
     assert "the metadata DB is unreachable" in capsys.readouterr().err
     assert not output.exists()
+
+
+def test_a_lock_lost_after_an_unsupported_session_writes_no_sidecar(db, monkeypatch):
+    from qc_runner.unsupported import SIDECAR
+
+    _, output, run_db = db
+
+    def lost(self):
+        raise LockLost("taken over")
+
+    monkeypatch.setattr(RunLock, "refresh", lost)
+    assert run_db("--limit", "1", "--retry", DB_SESSIONS[1]) == 1
+    assert not (output / "cache" / SIDECAR).exists()

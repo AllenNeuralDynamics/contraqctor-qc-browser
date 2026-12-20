@@ -1,5 +1,6 @@
 """The backlog, the version buckets and the older-runner detection of the service."""
 
+import dataclasses
 import datetime
 import threading
 import time
@@ -29,7 +30,7 @@ def test_backlog_is_pending_supported_mounted_newest_first(tmp_path):
             row("done", "1.3.2", day(1)),
             row("new-old", "1.3.2", day(2)),
             row("new", "1.4.0", day(9)),
-            row("rc", "0.6.0-rc1", day(5)),
+            row("rc", "1.0.0-rc6", day(5)),
             row("too-old", "0.5.2", day(8)),
             row("no-version", None, day(3)),
             row("undated", "1.1.0", None),
@@ -38,7 +39,8 @@ def test_backlog_is_pending_supported_mounted_newest_first(tmp_path):
         [cached("done")],
     )
     items = backlog(vrf, snap)
-    assert [item.session_id for item in items] == ["new", "rc", "no-version", "new-old", "undated"]
+    # no-version (no version, none inferred) is not pending.
+    assert [item.session_id for item in items] == ["new", "rc", "new-old", "undated"]
     assert {item.reason for item in items} == {NEW}
     assert items[0].as_json() == {
         "session_id": "new",
@@ -90,9 +92,8 @@ def test_version_buckets_group_like_the_mockup(tmp_path):
     assert [(b.name, b.sessions, b.label, b.supported) for b in buckets] == [
         ("1.4", 2, "Yes", True),
         ("1.0 to 1.3", 2758, "Yes", True),
-        ("0.6", 2502, "Yes, through the v1 contract", True),
-        ("0.2 to 0.5", 3553, "No", False),
-        ("Unknown", 1, "Unknown", True),
+        ("0.2 to 0.6", 6055, "No (before 1.0)", False),
+        ("Unknown", 1, "Unknown", False),
     ]
     assert buckets[1].qc_done == 110
     assert round(buckets[1].share, 3) == 0.04
@@ -113,7 +114,7 @@ def test_older_runner_finds_sessions_qcd_by_another_contraqctor(tmp_path):
         [
             row("current", "1.3.2", day(1)),
             row("old", "1.3.2", day(2)),
-            row("older", "0.6.1", day(3)),
+            row("older", "1.0.1", day(3)),
             row("unsupported-old", "0.4.0", day(4)),
             row("never", "1.3.2", day(5)),
         ],
@@ -195,9 +196,16 @@ def test_the_snapshot_takes_versions_from_the_rows_and_the_unsupported_sidecar(t
     assert snap.error is None
     assert snap.unsupported == {"b": "0.5.2"}
     assert snap.session_versions() == {"a": "1.3.2", "b": "0.5.2", "c": None}
-    assert [item.session_id for item in backlog(vrf, snap)] == ["c"]
+    # c has no version and vr-foraging infers none: it is not pending.
+    assert [item.session_id for item in backlog(vrf, snap)] == []
+    inferring = dataclasses.replace(vrf, version_inference="fake_pipelines:infers_1_3_6")
+    assert [item.session_id for item in backlog(inferring, snap)] == ["c"]
     buckets = version_buckets(vrf, snap)
-    assert [(b.name, b.sessions, b.qc_done) for b in buckets] == [("1.3", 1, 1), ("0.5", 1, 0), ("Unknown", 1, 0)]
+    assert [(b.name, b.sessions, b.qc_done) for b in buckets] == [
+        ("1.3", 1, 1),
+        ("0.5", 1, 0),
+        ("Unknown", 1, 0),
+    ]
     assert unsupported_versions(vrf, snap) == {"0.5.2": 1}
 
 

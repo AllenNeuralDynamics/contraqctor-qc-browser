@@ -318,10 +318,11 @@ def version_buckets(
     """Sessions by the ``major.minor`` they were acquired with, newest first, with the share QC'd and the support label.
 
     With ``group``, consecutive minors with the same label are merged, except ``own_minor`` (the version the
-    pipeline package itself writes), which keeps its own row. Sessions with no parsable version come last.
+    pipeline package itself writes), which keeps its own row. Sessions with no parsable version come last; they are
+    supported only when the platform infers versions.
     """
     per_minor: dict[str, Bucket] = {}
-    unknown = Bucket([])
+    unknown = Bucket([], supported=platform.is_supported(None))
     for session_id, version in snapshot.session_versions().items():
         minor = minor_of(version)
         if minor is None:

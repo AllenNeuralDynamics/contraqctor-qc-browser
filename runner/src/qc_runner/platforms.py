@@ -71,6 +71,9 @@ class Platform:
     metadata_db: str = DEFAULT_METADATA_DB
     version_code_name: str = ""
     """The ``acquisition.data_streams[*].code[*].name`` whose ``version`` is the acquisition version."""
+    min_version: str | None = None
+    """When set, :func:`qc_runner.discover.query_metadata_db` finds only the sessions whose ``version_code_name`` code
+    version is at least this, compared as strings in the database (see ``platforms.yaml``)."""
     version_inference: str | None = None
     """``module:function`` called as ``function(session_path) -> version`` when the metadata has no version."""
     workers: int = 1
@@ -105,7 +108,17 @@ class Platform:
         return rule.label if rule is not None else UNKNOWN
 
     def is_supported(self, version: str | None) -> bool:
-        """False only for a version an explicit rule marks unsupported; an unknown version is run."""
+        """Whether the pipeline reads sessions of ``version``.
+
+        None (no version known) is supported only on a platform with a ``version_inference``: the QC child infers the
+        version first and runs nothing if that is unsupported. Without one, such sessions are not run (the service
+        counts them as "no version in metadata"). A string that is not a PEP 440 version (a commit hash) is never
+        supported; discovery turns such strings into None. Otherwise a version is supported unless the first
+        matching rule says not, or no rule matches."""
+        if version is None:
+            return bool(self.version_inference)
+        if release_of(version) is None:
+            return False
         rule = self.rule_for(version)
         return rule is None or rule.supported
 
@@ -192,6 +205,7 @@ def _platform(entry: Any, index: int) -> Platform:
         acquisition_type=str(entry.get("acquisition_type") or ""),
         metadata_db=str(entry.get("metadata_db") or DEFAULT_METADATA_DB),
         version_code_name=str(entry.get("version_code_name") or ""),
+        min_version=str(entry["min_version"]) if entry.get("min_version") else None,
         version_inference=entry.get("version_inference"),
         workers=workers,
         viewer_url=entry.get("viewer_url"),

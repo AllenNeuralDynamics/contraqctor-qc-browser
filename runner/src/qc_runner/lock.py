@@ -59,8 +59,14 @@ class LocalStore:
         return True
 
     def write(self, name: str, data: bytes) -> None:
+        """Writes a temporary file and moves it over ``name``, so a crash never leaves ``name`` truncated."""
         self.folder.mkdir(parents=True, exist_ok=True)
-        (self.folder / name).write_bytes(data)
+        temporary = self.folder / f".{name}.{uuid.uuid4().hex}.tmp"
+        try:
+            temporary.write_bytes(data)
+            os.replace(temporary, self.folder / name)
+        finally:
+            temporary.unlink(missing_ok=True)
 
     def read(self, name: str) -> bytes | None:
         try:

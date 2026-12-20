@@ -9,20 +9,20 @@ this. The file is written only by ``qc-runner run``, under the run lock.
 
 import dataclasses
 import json
+import logging
 from collections.abc import Iterable, Mapping
 
 from qc_runner.discover import SessionRow
 from qc_runner.lock import store_for
 
+logger = logging.getLogger(__name__)
+
 SIDECAR = "runner-unsupported.json"
 
 
 def read_unsupported(cache_root: str) -> dict[str, str]:
-    """The sessions recorded as unsupported, session_id to version; ``{}`` when there is no sidecar yet.
-
-    Raises:
-        RuntimeError: If the sidecar exists but cannot be read or is not a JSON object.
-    """
+    """The sessions recorded as unsupported, session_id to version; ``{}`` when there is no sidecar yet, or when it
+    cannot be read or parsed (logged as a WARNING: those sessions are inferred again rather than failing the pass)."""
     try:
         data = store_for(cache_root).read(SIDECAR)
         if data is None:
@@ -31,7 +31,10 @@ def read_unsupported(cache_root: str) -> dict[str, str]:
         if not isinstance(found, dict):
             raise ValueError("expected a JSON object")
     except Exception as error:
-        raise RuntimeError(f"Could not read {SIDECAR} in {cache_root}: {type(error).__name__}: {error}") from error
+        logger.warning(
+            "Could not read %s in %s (%s: %s); treating it as empty.", SIDECAR, cache_root, type(error).__name__, error
+        )
+        return {}
     return {str(session_id): str(version) for session_id, version in found.items()}
 
 

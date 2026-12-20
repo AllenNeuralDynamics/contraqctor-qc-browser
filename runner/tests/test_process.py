@@ -19,6 +19,7 @@ FAKES = {
     "nothing": "writes_nothing",
     "hangs": "hangs",
     "grandchild": "hangs_with_grandchild",
+    "prints": "prints_and_writes",
 }
 
 
@@ -263,3 +264,31 @@ def test_a_pipeline_exiting_3_without_the_marker_is_an_error(row, session, tmp_p
     processed = run(row, session, tmp_path / "out", "exits")
     assert processed.unsupported_version is None
     only_error(processed)
+
+
+def test_child_reports_a_registry_error_as_a_runner_error(session, tmp_path, monkeypatch, capsys):
+    monkeypatch.syspath_prepend(str(TESTS))
+    args = ["--infer-version", "fake_pipelines:infers_0_5_0", "--platform", "nope"]
+    assert child.main([*args, "writes", str(session), str(tmp_path / "out")]) == child.RUNNER_SETUP_FAILED == 4
+    assert "nope" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_child_setup_failure_raises_and_writes_nothing(row, session, tmp_path):
+    from qc_runner.process import ChildSetupError
+
+    with pytest.raises(ChildSetupError, match="nope"):
+        process_session(
+            row,
+            pipeline="writes",
+            session_path=session,
+            output_root=str(tmp_path / "out"),
+            timeout_s=60.0,
+            child_args=["--infer-version", "fake_pipelines:infers_0_5_0", "--platform", "nope"],
+        )
+    assert not (tmp_path / "out").exists()
+
+
+def test_the_child_stdout_is_forwarded(row, session, tmp_path, capfd):
+    run(row, session, tmp_path / "out", "prints")
+    assert "hello from the pipeline" in capfd.readouterr().out

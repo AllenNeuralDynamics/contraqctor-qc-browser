@@ -103,7 +103,7 @@
   {% if versions %}
     {% if platform.version_code_name or platform.version_column %}
     {% if platform.version_code_name %}
-    <p class="lead">Sessions by the {{ platform.name }} version they were acquired with, from the metadata's <span class="mono">{{ platform.version_code_name }}</span> code version{% if platform.version_inference %}, or read from the session by the runner when the metadata has none and it is unsupported{% endif %}.</p>
+    <p class="lead">Sessions by the {{ platform.name }} version they were acquired with, from the metadata's <span class="mono">{{ platform.version_code_name }}</span> code version{% if platform.version_inference %}, or read from the session by the runner when the metadata has none{% endif %}{% if platform.min_version %} (only sessions from {{ platform.min_version }} on are listed){% endif %}.</p>
     {% else %}
     <p class="lead">Sessions by the {{ platform.name }} version they were acquired with, from the session table's <span class="mono">{{ platform.version_column }}</span>.</p>
     {% endif %}

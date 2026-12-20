@@ -317,10 +317,8 @@ class FakeClient:
         self.kwargs = kwargs
         self.calls: list[dict] = []
 
-    def retrieve_docdb_records(self, filter_query=None, projection=None, paginate_batch_size=None, **kwargs):
-        self.calls.append(
-            {"filter_query": filter_query, "projection": projection, "paginate_batch_size": paginate_batch_size}
-        )
+    def retrieve_docdb_records(self, filter_query=None, projection=None, sort=None, **kwargs):
+        self.calls.append({"filter_query": filter_query, "projection": projection, "sort": sort, **kwargs})
         if self.error is not None:
             raise self.error
         return list(self.records)
@@ -375,9 +373,13 @@ def test_query_filter_and_database(monkeypatch):
     assert client.kwargs["collection"] == "data_assets"
     assert client.kwargs["host"] == "api.allenneuraldynamics.org"
     (call,) = client.calls
+    # vr-foraging finds only sessions from 1.0.0 on, compared in the database; the "." guard leaves out commit hashes.
     assert call["filter_query"] == {
         "data_description.data_level": "raw",
         "acquisition.acquisition_type": "AindVrForaging",
+        "acquisition.data_streams.code": {
+            "$elemMatch": {"name": "aind-behavior-vr-foraging", "version": {"$gte": "1.0.0", "$regex": "\\."}}
+        },
     }
     assert set(call["projection"]) == {
         "name",
@@ -385,7 +387,9 @@ def test_query_filter_and_database(monkeypatch):
         "acquisition.acquisition_start_time",
         "acquisition.data_streams.code",
     }
-    assert call["paginate_batch_size"] == 2000
+    # Pages are fetched with skip; a sort on _id keeps them stable (paginate_batch_size is ignored by the client).
+    assert call["sort"] == {"_id": 1}
+    assert "paginate_batch_size" not in call
 
 
 def test_version_ignores_curricula_entries():
@@ -425,4 +429,40 @@ def test_read_session_table_takes_a_platform(tmp_path):
     platform = _db_platform(session_table=str(path), query="qc_runner.discover:read_session_table")
     assert {row.session_id for row in platform.read_sessions()} == {
         row.session_id for row in read_session_table(str(path))
+    }
+
+
+def test_a_commit_hash_version_is_unknown():
+    from qc_runner.discover import query_metadata_db
+
+    sha = "c4a1" + "0" * 36
+    code = [{"name": "aind-behavior-vr-foraging", "version": sha}]
+    (row,) = query_metadata_db(_db_platform(), client=FakeClient([_record(code=code)]))
+    assert row.version is None
+
+
+def test_a_session_table_version_that_is_not_a_version_is_unknown(tmp_path):
+    rows = [
+        {
+            "session_id": "s1",
+            "date": datetime.datetime(2026, 1, 1, tzinfo=UTC),
+            "data_contract_version": "1.3.2",
+            "raw_s3_location": "s3://aind-open-data/a_1",
+            "dataset_version": "c4a1" + "0" * 36,
+        }
+    ]
+    path = tmp_path / "t.parquet"
+    pq.write_table(pa.Table.from_pylist(rows), path)
+    (row,) = read_session_table(str(path), "dataset_version")
+    assert row.version is None
+
+
+def test_a_platform_without_min_version_gets_the_plain_filter():
+    from qc_runner.discover import query_metadata_db
+
+    client = FakeClient([_record()])
+    query_metadata_db(_db_platform(min_version=None), client=client)
+    assert client.calls[0]["filter_query"] == {
+        "data_description.data_level": "raw",
+        "acquisition.acquisition_type": "AindVrForaging",
     }

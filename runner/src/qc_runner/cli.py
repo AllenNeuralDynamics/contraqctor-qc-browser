@@ -244,7 +244,7 @@ def _supported(args: argparse.Namespace, platform: Platform | None, rows: list[S
         return rows
     kept, left_out = filter_supported(platform, rows)
     if left_out:
-        versions = sorted({row.version or "-" for row in left_out})
+        versions = sorted({row.version or "no version" for row in left_out})
         logger.info(
             "Leaving out %d pending sessions acquired with a version %s does not support (%s); "
             "--include-unsupported runs them.",
@@ -456,7 +456,6 @@ def _pass(
                 found[row.session_id] = processed.unsupported_version
                 logger.info("unsupported: %s %s", row.session_id, processed.unsupported_version)
                 if not _refresh(lock, cache):
-                    _record_unsupported(cache, found)
                     return RUNNER_FAILED
                 continue
             if processed.timed_out:

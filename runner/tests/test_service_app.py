@@ -19,7 +19,7 @@ RUN_OUTPUT = cli_output(
 def _rows():
     return [
         row("s-new", "1.4.0", day(9)),
-        row("s-rc", "0.6.0-rc1", day(8)),
+        row("s-rc", "1.0.0-rc6", day(8)),
         row("s-done", "1.3.2", day(7)),
         row("s-old-runner", "1.3.2", day(6)),
         row("s-too-old", "0.5.2", day(5)),
@@ -86,7 +86,7 @@ def test_the_status_page_renders(app):
         assert f'<td class="mono">{session_id}</td>' in html
     assert "s-too-old" not in html and '<td class="mono">s-done</td>' not in html
     assert "aind-behavior-vr-foraging 1.4.2" in html and "VrForagingDataset 1.0.0" in html
-    assert "Yes, through the v1 contract" in html and ">No</td>" in html
+    assert "No (before 1.0)" in html
     assert "1 session was QC'd by an older runner" in html
     assert "Queue them for re-run" in html
     assert "A run ends with runner errors" in html and "Daily summary of new problems" in html
@@ -288,7 +288,7 @@ def test_api_shapes(app):
     assert backlog["total"] == 3 and backlog["page"] == 1 and backlog["per_page"] == 2
     assert backlog["items"] == [
         {"session_id": "s-new", "acquired": "2026-01-10T10:00:00+00:00", "version": "1.4.0", "why_waiting": "New"},
-        {"session_id": "s-rc", "acquired": "2026-01-09T10:00:00+00:00", "version": "0.6.0-rc1", "why_waiting": "New"},
+        {"session_id": "s-rc", "acquired": "2026-01-09T10:00:00+00:00", "version": "1.0.0-rc6", "why_waiting": "New"},
     ]
 
     runs = app.client.get("/api/p/vr-foraging/runs").json()["runs"]
@@ -306,9 +306,8 @@ def test_api_shapes(app):
     assert versions["version_code_name"] == "aind-behavior-vr-foraging"
     assert [(b["name"], b["sessions"], b["qc_done"], b["label"]) for b in versions["buckets"]] == [
         ("1.4", 1, 0, "Yes"),
-        ("1.2 to 1.3", 3, 2, "Yes"),
-        ("0.6", 1, 0, "Yes, through the v1 contract"),
-        ("0.5", 1, 0, "No"),
+        ("1.0 to 1.3", 4, 2, "Yes"),
+        ("0.5", 1, 0, "No (before 1.0)"),
     ]
     assert versions["older_runner"] == {"sessions": 1, "versions": {"0.5.0": 1}, "queued": 0}
     assert versions["pins"]["pipeline_version"] == "1.4.2"

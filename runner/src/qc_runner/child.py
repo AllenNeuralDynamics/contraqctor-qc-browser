@@ -8,7 +8,9 @@ With ``--infer-version``, the session's acquisition version is read first, by ca
 (``FUNCTION`` may be dotted, ``module:object.method``). If the platform ``ID`` of the registry (``--platforms``, else
 ``$QC_RUNNER_PLATFORMS_FILE``, else the packaged one) does not support it, the child prints
 ``QC-RUNNER-UNSUPPORTED <version>`` on stdout and exits with code 3 without running the pipeline or writing anything.
-A version that cannot be inferred (None, or the inference raising) is unknown, and the pipeline runs.
+A version that cannot be inferred (None, not a PEP 440 version, or the inference raising) is unknown, and the
+pipeline runs. If the registry, the platform or the inference function cannot be loaded, the child reports it on
+stderr and exits with code 4, which the parent treats as a runner error.
 
 Any exception from the entry point is left to propagate: Python prints its traceback to stderr and exits with code 1,
 and the parent turns that into an ``error`` result.
@@ -30,6 +32,9 @@ from qc_runner.pipelines import Pipeline, load_pipelines
 EXTRA_PIPELINES_ENV = "QC_RUNNER_EXTRA_PIPELINES"
 UNKNOWN_PIPELINE = 2
 UNSUPPORTED_VERSION = 3
+RUNNER_SETUP_FAILED = 4
+"""The exit code of a child that could not set up (the platform registry or the version inference cannot be loaded):
+a runner error, not a QC result."""
 UNSUPPORTED_MARKER = "QC-RUNNER-UNSUPPORTED"
 """The stdout line ``QC-RUNNER-UNSUPPORTED <version>`` of a child that exits with ``UNSUPPORTED_VERSION``."""
 _OPTIONS = ("--infer-version", "--platform", "--platforms")
@@ -87,19 +92,37 @@ def _split(args: list[str]) -> tuple[dict[str, str], list[str]] | None:
     return options, positional
 
 
-def _unsupported_version(session: Path, inference: str, platform_id: str, platforms_file: str | None) -> str | None:
-    """The inferred version of the session if the platform does not support it, else None."""
-    from qc_runner.platforms import load_object, load_platforms
+class SetupError(Exception):
+    """The child cannot check the session's version: the registry, the platform or the inference cannot be loaded."""
 
-    platform = load_platforms(platforms_file)[platform_id]
+
+def _unsupported_version(session: Path, inference: str, platform_id: str, platforms_file: str | None) -> str | None:
+    """The inferred version of the session if the platform does not support it, else None.
+
+    Raises:
+        SetupError: If the registry, the platform or the inference function cannot be loaded.
+    """
+    from qc_runner.platforms import load_object, load_platforms, release_of
+
     try:
-        version = load_object(inference)(session)
+        platforms = load_platforms(platforms_file)
+        if platform_id not in platforms:
+            raise KeyError(f"no platform {platform_id!r} in the registry ({', '.join(platforms)})")
+        platform = platforms[platform_id]
+        infer = load_object(inference)
+    except Exception as error:
+        raise SetupError(f"{type(error).__name__}: {error}") from error
+    try:
+        version = infer(session)
     except Exception as error:
         print(f"Could not infer the version of {session} ({type(error).__name__}: {error}).", file=sys.stderr)
         return None
     if version is None or not str(version).strip():
         return None
     version = str(version).strip()
+    if release_of(version) is None:
+        print(f"The inferred version {version!r} of {session} is not a version; running it.", file=sys.stderr)
+        return None
     return None if platform.is_supported(version) else version
 
 
@@ -118,7 +141,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Unknown pipeline '{name}'. Available: {', '.join(sorted(available)) or 'none'}.", file=sys.stderr)
         return UNKNOWN_PIPELINE
     if inference:
-        version = _unsupported_version(Path(session), inference, options["--platform"], options.get("--platforms"))
+        try:
+            version = _unsupported_version(Path(session), inference, options["--platform"], options.get("--platforms"))
+        except SetupError as error:
+            print(f"Could not check the version of {session}: {error}", file=sys.stderr)
+            return RUNNER_SETUP_FAILED
         if version is not None:
             print(f"{UNSUPPORTED_MARKER} {version}", flush=True)
             return UNSUPPORTED_VERSION

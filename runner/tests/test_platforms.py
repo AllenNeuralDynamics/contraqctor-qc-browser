@@ -1,5 +1,6 @@
 """The platforms config: loading, version rules and the unsupported-version filter of ``qc-runner run``."""
 
+import dataclasses
 import datetime
 import logging
 from pathlib import Path
@@ -58,17 +59,18 @@ def test_the_packaged_config_has_vr_foraging_with_the_brief_rules():
     assert vrf.acquisition_type == "AindVrForaging"
     assert vrf.metadata_db == "metadata_index_v2"
     assert vrf.version_code_name == "aind-behavior-vr-foraging"
-    # The package's ContractVersions object is ``data_contract.versions``; there is no ``versions`` module.
-    assert vrf.version_inference == "aind_behavior_vr_foraging.data_contract:versions.infer_version"
-    assert callable(load_object(vrf.version_inference))
+    assert vrf.min_version == "1.0.0"
+    # Sessions with no version in the metadata are not run, so no inference. Were it set, this is the path: the
+    # package's ContractVersions object is ``data_contract.versions`` (there is no ``versions`` module).
+    assert vrf.version_inference is None
+    assert callable(load_object("aind_behavior_vr_foraging.data_contract:versions.infer_version"))
     assert vrf.workers == 1
     assert "--max-runtime" not in vrf.run_args
     assert vrf.mounts == {"s3://aind-open-data/": "/mnt/aind-open-data"}
     assert vrf.cache == "s3://aind-scratch-data/vr-foraging/contraqctor-qc/cache"
     assert [(str(rule.versions), rule.label, rule.supported) for rule in vrf.rules] == [
         (">=1.0", "Yes", True),
-        ("<1.0,>=0.6", "Yes, through the v1 contract", True),
-        ("<0.6", "No", False),
+        ("<1.0", "No (before 1.0)", False),
     ]
     assert vrf.notifications.channel == "teams"
     assert vrf.notifications.webhook_env == "QC_RUNNER_VR_FORAGING_TEAMS_WEBHOOK"
@@ -79,12 +81,17 @@ def test_the_packaged_config_has_vr_foraging_with_the_brief_rules():
     [
         ("1.4.0", "Yes", True),
         ("1.0.0-rc6", "Yes", True),
-        ("0.6.0-rc1", "Yes, through the v1 contract", True),
-        ("0.6.9", "Yes, through the v1 contract", True),
-        ("0.5.2", "No", False),
-        ("0.2.0", "No", False),
-        (None, "Unknown", True),
-        ("not a version", "Unknown", True),
+        ("1.0.0", "Yes", True),
+        ("0.6.3", "No (before 1.0)", False),
+        ("0.6.0-rc1", "No (before 1.0)", False),
+        ("0.5.2", "No (before 1.0)", False),
+        ("0.2.0", "No (before 1.0)", False),
+        # No version and no version_inference: not run.
+        (None, "Unknown", False),
+        # A version string that is not a PEP 440 version (a commit hash) is never supported; discovery turns such
+        # strings into None, so the child infers the version from the session instead.
+        ("not a version", "Unknown", False),
+        ("c4a1" + "0" * 36, "Unknown", False),
     ],
 )
 def test_version_rules_match_the_release_part(version, label, supported):
@@ -93,10 +100,17 @@ def test_version_rules_match_the_release_part(version, label, supported):
     assert vrf.is_supported(version) is supported
 
 
-def test_the_rules_leave_out_3553_real_sessions():
+def test_unknown_versions_are_supported_only_with_version_inference():
+    vrf = load_platforms(DEFAULT_CONFIG)["vr-foraging"]
+    inferring = dataclasses.replace(vrf, version_inference="fake_pipelines:infers_1_3_6")
+    assert not vrf.is_supported(None) and inferring.is_supported(None)
+    assert not inferring.is_supported("c4a1" + "0" * 36)
+
+
+def test_the_rules_leave_out_every_real_session_before_1_0():
     vrf = load_platforms(DEFAULT_CONFIG)["vr-foraging"]
     unsupported = sum(count for version, count in REAL_COUNTS.items() if not vrf.is_supported(version))
-    assert unsupported == 3553
+    assert unsupported == 6055
     by_minor: dict[str, int] = {}
     for version, count in REAL_COUNTS.items():
         by_minor[minor_of(version)] = by_minor.get(minor_of(version), 0) + count
@@ -176,8 +190,9 @@ def _row(session_id: str, version: str | None) -> SessionRow:
 def test_filter_supported_splits_rows():
     vrf = load_platforms(DEFAULT_CONFIG)["vr-foraging"]
     kept, left_out = filter_supported(vrf, [_row("a", "1.3.2"), _row("b", "0.5.2"), _row("c", None)])
-    assert [row.session_id for row in kept] == ["a", "c"]
-    assert [row.session_id for row in left_out] == ["b"]
+    # c has no version and vr-foraging infers none: left out too.
+    assert [row.session_id for row in kept] == ["a"]
+    assert [row.session_id for row in left_out] == ["b", "c"]
 
 
 def _table(path: Path, versions: dict[str, str]) -> Path:

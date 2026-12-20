@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 import pyarrow as pa
 import pyarrow.parquet as pq
 from contraqctor.qc.results import read_manifest
+from packaging.version import InvalidVersion, Version
 
 if TYPE_CHECKING:
     from qc_runner.platforms import Platform
@@ -29,7 +30,9 @@ logger = logging.getLogger(__name__)
 
 METADATA_DB_HOST = "api.allenneuraldynamics.org"
 METADATA_DB_COLLECTION = "data_assets"
-METADATA_DB_BATCH_SIZE = 2000
+METADATA_DB_SORT = {"_id": 1}
+"""The client pages with ``skip`` (aind-data-access-api 1.10.1 ignores ``paginate_batch_size``); sorting on ``_id``
+keeps the pages stable."""
 METADATA_DB_PROJECTION = {
     "name": 1,
     "location": 1,
@@ -65,6 +68,18 @@ def _as_path(location: Any) -> Any:
     if isinstance(location, os.PathLike) and not hasattr(location, "read_bytes"):
         return Path(location)
     return location
+
+
+def known_version(value: Any) -> str | None:
+    """``value`` stripped if it is a PEP 440 version, else None (a commit hash or an empty string is unknown)."""
+    if value is None or not str(value).strip():
+        return None
+    text = str(value).strip()
+    try:
+        Version(text)
+    except InvalidVersion:
+        return None
+    return text
 
 
 def _cause(error: BaseException) -> str:
@@ -128,7 +143,7 @@ def _row(record: dict[str, Any], version_column: str | None = None) -> SessionRo
         asset_name=asset_name,
         data_contract_version=None if contract_version is None else str(contract_version),
         date=_date(record.get("date")),
-        version=None if version is None or not str(version).strip() else str(version).strip(),
+        version=known_version(version),
     )
 
 
@@ -171,7 +186,8 @@ def read_session_table(source: "Platform | str", version_column: str | None = No
 
 
 def _code_version(acquisition: Mapping[str, Any], code_name: str) -> str | None:
-    """The ``version`` of the first ``acquisition.data_streams[*].code[*]`` entry named exactly ``code_name``."""
+    """The ``version`` of the first ``acquisition.data_streams[*].code[*]`` entry named exactly ``code_name`` that is
+    a PEP 440 version; entries holding something else (a commit hash) are skipped, so the version may be None."""
     if not code_name:
         return None
     for stream in acquisition.get("data_streams") or []:
@@ -179,9 +195,9 @@ def _code_version(acquisition: Mapping[str, Any], code_name: str) -> str | None:
             continue
         for code in stream.get("code") or []:
             if isinstance(code, Mapping) and code.get("name") == code_name:
-                version = code.get("version")
-                if version is not None and str(version).strip():
-                    return str(version).strip()
+                version = known_version(code.get("version"))
+                if version is not None:
+                    return version
     return None
 
 
@@ -230,11 +246,13 @@ def query_metadata_db(platform: "Platform", *, client: Any | None = None) -> lis
 
     Each record's ``name`` is the session id and the asset name; its ``location`` is the raw S3 location, its
     ``acquisition.acquisition_start_time`` the date, and the ``version`` of the ``acquisition.data_streams[*].code[*]``
-    entry named ``platform.version_code_name`` the version (None when there is none). Records lacking a name, a
+    entry named ``platform.version_code_name`` the version (None when there is none or it is not a PEP 440 version,
+    such as a commit hash: the QC child then infers it from the session). Records lacking a name, a
     location or a start time are skipped, each logged at INFO, their count in one WARNING.
 
     Args:
-        platform: The platform; its ``acquisition_type``, ``metadata_db`` and ``version_code_name`` are used.
+        platform: The platform; its ``acquisition_type``, ``metadata_db``, ``version_code_name`` and ``min_version``
+            (when set, only sessions whose code version is at least it, as a string, with a ``.`` in it) are used.
         client: A ``MetadataDbClient``-like object; by default one for ``platform.metadata_db``.
 
     Raises:
@@ -242,11 +260,25 @@ def query_metadata_db(platform: "Platform", *, client: Any | None = None) -> lis
     """
     if not platform.acquisition_type:
         raise RuntimeError(f"Platform {platform.id} has no acquisition_type to find its sessions by.")
-    query = {"data_description.data_level": "raw", "acquisition.acquisition_type": platform.acquisition_type}
+    query: dict[str, Any] = {
+        "data_description.data_level": "raw",
+        "acquisition.acquisition_type": platform.acquisition_type,
+    }
+    if platform.min_version:
+        if not platform.version_code_name:
+            raise RuntimeError(f"Platform {platform.id} has a min_version but no version_code_name to compare.")
+        # A string comparison in the database. The "." guard leaves out commit hashes, which compare >= "1.0.0" as
+        # strings too. It is right only while the threshold and the versions have the same number of major digits.
+        query["acquisition.data_streams.code"] = {
+            "$elemMatch": {
+                "name": platform.version_code_name,
+                "version": {"$gte": platform.min_version, "$regex": "\\."},
+            }
+        }
     try:
         client = client if client is not None else metadata_db_client(platform.metadata_db)
         records = client.retrieve_docdb_records(
-            filter_query=query, projection=METADATA_DB_PROJECTION, paginate_batch_size=METADATA_DB_BATCH_SIZE
+            filter_query=query, projection=METADATA_DB_PROJECTION, sort=METADATA_DB_SORT
         )
     except Exception as error:
         raise RuntimeError(

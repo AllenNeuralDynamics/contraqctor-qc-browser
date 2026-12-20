@@ -13,10 +13,16 @@ platforms:
     metadata_db: metadata_index_v2
     # The acquisition.data_streams[*].code[*] entry whose version is the acquisition version.
     version_code_name: aind-behavior-vr-foraging
-    # module:attribute called as function(session_path) -> version | None when the metadata has none (in the QC
-    # child, before the pipeline runs); a session whose inferred version is unsupported is recorded in
-    # <output>/cache/runner-unsupported.json and not run again. `versions` is the package's ContractVersions object.
-    version_inference: aind_behavior_vr_foraging.data_contract:versions.infer_version
+    # Only sessions whose version_code_name version is at least this are found: the query compares the version
+    # strings in the database ($gte), requiring a "." so commit hashes stored there are left out. String comparison is
+    # valid only while the threshold and the versions have the same number of major digits (a threshold of "2.0.0"
+    # would leave out "10.x"). Sessions with no version in the metadata are therefore not found.
+    min_version: "1.0.0"
+    # No version_inference: a session whose metadata has no version (or a commit hash instead of one) is not run; the
+    # status page counts it as "no version in metadata". A platform that sets version_inference (module:attribute,
+    # called as function(session_path) -> version | None in the QC child, e.g.
+    # aind_behavior_vr_foraging.data_contract:versions.infer_version) runs such sessions after inferring the version,
+    # and records the unsupported ones in <output>/cache/runner-unsupported.json.
     # module:function called as query(platform) -> list[SessionRow].
     query: qc_runner.discover:query_metadata_db
     pipeline: vr_foraging
@@ -28,14 +34,12 @@ platforms:
     contract: aind_behavior_vr_foraging.data_contract.v1:VrForagingDataset
     # First matching rule wins; the release part of the version is matched (1.0.0-rc6 is 1.0.0).
     supported_versions:
+      # Only sessions acquired with 1.0 or later are QC'd.
       - versions: ">=1.0"
         label: "Yes"
         supported: true
-      - versions: ">=0.6,<1.0"
-        label: "Yes, through the v1 contract"
-        supported: true
-      - versions: "<0.6"
-        label: "No"
+      - versions: "<1.0"
+        label: "No (before 1.0)"
         supported: false
     notifications:
       channel: teams
