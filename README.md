@@ -47,15 +47,67 @@ Every push to `main` publishes the app to GitHub Pages
 
 ## Runner
 
-A Python 3.12 project managed with [uv](https://docs.astral.sh/uv/) (`runner/`). QC pipelines are found through the
-`contraqctor.qc_pipelines` entry point group; VrForaging's `aind-behavior-vr-foraging[data]` registers `vr_foraging`.
+The runner produces the QC results the browser reads. Each pass reads the session table, leaves out the sessions
+already in the cache at `<output>/cache`, runs a contraqctor QC pipeline on each remaining raw session (read through a
+mount of its raw bucket), writes `<output>/<asset name>/contraqctor_qc/`, and appends the results to the cache every
+`--batch-size` sessions. A session that fails QC is still a processed session; a session the runner could not process
+stays out of the cache and is tried again on the next pass. The exit code is non-zero only for a runner failure
+(including runner errors with no session processed in the whole pass), so a scheduler can alert on it.
+
+It is a Python 3.12 project managed with [uv](https://docs.astral.sh/uv/) (`runner/`). QC pipelines are found through
+the `contraqctor.qc_pipelines` entry point group; VrForaging's `aind-behavior-vr-foraging[data]` registers
+`vr_foraging`.
 
 ```
 cd runner
 uv sync
 uv run pytest
 uv run qc-runner pipelines                    # list the installed pipelines
-uv run qc-runner run --pipeline vr_foraging
+uv run qc-runner run --pipeline vr_foraging --session-table <url> --output <s3 url or folder> \
+    --mount s3://aind-open-data/=<local mount> --dry-run --limit 3
 ```
 
 `.github/workflows/runner.yml` lints and tests it on every change under `runner/`.
+
+### Docker image
+
+Every push to `main` that touches `runner/` (or a manual run of `.github/workflows/runner-image.yml`) publishes
+`ghcr.io/allenneuraldynamics/contraqctor-qc-runner:latest` and `:<commit sha>`. With no arguments, the image runs the
+VrForaging pass against S3:
+
+```
+run --pipeline vr_foraging
+    --session-table https://aind-scratch-data.s3.amazonaws.com/vr-foraging/vr-foraging-dataset/session.parquet
+    --output s3://aind-scratch-data/vr-foraging/contraqctor-qc
+    --mount s3://aind-open-data/=/mnt/aind-open-data
+```
+
+For `run`, the entrypoint fills in any of those four options you leave out, and mounts `aind-open-data` read-only at
+`/mnt/aind-open-data` with [Mountpoint for Amazon S3](https://github.com/awslabs/mountpoint-s3)
+(`mount-s3 --read-only --no-sign-request`) unless something is already mounted there. Mountpoint needs FUSE, so the
+container needs `--device /dev/fuse --cap-add SYS_ADMIN`; `pipelines` needs neither.
+
+```
+docker run --rm ghcr.io/allenneuraldynamics/contraqctor-qc-runner pipelines
+docker run --rm --device /dev/fuse --cap-add SYS_ADMIN \
+    -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_DEFAULT_REGION=us-west-2 \
+    ghcr.io/allenneuraldynamics/contraqctor-qc-runner                      # the nightly pass
+docker run --rm --device /dev/fuse --cap-add SYS_ADMIN -v ~/.aws:/root/.aws:ro -e AWS_PROFILE=<profile> \
+    ghcr.io/allenneuraldynamics/contraqctor-qc-runner run --dry-run --limit 3
+```
+
+AWS credentials are needed only to read and write the output under `s3://aind-scratch-data` (the raw data is read
+without signing). They come from the standard AWS variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
+`AWS_SESSION_TOKEN`, `AWS_PROFILE`, ...) passed with `-e`, or from a `~/.aws` folder mounted at `/root/.aws`; on EC2 or
+ECS the instance or task role is used. The identity needs:
+
+- read on the session table: the default `https://` URL is read anonymously, so this matters only if you pass it as
+  `s3://aind-scratch-data/vr-foraging/vr-foraging-dataset/session.parquet` (`s3:GetObject` on that key);
+- nothing on `aind-open-data`, which is public and read anonymously;
+- `s3:ListBucket` on `aind-scratch-data` for the prefix `vr-foraging/contraqctor-qc/*`, and `s3:GetObject`,
+  `s3:PutObject` and `s3:DeleteObject` on `aind-scratch-data/vr-foraging/contraqctor-qc/*` (delete because
+  compaction removes the cache parts it retires).
+
+Schedule it once a night (for example a cron job or an EventBridge scheduled task at 02:00, after the session table
+is refreshed), and alert on a non-zero exit. A pass only processes new sessions, so a missed night is caught up by the
+next one; `--limit` caps a pass, and `--retry <session_id>` re-runs a session.
