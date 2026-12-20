@@ -71,6 +71,10 @@ def _date(value: Any) -> datetime.datetime | None:
     return value.astimezone(datetime.UTC)
 
 
+# Results go to <output>/<asset name>/, so an asset may not be named after the cache folder or a relative path step.
+_RESERVED_ASSET_NAMES = frozenset({"cache", ".", ".."})
+
+
 def _asset_name(raw_s3_location: str) -> str:
     """Returns the last path component of a location, ignoring a trailing ``/``; empty for a bucket root."""
     scheme, sep, rest = raw_s3_location.rstrip("/").partition("://")
@@ -92,6 +96,11 @@ def _row(record: dict[str, Any], version_column: str | None = None) -> SessionRo
     asset_name = _asset_name(location)
     if not asset_name:
         logger.info("Skipping session %r: raw_s3_location %r names no asset.", session_id, location)
+        return None
+    if asset_name.lower() in _RESERVED_ASSET_NAMES:
+        logger.info(
+            "Skipping session %r: its asset name %r would clash with the output's own folders.", session_id, asset_name
+        )
         return None
     contract_version = record.get("data_contract_version")
     version = record.get(version_column) if version_column else None

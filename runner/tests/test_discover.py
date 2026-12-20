@@ -122,15 +122,18 @@ def test_rows_without_location_or_id_are_dropped_with_reason(tmp_path, caplog):
         {"session_id": "", "raw_s3_location": "s3://aind-open-data/a_5", "date": _day(5)},
         {"session_id": None, "raw_s3_location": "s3://aind-open-data/a_6", "date": _day(6)},
         {"session_id": "bucket_only", "raw_s3_location": "s3://aind-open-data/", "date": _day(7)},
+        {"session_id": "named_cache", "raw_s3_location": "s3://aind-open-data/Cache/", "date": _day(8)},
+        {"session_id": "dot_dot", "raw_s3_location": "s3://aind-open-data/x/..", "date": _day(9)},
     ]
     with caplog.at_level(logging.INFO, logger="qc_runner.discover"):
         table = read_session_table(str(_write_table(tmp_path / "session.parquet", rows)))
     assert [row.session_id for row in table] == ["s1", "s2", "s3"]
     warnings = [record.getMessage() for record in caplog.records if record.levelno >= logging.WARNING]
-    assert len(warnings) == 1 and "4" in warnings[0]
+    assert len(warnings) == 1 and "6" in warnings[0]
     assert "no_location" in caplog.text and "raw_s3_location" in caplog.text
     assert "a_5" in caplog.text and "a_6" in caplog.text and "session_id" in caplog.text
     assert "bucket_only" in caplog.text
+    assert "named_cache" in caplog.text and "dot_dot" in caplog.text
 
 
 def test_null_date_and_version_are_kept(tmp_path):
