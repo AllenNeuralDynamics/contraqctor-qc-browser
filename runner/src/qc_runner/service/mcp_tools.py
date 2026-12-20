@@ -68,7 +68,18 @@ SESSION_COLUMNS = (
     "rig_name",
     "experimenter",
 )
-RESULT_COLUMNS = ("run_id", "session_id", "key", "group", "suite", "test", "status", "message")
+RESULT_COLUMNS = (
+    "run_id",
+    "session_id",
+    "key",
+    "group",
+    "suite",
+    "test",
+    "stream_path",
+    "instance",
+    "status",
+    "message",
+)
 
 
 class QueryError(ValueError):
@@ -138,15 +149,19 @@ def _empty_results() -> pa.Table:
     return pa.table({name: pa.array([], pa.string()) for name in (*RESULT_COLUMNS, "name")})
 
 
-def read_cache_data(root: Any, tables: dict[str, list[str]]) -> CacheData:
-    """Reads the latest QC of each session from the cache parts ``tables`` under ``root``.
+def _results_part(table: pa.Table) -> pa.Table:
+    """A ``results`` part with every column of ``RESULT_COLUMNS`` (older parts may lack some), as strings."""
+    for name in RESULT_COLUMNS:
+        if name not in table.column_names:
+            table = table.append_column(name, pa.nulls(table.num_rows, pa.string()))
+    return table.select(list(RESULT_COLUMNS))
 
-    Raises:
-        RuntimeError: If a part cannot be read.
-    """
+
+def build_cache_data(session_parts: Iterable[pa.Table], result_parts: Iterable[pa.Table]) -> CacheData:
+    """The latest QC of each session (greatest ``created``) over the ``sessions`` parts, with its ``results`` rows."""
     sessions: dict[str, dict[str, Any]] = {}
-    for part in tables.get("sessions", []):
-        for record in read_cache_part(root, part, SESSION_COLUMNS).to_pylist():
+    for part in session_parts:
+        for record in part.to_pylist():
             session_id = record.get("session_id")
             if not session_id:
                 continue
@@ -154,16 +169,7 @@ def read_cache_data(root: Any, tables: dict[str, list[str]]) -> CacheData:
             if kept is None or _created(record) > _created(kept):
                 sessions[session_id] = record
     runs = pa.array([record.get("run_id") for record in sessions.values()], pa.string())
-    pieces = []
-    for part in tables.get("results", []):
-        table = read_cache_part(root, part, RESULT_COLUMNS)
-        if "run_id" not in table.column_names:
-            continue
-        table = table.filter(pc.is_in(table["run_id"], value_set=runs))
-        for name in RESULT_COLUMNS:
-            if name not in table.column_names:
-                table = table.append_column(name, pa.nulls(table.num_rows, pa.string()))
-        pieces.append(table.select(list(RESULT_COLUMNS)))
+    pieces = [part.filter(pc.is_in(part["run_id"], value_set=runs)) for part in result_parts]
     if not pieces:
         return CacheData(sessions, _empty_results())
     results = pa.concat_tables(pieces, promote_options="default")
@@ -171,27 +177,78 @@ def read_cache_data(root: Any, tables: dict[str, list[str]]) -> CacheData:
     return CacheData(sessions, results.append_column("name", pa.array(names, pa.string())))
 
 
+def read_table_part(root: Any, table: str, part: str) -> pa.Table:
+    """One cache part of ``table`` (``sessions`` or ``results``) with the columns the tools use.
+
+    Raises:
+        RuntimeError: If the part cannot be read.
+    """
+    if table == "sessions":
+        return read_cache_part(root, part, SESSION_COLUMNS)
+    return _results_part(read_cache_part(root, part, RESULT_COLUMNS))
+
+
+def read_cache_data(root: Any, tables: dict[str, list[str]]) -> CacheData:
+    """Reads the latest QC of each session from the cache parts ``tables`` under ``root``.
+
+    Raises:
+        RuntimeError: If a part cannot be read.
+    """
+    return build_cache_data(
+        [read_table_part(root, "sessions", part) for part in tables.get("sessions", [])],
+        [read_table_part(root, "results", part) for part in tables.get("results", [])],
+    )
+
+
 def _created(record: dict[str, Any]) -> float:
     created = record.get("created")
     return created.timestamp() if created is not None else float("-inf")
 
 
+TABLES = ("sessions", "results")
+
+
 @dataclass
 class CacheTables:
-    """The :class:`CacheData` of each platform, read again only when the cache's manifest lists other parts."""
+    """The :class:`CacheData` of each platform.
 
-    reader: Callable[[Any, dict[str, list[str]]], CacheData] = read_cache_data
+    Cache parts never change once written, so each is read once and kept while the manifest lists it: a new part
+    (the runner appends one per pass) costs one read, and the parts a compaction removed are dropped. The latest QC of
+    each session is worked out again over the kept parts only when the manifest lists other parts. Each platform has
+    its own lock.
+    """
+
+    reader: Callable[[Any, str, str], pa.Table] = read_table_part
+    _parts: dict[str, dict[tuple[str, str], pa.Table]] = field(default_factory=dict)
     _data: dict[str, tuple[tuple, CacheData]] = field(default_factory=dict)
+    _locks: dict[str, threading.Lock] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def _platform_lock(self, platform_id: str) -> threading.Lock:
+        with self._lock:
+            return self._locks.setdefault(platform_id, threading.Lock())
 
     def get(self, platform: Platform) -> CacheData:
         root, tables = cache_parts(platform.cache)
-        key = tuple(tuple(tables.get(name, [])) for name in ("sessions", "results"))
-        with self._lock:
+        listed = {table: list(tables.get(table, [])) for table in TABLES}
+        key = tuple(tuple(listed[table]) for table in TABLES)
+        with self._platform_lock(platform.id):
             kept = self._data.get(platform.id)
             if kept is not None and kept[0] == key:
                 return kept[1]
-            data = self.reader(root, tables)
+            wanted = {(table, part) for table in TABLES for part in listed[table]}
+            parts = {
+                name: table for name, table in self._parts.get(platform.id, {}).items() if name in wanted
+            }  # drop the parts no longer listed
+            for table in TABLES:
+                for part in listed[table]:
+                    if (table, part) not in parts:
+                        parts[(table, part)] = self.reader(root, table, part)
+            self._parts[platform.id] = parts
+            data = build_cache_data(
+                [parts[("sessions", part)] for part in listed["sessions"]],
+                [parts[("results", part)] for part in listed["results"]],
+            )
             self._data[platform.id] = (key, data)
             return data
 
@@ -203,8 +260,14 @@ def _iso(value: datetime.datetime | datetime.date | None) -> str | None:
     return value.isoformat() if value is not None else None
 
 
-def _day(value: datetime.datetime | None) -> datetime.date | None:
-    return value.date() if value is not None else None
+def _day(value: datetime.datetime | None, tz: datetime.tzinfo | None) -> datetime.date | None:
+    """The local date of a time in ``tz`` (the system's zone when None), as the daily report counts days; a naive
+    time is UTC."""
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=datetime.UTC)
+    return value.astimezone(tz).date()
 
 
 def session_viewer_url(viewer_url: str | None, platform: Platform, session_id: str) -> str | None:
@@ -286,10 +349,12 @@ def _check_rows(results: pa.Table, check: str, statuses: Iterable[str] | None) -
     return results.filter(pc.fill_null(mask, False))
 
 
-def _in_range(when: datetime.datetime | None, start: datetime.date | None, end: datetime.date | None) -> bool:
+def _in_range(
+    when: datetime.datetime | None, start: datetime.date | None, end: datetime.date | None, tz: datetime.tzinfo | None
+) -> bool:
     if start is None and end is None:
         return True
-    day = _day(when)
+    day = _day(when, tz)
     if day is None:
         return False
     return (start is None or day >= start) and (end is None or day <= end)
@@ -316,13 +381,15 @@ def find_sessions(
     status: Any = None,
     check: Any = None,
     limit: Any = DEFAULT_LIMIT,
+    tz: datetime.tzinfo | None = None,
 ) -> dict[str, Any]:
     """The QC'd sessions matching every filter given, newest first.
 
-    ``subject``, ``rig`` and ``experimenter`` match whole values (ignoring case). The dates bound the session's
-    acquisition date (inclusive). Without ``check``, ``status`` applies to the session's latest QC (``passed``: no
-    failed, error or warning result; ``has-problems``: a failed or error one). With ``check``, only the sessions whose
-    latest QC has that check are kept, and ``status`` applies to that check's result.
+    ``subject``, ``rig`` and ``experimenter`` match whole values (ignoring case). The dates bound the session's local
+    acquisition date (inclusive; the day in ``tz``, the service's time zone, as the daily report counts days).
+    Without ``check``, ``status`` applies to the session's latest QC (``passed``: no failed, error or warning result;
+    ``has-problems``: a failed or error one). With ``check``, only the sessions whose latest QC has that check are
+    kept, and ``status`` applies to that check's result.
     """
     subject = text("subject", subject)
     rig = text("rig", rig)
@@ -344,7 +411,7 @@ def find_sessions(
         if (subject is None or _same(record.get("subject_id"), subject))
         and (rig is None or _same(record.get("rig_name"), rig))
         and (experimenter is None or any(_same(name, experimenter) for name in record.get("experimenter") or []))
-        and _in_range(_session_date(record, discovered), start, end)
+        and _in_range(_session_date(record, discovered), start, end, tz)
     ]
     matches.sort(key=lambda record: _newest(record, discovered), reverse=True)
     return {
@@ -365,20 +432,29 @@ def failing_check(
     date_from: Any = None,
     date_to: Any = None,
     limit: Any = DEFAULT_LIMIT,
+    tz: datetime.tzinfo | None = None,
 ) -> dict[str, Any]:
-    """The sessions whose latest QC has ``check`` failed or errored, newest first, with the check's messages."""
+    """The sessions whose latest QC has ``check`` failed or errored, newest first, with the check's messages. The
+    dates bound the local acquisition date (in ``tz``), as in :func:`find_sessions`."""
     check = text("check", check, required=True)
     start, end = _date_range(date_from, date_to)
     limit = clamp_limit(limit)
     failures: dict[str, list[dict[str, Any]]] = {}
     for row in _check_rows(data.results, check, PROBLEMS).to_pylist():
         failures.setdefault(row["session_id"], []).append(
-            {"key": row["key"], "status": row["status"], "message": _cut(row["message"])}
+            {
+                "key": row["key"],
+                "instance": row["instance"],
+                "stream_path": row["stream_path"],
+                "status": row["status"],
+                "message": _cut(row["message"]),
+            }
         )
     records = [
         data.sessions[session_id]
         for session_id in failures
-        if session_id in data.sessions and _in_range(_session_date(data.sessions[session_id], discovered), start, end)
+        if session_id in data.sessions
+        and _in_range(_session_date(data.sessions[session_id], discovered), start, end, tz)
     ]
     records.sort(key=lambda record: _newest(record, discovered), reverse=True)
     return {
@@ -438,6 +514,8 @@ def get_session(
             "group": item["group"],
             "suite": item["suite"],
             "test": item["test"],
+            "instance": item["instance"],
+            "stream_path": item["stream_path"],
             "status": item["status"],
             "message": _cut(item["message"]),
         }
@@ -537,7 +615,7 @@ class Tools:
         platform = self.platform(platform)
         data = self.data(platform)
         _, discovered = self._discovered(platform)
-        return find_sessions(platform, data, discovered, self.viewer(platform), **filters)
+        return find_sessions(platform, data, discovered, self.viewer(platform), tz=self.service.clock.tz, **filters)
 
     def get_session(self, session_id: Any, include_passed: bool = False, platform: Any = None) -> dict[str, Any]:
         platform = self.platform(platform)
@@ -551,7 +629,7 @@ class Tools:
         platform = self.platform(platform)
         data = self.data(platform)
         _, discovered = self._discovered(platform)
-        return failing_check(platform, data, discovered, self.viewer(platform), **filters)
+        return failing_check(platform, data, discovered, self.viewer(platform), tz=self.service.clock.tz, **filters)
 
     def backlog_status(self, platform: Any = None) -> dict[str, Any]:
         platform = self.platform(platform)

@@ -12,11 +12,19 @@ from contraqctor.qc.results import ResultsFile, append_to_cache
 from fastapi.testclient import TestClient
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
-from service_fakes import PINS, FakeNotifier, platform, row, snapshot
+from service_fakes import PINS, platform, row, snapshot
 
 from qc_runner.service import mcp_tools
 from qc_runner.service.app import Settings, create_app
-from qc_runner.service.mcp_tools import CacheData, QueryError, find_sessions, session_viewer_url
+from qc_runner.service.mcp_tools import (
+    CacheData,
+    CacheTables,
+    QueryError,
+    find_sessions,
+    read_table_part,
+    session_viewer_url,
+)
+from qc_runner.service.notify import TeamsNotifier
 from qc_runner.service.store import now
 
 UTC = datetime.UTC
@@ -76,36 +84,36 @@ STATUSES = {
 }
 
 
-def _write_cache(cache) -> None:
-    old = _results(_at(3), **SESSIONS["s1"], statuses={"test_a": "passed", "test_b": "passed"})
+def _write_cache(cache, sessions=SESSIONS) -> None:
+    old = _results(_at(3), **sessions["s1"], statuses={"test_a": "passed", "test_b": "passed"})
     append_to_cache(cache, [(old, "s1", "a_s1", "a_s1")])
     append_to_cache(
         cache,
         [
-            (_results(_at(10, 2), **SESSIONS[sid], statuses=STATUSES[sid]), sid, f"a_{sid}", f"a_{sid}")
-            for sid in SESSIONS
+            (_results(_at(10, 2), **sessions[sid], statuses=STATUSES[sid]), sid, f"a_{sid}", f"a_{sid}")
+            for sid in sessions
         ],
     )
 
 
 class McpApp:
-    def __init__(self, tmp_path, *, base_path="", notifier=None):
+    def __init__(self, tmp_path, *, base_path="", notifier=None, timezone="UTC", sessions=SESSIONS):
         self.platform = platform(tmp_path, viewer_url=VIEWER)
-        _write_cache(self.platform.cache)
-        rows = [row(sid, "1.3.2", SESSIONS[sid]["acquired"]) for sid in SESSIONS] + [row("s5", "1.3.2", _at(9, 12))]
+        _write_cache(self.platform.cache, sessions)
+        rows = [row(sid, "1.3.2", sessions[sid]["acquired"]) for sid in sessions] + [row("s5", "1.3.2", _at(9, 12))]
         self.base = base_path
         self.app = create_app(
             Settings(
                 data_dir=tmp_path / "data",
                 scheduler=False,
-                timezone="UTC",
+                timezone=timezone,
                 allowed_hosts=("testserver",),
                 base_path=base_path,
             ),
             platforms={self.platform.id: self.platform},
             loader=lambda p: snapshot(rows, []),
             lock_check=lambda p: None,
-            notifiers={self.platform.id: notifier} if notifier is not None else None,
+            notifiers={self.platform.id: notifier(self.platform)} if notifier is not None else None,
             pins=lambda p: PINS,
         )
         self.service = self.app.state.service
@@ -261,7 +269,13 @@ def test_failing_check(mcp_app):
     assert not error, answer
     assert _ids(answer) == ["s4", "s1"]
     assert answer["sessions"][1]["results"] == [
-        {"key": "Qc.test_a @ ungrouped", "status": "failed", "message": "test_a failed"}
+        {
+            "key": "Qc.test_a @ ungrouped",
+            "instance": "",
+            "stream_path": None,
+            "status": "failed",
+            "message": "test_a failed",
+        }
     ]
     _, answer = mcp_app.call("failing_check", check="test_a", date_to="2026-01-03")
     assert _ids(answer) == ["s1"]
@@ -299,7 +313,14 @@ def test_no_write_tools_and_no_secrets(tmp_path, monkeypatch):
     monkeypatch.setenv("QC_RUNNER_VR_FORAGING_TEAMS_WEBHOOK", WEBHOOK)
     for name, value in AWS.items():
         monkeypatch.setenv(name, value)
-    with McpApp(tmp_path, notifier=FakeNotifier()).connected() as app:
+    teams = []
+
+    def real_teams(platform):
+        teams.append(TeamsNotifier(platform.notifications.webhook_env))
+        return teams[-1]
+
+    with McpApp(tmp_path, notifier=real_teams).connected() as app:
+        assert teams[0].configured  # the webhook is set in the environment, where the notifier reads it
         names = {tool.name for tool in app.tools()}
         answers = [
             app.call("daily_report"),
@@ -338,3 +359,45 @@ def test_mcp_checks_the_origin(tmp_path):
         assert foreign.status_code == 403
         same = client.post("/qc-runner/mcp", json=body, headers={**headers, "Origin": "http://testserver"})
         assert same.status_code == 200, same.text
+
+
+def test_dates_are_local_days(tmp_path):
+    # 2026-01-05 18:30 in Los Angeles is 2026-01-06 02:30 UTC; 2026-01-02 18:30 there is 2026-01-03 02:30 UTC.
+    sessions = {
+        **SESSIONS,
+        "s1": {**SESSIONS["s1"], "acquired": datetime.datetime(2026, 1, 3, 2, 30, tzinfo=UTC)},
+        "s2": {**SESSIONS["s2"], "acquired": datetime.datetime(2026, 1, 6, 2, 30, tzinfo=UTC)},
+    }
+    with McpApp(tmp_path / "la", timezone="America/Los_Angeles", sessions=sessions).connected() as app:
+        assert _ids(app.call("find_sessions", date_from="2026-01-05", date_to="2026-01-05")[1]) == ["s2"]
+        assert _ids(app.call("find_sessions", date_from="2026-01-06", date_to="2026-01-06")[1]) == []
+        assert _ids(app.call("failing_check", check="test_a", date_to="2026-01-02")[1]) == ["s1"]
+    with McpApp(tmp_path / "utc", timezone="UTC", sessions=sessions).connected() as app:
+        assert _ids(app.call("find_sessions", date_from="2026-01-05", date_to="2026-01-05")[1]) == []
+        assert _ids(app.call("find_sessions", date_from="2026-01-06", date_to="2026-01-06")[1]) == ["s2"]
+
+
+def test_cache_parts_are_read_once(tmp_path, monkeypatch):
+    stub = platform(tmp_path)
+    _write_cache(stub.cache)
+    reads = []
+
+    def reader(root, table, part):
+        reads.append((table, part))
+        return read_table_part(root, table, part)
+
+    tables = CacheTables(reader=reader)
+    first = tables.get(stub)
+    assert len(reads) == 4 and first.sessions["s1"]["failed"] == 1  # 2 parts x (sessions, results)
+    assert tables.get(stub) is first and len(reads) == 4  # same manifest: nothing read
+    newer = _results(_at(11), **SESSIONS["s1"], statuses={"test_a": "passed", "test_b": "passed"})
+    append_to_cache(stub.cache, [(newer, "s1", "a_s1", "a_s1")])
+    second = tables.get(stub)
+    assert len(reads) == 6 and second.sessions["s1"]["failed"] == 0  # only the new part was read
+    real = mcp_tools.cache_parts
+    root, listed = real(stub.cache)
+    kept = {name: parts[-1:] for name, parts in listed.items()}  # as if a compaction left the newest part only
+    monkeypatch.setattr(mcp_tools, "cache_parts", lambda cache: (root, kept))
+    third = tables.get(stub)
+    assert len(reads) == 6 and set(third.sessions) == {"s1"}
+    assert set(tables._parts[stub.id]) == {(name, parts[0]) for name, parts in kept.items() if name != "metrics"}

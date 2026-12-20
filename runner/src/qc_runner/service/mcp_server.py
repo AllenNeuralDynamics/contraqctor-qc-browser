@@ -84,10 +84,11 @@ def create_mcp(tools: Tools, trusted_hosts: Iterable[str]) -> McpEndpoint:
         """QC'd sessions matching every filter given, newest first (latest QC of each session).
 
         subject, rig and experimenter match whole values, ignoring case. date_from and date_to (YYYY-MM-DD, inclusive)
-        bound the acquisition date. status is one of passed (no failed, error or warning result), failed, error,
-        warning or has-problems (a failed or error result). With check (a check's name `Suite.test_name`, its test
-        name, or its full key), only sessions whose latest QC has that check are kept, and status applies to that
-        check's result. limit is 1 to 500 (default 50); `truncated` says whether more sessions matched."""
+        bound the local acquisition date (the day in the service's time zone, as the daily report counts days).
+        status is one of passed (no failed, error or warning result), failed, error, warning or has-problems (a
+        failed or error result). With check (a check's name `Suite.test_name`, its test name, or its full key), only
+        sessions whose latest QC has that check are kept, and status applies to that check's result.
+        limit is 1 to 500 (default 50); `truncated` says whether more sessions matched."""
         return _answer(
             tools.find_sessions,
             platform=platform,
@@ -118,7 +119,8 @@ def create_mcp(tools: Tools, trusted_hosts: Iterable[str]) -> McpEndpoint:
     ) -> dict[str, Any]:
         """The sessions whose latest QC has a check failed or errored, newest first, with the check's messages.
         check is the check's name `Suite.test_name`, its test name, or its full key. date_from and date_to
-        (YYYY-MM-DD, inclusive) bound the acquisition date; limit is 1 to 500 (default 50)."""
+        (YYYY-MM-DD, inclusive) bound the local acquisition date (in the service's time zone); limit is 1 to 500
+        (default 50). Each result names its instance and stream, to tell per-camera or per-stream checks apart."""
         return _answer(
             tools.failing_check, platform=platform, check=check, date_from=date_from, date_to=date_to, limit=limit
         )
