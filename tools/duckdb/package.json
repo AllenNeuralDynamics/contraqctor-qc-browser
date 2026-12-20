@@ -1,0 +1,12 @@
+{
+  "name": "contraqctor-qc-browser-duckdb-vendor",
+  "private": true,
+  "description": "Build-time only: fetches @duckdb/duckdb-wasm and bundles it into src/Qc.App/wwwroot/lib/duckdb (see scripts/vendor-duckdb.mjs).",
+  "type": "module",
+  "dependencies": {
+    "@duckdb/duckdb-wasm": "1.32.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}

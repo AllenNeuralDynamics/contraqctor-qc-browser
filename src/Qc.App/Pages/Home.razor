@@ -1,0 +1,8 @@
+@page "/"
+@inject Microsoft.Extensions.Configuration.IConfiguration Configuration
+
+<PageTitle>contraqctor QC</PageTitle>
+
+<h1>contraqctor QC</h1>
+<p>Shows contraqctor QC results across sessions: which tests fail, and in which sessions.</p>
+<p class="hint">Data root: <code>@(Configuration["DataRoot"] ?? "(not set)")</code></p>

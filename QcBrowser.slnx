@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Qc.App/Qc.App.csproj" />
+    <Project Path="src/Qc.Core/Qc.Core.csproj" />
+    <Project Path="src/Qc.Data/Qc.Data.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Qc.Core.Tests/Qc.Core.Tests.csproj" />
+    <Project Path="tests/Qc.Data.Tests/Qc.Data.Tests.csproj" />
+  </Folder>
+</Solution>

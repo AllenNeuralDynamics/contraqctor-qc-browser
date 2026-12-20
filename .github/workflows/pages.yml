@@ -1,0 +1,50 @@
+name: pages
+
+# Publishes the app to GitHub Pages: https://<org>.github.io/<repo>/
+# Settings -> Pages -> Source must be "GitHub Actions".
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Vendor DuckDB-WASM (reads the QC cache)
+        run: node scripts/vendor-duckdb.mjs
+      - run: dotnet publish src/Qc.App -c Release -o publish
+      - id: pages
+        uses: actions/configure-pages@v5
+      - name: Prepare for GitHub Pages
+        # base_path is "/<repo>" on a project site and empty on a site served from the root of its own address
+        run: node scripts/prepare-pages.mjs publish/wwwroot "${{ steps.pages.outputs.base_path }}/"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: publish/wwwroot
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

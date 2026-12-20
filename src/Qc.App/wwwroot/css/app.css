@@ -1,0 +1,51 @@
+:root {
+    --bg: #f3f0e9;
+    --text: #000;
+    --lime: #cceb05;
+    --purple: #8146e1;
+    --dark: #141d28;
+    --code: #191919;
+    --ok: #00c853;
+    --warn: #ffdf40;
+    --err: #ff1d1d;
+    --muted: #5d625f;
+    --line: #d9d4c7;
+    --card: #fbfaf6;
+    --mono: "DM Mono", ui-monospace, Menlo, Consolas, monospace;
+    --radius: .25rem;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 Inter, system-ui, sans-serif; }
+h1, h2, h3, h4 { font-weight: 600; margin: 0 0 .5rem; }
+a { color: inherit; }
+button { font: inherit; cursor: pointer; }
+code, pre, .mono { font-family: var(--mono); }
+
+header.top { background: var(--dark); color: #fff; display: flex; align-items: center; gap: 2rem; padding: .6rem 1.25rem; position: sticky; top: 0; z-index: 20; }
+.wordmark { font-weight: 800; font-size: 18px; letter-spacing: -0.04em; line-height: 1; text-decoration: none; display: inline-flex; align-items: baseline; color: #f3f0e9; }
+.wordmark .slash { color: var(--lime); font-weight: 700; margin-left: 1px; transform: skewX(-8deg); display: inline-block; }
+.wordmark:hover .slash { color: #fff; }
+header.top .spacer { flex: 1; }
+
+main { max-width: 1320px; margin: 0 auto; padding: 1.25rem; }
+
+.hint { color: var(--muted); font-size: 12px; margin: .4rem 0 0; }
+.hint code { background: #e8e4d8; padding: 0 .3rem; border-radius: 3px; }
+
+/* boot screen: the wordmark centred, a lime bar fed by Blazor's real download progress */
+.boot { position: fixed; inset: 0; z-index: 100; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; background: #0c0c0c; color: #f3f0e9; }
+.boot-mark { font-weight: 800; font-size: clamp(32px, 6vw, 56px); letter-spacing: -0.045em; line-height: 1; display: inline-flex; align-items: baseline; }
+.boot-mark .slash { color: var(--lime); font-weight: 700; margin-left: 2px; transform: skewX(-8deg); display: inline-block; animation: boot-blink 1.2s ease-in-out infinite; }
+.boot-bar { position: relative; width: min(260px, 60vw); height: 3px; border-radius: 3px; background: color-mix(in srgb, #f3f0e9 18%, transparent); overflow: hidden; }
+.boot-bar > span { position: absolute; inset: 0 auto 0 0; width: var(--blazor-load-percentage, 30%); background: var(--lime); border-radius: 3px; transition: width 0.2s ease-out; }
+html:not([style*="--blazor-load-percentage"]) .boot-bar > span { animation: boot-slide 1.1s ease-in-out infinite alternate; width: 30%; }
+.boot-text { font-size: 12px; letter-spacing: 0.06em; color: #a8a49c; text-transform: lowercase; font-variant-numeric: tabular-nums; }
+.boot-pct::after { content: var(--blazor-load-percentage-text, ""); }
+@keyframes boot-slide { from { transform: translateX(-100%); } to { transform: translateX(330%); } }
+@keyframes boot-blink { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .boot-mark .slash, .boot-bar > span { animation: none !important; } }
+
+#blazor-error-ui { display: none; position: fixed; bottom: 0; left: 0; right: 0; padding: 10px 16px; background: var(--err); color: #fff; z-index: 1000; }
+#blazor-error-ui .reload { color: #fff; font-weight: 600; margin-left: 8px; }
+#blazor-error-ui .dismiss { cursor: pointer; float: right; }

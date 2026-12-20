@@ -11,3 +11,7 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .superpowers/
+
+# vendored by scripts/vendor-duckdb.mjs (large, not committed)
+tools/duckdb/node_modules/
+tools/duckdb/package-lock.json
