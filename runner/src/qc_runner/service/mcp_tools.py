@@ -386,7 +386,7 @@ def find_sessions(
     """The QC'd sessions matching every filter given, newest first.
 
     ``subject``, ``rig`` and ``experimenter`` match whole values (ignoring case). The dates bound the session's local
-    acquisition date (inclusive; the day in ``tz``, the service's time zone, as the daily report counts days).
+    acquisition date (inclusive; the day in ``tz``, the daily report time's zone, as the daily report counts days).
     Without ``check``, ``status`` applies to the session's latest QC (``passed``: no failed, error or warning result;
     ``has-problems``: a failed or error one). With ``check``, only the sessions whose latest QC has that check are
     kept, and ``status`` applies to that check's result.
@@ -548,15 +548,9 @@ class Tools:
         self.service = service
         self.tables = tables or CacheTables()
 
-    def platform(self, value: Any) -> Platform:
-        """The platform named ``value``; the first enabled one when None."""
-        platforms = self.service.platforms
-        value = text("platform", value)
-        if value is None:
-            return next(iter(platforms.values()))
-        if value not in platforms:
-            raise QueryError(f"Unknown platform {value!r}; the platforms are: {', '.join(platforms)}.")
-        return platforms[value]
+    def platform(self) -> Platform:
+        """The deployment's platform (a deployment runs one)."""
+        return next(iter(self.service.platforms.values()))
 
     def snapshot(self, platform: Platform, *, required: bool = True) -> Snapshot | None:
         """The platform's sessions as last found, without waiting for a refresh (only for the first load)."""
@@ -584,8 +578,8 @@ class Tools:
         snapshot = self.snapshot(platform, required=False)
         return snapshot, ({row.session_id: row.date for row in snapshot.rows} if snapshot is not None else {})
 
-    def daily_report(self, date: Any = None, platform: Any = None) -> dict[str, Any]:
-        platform = self.platform(platform)
+    def daily_report(self, date: Any = None) -> dict[str, Any]:
+        platform = self.platform()
         day = iso_date("date", date)
         reporter = self.service.reporter
         at = now()
@@ -611,28 +605,28 @@ class Tools:
             "report": DailyReport.from_json(stored.report).as_json(),
         }
 
-    def find_sessions(self, platform: Any = None, **filters: Any) -> dict[str, Any]:
-        platform = self.platform(platform)
+    def find_sessions(self, **filters: Any) -> dict[str, Any]:
+        platform = self.platform()
         data = self.data(platform)
         _, discovered = self._discovered(platform)
         return find_sessions(platform, data, discovered, self.viewer(platform), tz=self.service.clock.tz, **filters)
 
-    def get_session(self, session_id: Any, include_passed: bool = False, platform: Any = None) -> dict[str, Any]:
-        platform = self.platform(platform)
+    def get_session(self, session_id: Any, include_passed: bool = False) -> dict[str, Any]:
+        platform = self.platform()
         data = self.data(platform)
         snapshot, _ = self._discovered(platform)
         return get_session(
             platform, data, snapshot, self.viewer(platform), session_id=session_id, include_passed=include_passed
         )
 
-    def failing_check(self, platform: Any = None, **filters: Any) -> dict[str, Any]:
-        platform = self.platform(platform)
+    def failing_check(self, **filters: Any) -> dict[str, Any]:
+        platform = self.platform()
         data = self.data(platform)
         _, discovered = self._discovered(platform)
         return failing_check(platform, data, discovered, self.viewer(platform), tz=self.service.clock.tz, **filters)
 
-    def backlog_status(self, platform: Any = None) -> dict[str, Any]:
-        platform = self.platform(platform)
+    def backlog_status(self) -> dict[str, Any]:
+        platform = self.platform()
         service = self.service
         snapshot = self.snapshot(platform)
         supported = filter_supported(platform, snapshot.rows)[0]

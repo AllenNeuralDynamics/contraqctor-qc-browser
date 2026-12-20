@@ -31,14 +31,22 @@ the sessions that timed out or hit runner errors are listed for ``--retry``.
 
 The platform of the pass is the entry of the platform registry (``--platforms``, else ``$QC_RUNNER_PLATFORMS_FILE``,
 else the packaged ``platforms.yaml``) named by ``--platform``, or the one whose pipeline is ``--pipeline``, with the
-deployment values of the environment applied (``QC_RUNNER_<PLATFORM>_OUTPUT`` and so on, see :mod:`qc_runner.config`).
-``--output`` defaults to the platform's. The sessions are found through the platform's ``query`` hook; with
-``--session-table`` that table is read instead (the service's retry runs pass one). Its ``supported_versions`` rules
+deployment values of the environment applied (``QC_RUNNER_OUTPUT``, ``QC_RUNNER_WORKERS``, ``QC_RUNNER_QUERY`` and so
+on, see :mod:`qc_runner.config`). ``--output`` defaults to the platform's. The sessions are found through the
+platform's ``query`` hook (the metadata database, filtered by the platform's ``query_filter``, which ``--query`` or
+``QC_RUNNER_QUERY`` replaces); with ``--session-table`` that table is read instead (the service's retry runs pass
+one). Its ``supported_versions`` rules
 leave out the sessions acquired with a version the pipeline cannot read; ``--include-unsupported`` keeps them. A
 session with no known version is run; when the platform has a ``version_inference``, the QC child first infers its
 version from the session, and if that is unsupported it runs nothing (no results folder, no cache row): the pass
 logs ``unsupported: <session_id> <version>`` and records it in ``<output>/cache/runner-unsupported.json``, whose
 versions later passes apply before leaving out unsupported sessions. A pipeline with no platform runs every session.
+
+Each runner error (memory stops included) is recorded with its time and reason in
+``<output>/cache/runner-errors.json`` at the end of the pass (not when the pass processed nothing: then the runner
+itself is failing; memory stops are recorded all the same). With ``--retry-after-hours H``, a pending session whose
+latest runner error is newer than H hours is left out of the pass (the service's automatic passes give 24, so such a
+session is retried at most once a day); a session named by ``--retry`` or ``--retry-file`` is run anyway.
 
 Exit codes: 0 when the pass ran (even if sessions failed QC or some sessions could not be processed, as long as at
 least one session was processed or none was pending) or another pass holds the lock; 1 for a runner failure (unknown
@@ -63,7 +71,7 @@ from pathlib import Path
 from contraqctor.qc.results import append_to_cache, compact_cache, read_manifest
 
 from qc_runner.child import extra_pipelines
-from qc_runner.config import apply_env, load_config, platform_env
+from qc_runner.config import QUERY, apply_env, load_config, parse_query
 from qc_runner.discover import (
     SessionRow,
     mounted_sessions,
@@ -75,6 +83,7 @@ from qc_runner.lock import LockLost, RunLock, probe, store_for
 from qc_runner.pipelines import ENTRY_POINT_GROUP, Pipeline, find_pipelines
 from qc_runner.platforms import ConfigError, Platform, filter_supported, load_platforms, platform_for
 from qc_runner.process import GB, WATCHDOG_INTERVAL, Processed, process_session
+from qc_runner.runner_errors import held_back, read_runner_errors, record_runner_errors
 from qc_runner.unsupported import add_unsupported, read_unsupported, with_unsupported
 
 logger = logging.getLogger(__name__)
@@ -106,6 +115,14 @@ def _positive_float(value: str) -> float:
     if not number > 0 or number == float("inf"):
         raise argparse.ArgumentTypeError(f"expected a positive number, got {value!r}")
     return number
+
+
+def _query(value: str) -> dict:
+    """A ``--query`` JSON object; the error says why it does not parse, never the value."""
+    try:
+        return parse_query(value, "--query")
+    except ConfigError as error:
+        raise argparse.ArgumentTypeError(str(error).removeprefix("--query: ")) from None
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -169,6 +186,20 @@ def _parser() -> argparse.ArgumentParser:
         "--platforms", metavar="YAML", help="platform registry (default: $QC_RUNNER_PLATFORMS_FILE or the packaged one)"
     )
     run.add_argument("--platform", help="id of the platform in the config (default: the one with this --pipeline)")
+    run.add_argument(
+        "--query",
+        type=_query,
+        metavar="JSON",
+        help=f"metadata-DB filter (a JSON object, passed verbatim) in place of the platform's (default: ${QUERY}, else "
+        "the registry's query_filter)",
+    )
+    run.add_argument(
+        "--retry-after-hours",
+        type=_positive_float,
+        metavar="HOURS",
+        help="leave out the sessions whose latest runner error is newer than this; --retry ids are run anyway "
+        "(default: retry them at once)",
+    )
     run.add_argument(
         "--include-unsupported",
         action="store_true",
@@ -251,14 +282,18 @@ def _platform(args: argparse.Namespace) -> Platform | None | int:
     else:
         platform = platform_for(platforms, args.pipeline, args.session_table)
     if platform is None:
+        if args.query is not None:
+            logger.warning("--query is ignored: the pipeline has no platform, so its sessions are read from a table.")
         return None
     try:
         config = load_config()
-        values = config.per_platform.get(platform.id) or platform_env(platform.id)
     except ConfigError as error:
         print(error, file=sys.stderr)
         return RUNNER_FAILED
-    return apply_env(platform, values)
+    platform = apply_env(platform, config)
+    if args.query is not None:
+        platform = dataclasses.replace(platform, query_filter=args.query)
+    return platform
 
 
 def _supported(args: argparse.Namespace, platform: Platform | None, rows: list[SessionRow]) -> list[SessionRow]:
@@ -293,6 +328,7 @@ def _selection(
     pending = mounted_sessions(
         _supported(args, platform, pending_sessions(table, done, retry=args.retry)), dict(args.mount)
     )
+    pending = _not_held_back(args, pending, cache)
     unmounted = (set(args.retry) & {row.session_id for row in table}) - {row.session_id for row, _ in pending}
     if unmounted:
         logger.warning("Cannot retry session(s) not under any mount: %s.", ", ".join(sorted(unmounted)))
@@ -310,6 +346,26 @@ def _selection(
             date = row.date.date().isoformat() if row.date else "-"
             print(f"{row.session_id}\t{date}\t{row.asset_name}\t{path}")
     return selected
+
+
+def _not_held_back(
+    args: argparse.Namespace, pending: list[tuple[SessionRow, Path]], cache: str
+) -> list[tuple[SessionRow, Path]]:
+    """Leaves out, with ``--retry-after-hours``, the sessions whose latest runner error is that recent (not those named
+    for a retry)."""
+    if args.retry_after_hours is None:
+        return pending
+    recorded = read_runner_errors(cache)
+    held = held_back(recorded, datetime.timedelta(hours=args.retry_after_hours), datetime.datetime.now(datetime.UTC))
+    held -= set(args.retry)
+    kept = [(row, path) for row, path in pending if row.session_id not in held]
+    if len(kept) < len(pending):
+        logger.info(
+            "Leaving out %d sessions with a runner error in the last %g h (retried after that, or with --retry).",
+            len(pending) - len(kept),
+            args.retry_after_hours,
+        )
+    return kept
 
 
 def _read_retry_file(args: argparse.Namespace) -> int | None:
@@ -472,6 +528,15 @@ def _record_unsupported(cache: str, found: dict[str, str]) -> None:
         logger.exception("Could not record %d unsupported sessions in %s.", len(found), cache)
 
 
+def _record_runner_errors(cache: str, errors: dict[str, str], processed: list[str]) -> None:
+    """Records the runner errors (and forgets those of the processed sessions) in the sidecar; a failure is logged
+    (those sessions are then retried at the next pass)."""
+    try:
+        record_runner_errors(cache, errors, datetime.datetime.now(datetime.UTC), processed)
+    except Exception:
+        logger.exception("Could not record %d runner errors in %s.", len(errors), cache)
+
+
 def _resources(args: argparse.Namespace, platform: Platform | None) -> int | None:
     """Fills in the default ``--workers`` and ``--worker-memory-gb``; returns an exit code if the config is invalid."""
     if args.workers is None:
@@ -501,6 +566,10 @@ class _Pass:
         self.memory_stopped: list[str] = []
         self.timed_out: list[str] = []
         self.unsupported: dict[str, str] = {}
+        self.errors_found: dict[str, str] = {}
+        """The pass's runner errors (session_id to reason), recorded in the runner-errors sidecar at its end."""
+        self.processed_ids: list[str] = []
+        """The sessions appended to the cache, forgotten from the runner-errors sidecar at the end."""
         self.consecutive_errors = 0
         self.stopped: str | None = None
         self.batch: list[Processed] = []
@@ -514,6 +583,7 @@ class _Pass:
             processed: Processed = future.result()
         except Exception:
             logger.exception("%s runner-error: could not process the session; left out of the cache.", row.session_id)
+            self.errors_found[row.session_id] = "could not process the session"
             return self._runner_error(row)
         if processed.stopped_for_memory:
             logger.error(
@@ -523,6 +593,7 @@ class _Pass:
                 _measures(processed),
             )
             # A property of the session, not of the runner: no change to the count of runner errors in a row.
+            self.errors_found[row.session_id] = f"stopped at {self.args.worker_memory_gb:g} GB"
             self.runner_errors.append(row.session_id)
             self.memory_stopped.append(row.session_id)
             return _refresh(self.lock, self.cache)
@@ -549,6 +620,14 @@ class _Pass:
             logger.error("%d runner errors in a row; stopping the pass.", self.consecutive_errors)
         return True
 
+    def runner_errors_to_record(self) -> dict[str, str]:
+        """The runner errors to hold back from the next passes: the memory stops always (they say something of the
+        session), the others only if the pass processed something (otherwise the runner itself is failing, and its
+        sessions must be tried again as soon as it is fixed)."""
+        if self.statuses.total() or self.unsupported:
+            return dict(self.errors_found)
+        return {key: value for key, value in self.errors_found.items() if key in self.memory_stopped}
+
     def flush(self) -> bool:
         """Records the batch's unsupported sessions, appends the batch and compacts; returns False if the pass must
         stop (a cache write failed or the run lock was lost)."""
@@ -563,6 +642,7 @@ class _Pass:
                 # The sessions of this batch are left out of the cache, so the next pass runs them again.
                 logger.exception("Could not append %d sessions to the cache %s; stopping.", len(batch), self.cache)
                 return False
+            self.processed_ids += [item.row.session_id for item in batch]
             try:
                 _compact_if_needed(self.cache, self.args.compact_parts)
             except Exception:
@@ -646,6 +726,7 @@ def _pass(
         if not completed:
             cancel.set()
         _shutdown(pool, submitted)
+    _record_runner_errors(cache, state.runner_errors_to_record(), state.processed_ids)
     try:
         _compact_if_needed(cache, args.compact_parts)
     except Exception:

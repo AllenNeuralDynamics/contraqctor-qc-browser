@@ -14,13 +14,6 @@
     <a class="wm" href="{{ base }}/">contraqctor runner<b>/</b></a>
     {% if dry_run %}<span class="dry">Dry run: runs only list what they would process</span>{% endif %}
     <span class="sp"></span>
-    <label for="platform">Platform</label>
-    <select id="platform" class="pf">
-      {% for p in platforms.values() %}
-      <option value="{{ p.id }}" {% if platform and p.id == platform.id %}selected{% endif %}>{{ p.name }}</option>
-      {% endfor %}
-    </select>
-    <noscript>{% for p in platforms.values() %}<a href="{{ base }}/p/{{ p.id }}">{{ p.name }}</a> {% endfor %}</noscript>
     <a href="{{ browser_url }}">Open the QC browser</a>
   </header>
   <main>

@@ -55,18 +55,15 @@ class Clock:
         return f"{hours} h ago" if hours < 48 else f"{hours // 24} days ago"
 
     def next_run(self, value: datetime.datetime | None) -> str:
-        """``tonight at 02:00``, ``today at 14:00``, ``tomorrow at 02:00`` or ``21 Dec at 02:00``."""
+        """``Next check at 14:15.``, ``Next check now.`` when it is due, or ``Next check 21 Dec at 00:05.``."""
         if value is None:
-            return "No nightly run is scheduled."
-        local, today = self.local(value), self.now().date()
-        at = f"at {local:%H:%M}"
-        if local.date() == today or (local.date() == today + datetime.timedelta(days=1) and local.hour < 6):
-            word = "tonight" if local.hour < 6 or local.hour >= 18 else "today"
-        elif local.date() == today + datetime.timedelta(days=1):
-            word = "tomorrow"
-        else:
-            word = f"{local.day} {local:%b}"
-        return f"Next run {word} {at}."
+            return "No automatic pass is scheduled."
+        now = self.now()
+        if value <= now:
+            return "Next check now."
+        local = self.local(value)
+        day = "" if local.date() == now.date() else f"{local.day} {local:%b} "
+        return f"Next check {day}at {local:%H:%M}."
 
 
 def plural(count: int, word: str) -> str:
@@ -75,7 +72,7 @@ def plural(count: int, word: str) -> str:
 
 def _which(run: Run, clock: Clock) -> str:
     if run.trigger == NIGHTLY and clock.now() - run.started < datetime.timedelta(hours=30):
-        return "Last night's run"
+        return "Last night's run"  # a daily pass of an earlier version, in an old state file
     return "The last run"
 
 
@@ -121,8 +118,10 @@ def plain(parts: list[Part]) -> str:
     return "".join(part.text for part in parts)
 
 
-def sub_line(last: Run | None, next_run: datetime.datetime | None, clock: Clock) -> str:
-    """The sub-line under the verdict: the last run and the next one."""
+def sub_line(
+    last: Run | None, next_run: datetime.datetime | None, clock: Clock, last_checked: datetime.datetime | None = None
+) -> str:
+    """The sub-line under the verdict: the last run, when the sessions were last checked, and the next check."""
     pieces = []
     if last is not None and last.status != RUNNING:
         span = clock.when(last.started)
@@ -132,6 +131,8 @@ def sub_line(last: Run | None, next_run: datetime.datetime | None, clock: Clock)
             pieces.append(f"Last run {span}, a dry run listing {plural(last.pending or 0, 'pending session')}.")
         else:
             pieces.append(f"Last run {span}, {plural(last.sessions_processed, 'session')} processed.")
+    if last_checked is not None:
+        pieces.append(f"Last checked {clock.ago(last_checked)}.")
     pieces.append(clock.next_run(next_run))
     return " ".join(pieces)
 

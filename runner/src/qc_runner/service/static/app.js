@@ -1,14 +1,8 @@
-// Platform switcher, and progress polling while a run goes.
+// Progress polling while a run goes.
 (function () {
   "use strict";
 
   var base = document.body.getAttribute("data-base") || "";
-  var select = document.getElementById("platform");
-  if (select) {
-    select.addEventListener("change", function () {
-      window.location.href = base + "/p/" + encodeURIComponent(select.value);
-    });
-  }
 
   // While a run goes (or the sessions are being read), poll the status every few seconds: update the progress in
   // place and reload once the run ends or the sessions are ready.

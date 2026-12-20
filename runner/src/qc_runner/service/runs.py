@@ -1,9 +1,13 @@
 """Starting runs: each run is a ``qc-runner run`` subprocess, so the web process stays responsive and a crash of the
 pass cannot take it down. Its output is parsed for progress and saved as the run's log.
 
-A run is not started while the platform's S3 run lock is held by a live pass (its heartbeat newer than
-``LOCK_STALE_AFTER``) or while this service already runs one: it is recorded as skipped instead. Nothing is sent about
-a run: its outcome reaches Teams in the next daily report (:mod:`.report`). A paused platform starts no run.
+The :class:`Scheduler` starts a pass every ``QC_RUNNER_INTERVAL_MINUTES`` (counted from the start of the last one)
+when none is going and the platform is not paused. A scheduled pass that cannot start because one is going (here, or
+in another process holding the S3 run lock) records nothing; one that found nothing pending is dropped from the run
+history once it ends (the status page still says when the sessions were last checked). A manual run is not started
+while the S3 run lock is held by a live pass (its heartbeat newer than ``LOCK_STALE_AFTER``): it is recorded as skipped
+instead. Nothing is sent about a run: its outcome reaches Teams in the next daily report (:mod:`.report`). A paused
+platform starts no run.
 """
 
 import collections
@@ -29,7 +33,7 @@ from qc_runner.discover import REQUIRED_COLUMNS
 from qc_runner.lock import LOCK_FILE, store_for
 from qc_runner.platforms import Platform
 from qc_runner.service.stats import Snapshots
-from qc_runner.service.store import FAILED, FINISHED, NIGHTLY, RETRY, RUNNING, SKIPPED, Run, Store, now
+from qc_runner.service.store import FAILED, FINISHED, RETRY, RUNNING, SCHEDULED, SKIPPED, Run, Store, now
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +48,13 @@ REASON_CHARS = 200
 """Most characters of a runner error's text kept as the session's failure reason."""
 TERM_GRACE = 15.0
 """Seconds a run is given to stop after SIGTERM (it kills its sessions and releases the lock) before it is killed."""
+RETRY_AFTER_HOURS = 24.0
+"""``--retry-after-hours`` of the scheduled and manual passes: a runner error is retried at most once a day
+automatically (Retry failed ignores it)."""
+LAST_STARTED = "pass.last_started"
+"""Setting: when the last pass of the platform started (scheduled passes are counted from it)."""
+LAST_CHECKED = "pass.last_checked"
+"""Setting: when the last pass that ran to its end ended (the status page's "last checked")."""
 
 
 class Busy(RuntimeError):
@@ -214,6 +225,7 @@ class RunManager:
             ``run_args`` give one; None for no limit.
         worker_memory_gb: ``--worker-memory-gb`` of every run (``QC_RUNNER_WORKER_MEMORY_GB``), unless the platform's
             ``run_args`` give one; None to leave it to ``qc-runner run``'s default.
+        retry_after_hours: ``--retry-after-hours`` of every run but a retry; None to retry runner errors at once.
         popen: Starts the subprocess (``subprocess.Popen``; tests pass a fake).
         lock_check: Returns the holder of a platform's run lock, or None (:func:`lock_holder`).
     """
@@ -229,6 +241,7 @@ class RunManager:
         dry_run: bool = False,
         max_runtime_hours: float | None = None,
         worker_memory_gb: float | None = None,
+        retry_after_hours: float | None = RETRY_AFTER_HOURS,
         python: str = sys.executable,
         popen: Callable[..., Any] = subprocess.Popen,
         lock_check: Callable[[Platform], dict[str, Any] | None] = lock_holder,
@@ -241,6 +254,7 @@ class RunManager:
         self.dry_run = dry_run
         self.max_runtime_hours = max_runtime_hours
         self.worker_memory_gb = worker_memory_gb
+        self.retry_after_hours = retry_after_hours
         self.python = python
         self.popen = popen
         self.lock_check = lock_check
@@ -254,6 +268,11 @@ class RunManager:
         with self._lock:
             active = self._active.get(platform_id)
         return None if active is None or active.run_id is None else self.store.run(active.run_id)
+
+    def busy(self, platform_id: str) -> bool:
+        """Whether a run of the platform is going (or being started)."""
+        with self._lock:
+            return platform_id in self._active
 
     def progress(self, platform_id: str) -> dict[str, Any] | None:
         with self._lock:
@@ -276,10 +295,15 @@ class RunManager:
     # Starting a run.
 
     def command(
-        self, platform: Platform, *, retry_file: str | None = None, session_table: str | None = None
+        self,
+        platform: Platform,
+        *,
+        retry_file: str | None = None,
+        session_table: str | None = None,
+        trigger: str = SCHEDULED,
     ) -> list[str]:
         """The ``qc-runner run`` command line of a run. The ids to re-run go in ``retry_file``, never on the command
-        line, which has a length limit (32k characters on Windows)."""
+        line, which has a length limit (32k characters on Windows). A retry run has no ``--retry-after-hours``."""
         command = [self.python, "-m", "qc_runner.cli", "run", "--pipeline", platform.pipeline]
         table = session_table or platform.session_table
         if table:
@@ -296,20 +320,24 @@ class RunManager:
             command += ["--worker-memory-gb", f"{self.worker_memory_gb:g}"]
         if self.max_runtime_hours is not None and "--max-runtime" not in platform.run_args:
             command += ["--max-runtime", f"{self.max_runtime_hours:g}"]
+        if self.retry_after_hours is not None and trigger != RETRY and "--retry-after-hours" not in platform.run_args:
+            command += ["--retry-after-hours", f"{self.retry_after_hours:g}"]
         if retry_file:
             command += ["--retry-file", retry_file]
         if self.dry_run:
             command.append("--dry-run")
         return command
 
-    def start(self, platform_id: str, trigger: str) -> Run:
+    def start(self, platform_id: str, trigger: str) -> Run | None:
         """Starts a run, or records why it did not start.
 
-        A nightly run while one is going, or any run while the S3 lock is held, is recorded as skipped; a run whose
-        lock cannot be read is recorded as failed.
+        A scheduled pass while a run is going, here or in another process (the S3 run lock), records nothing and
+        returns None. A manual run while the S3 lock is held is recorded as skipped; a run whose lock cannot be read is
+        recorded as failed.
 
         Raises:
-            Paused: For any run while the platform is paused.
+            Paused: For any run while the platform is paused (checked again under the lock, so a pause that lands
+                while the run is being started still stops it).
             Busy: For a manual or retry run while this service runs one for the platform.
             NothingToRetry: For a retry run when the last run left nothing to retry.
         """
@@ -319,14 +347,17 @@ class RunManager:
         # Only the check-and-set is under the lock; the lock read (S3) is not, so progress() and active() never wait
         # on it. The reserved slot (run_id None) keeps a second start out.
         with self._lock:
+            if self.store.paused(platform_id) is not None:
+                raise Paused("The platform is paused.")
             busy = platform_id in self._active
             if not busy:
                 slot = _Active(None, LogParser())
                 self._active[platform_id] = slot
         if busy:
-            if trigger != NIGHTLY:
-                raise Busy("A run is going.")
-            return self._not_started(platform, trigger, SKIPPED, SKIPPED_NOTE)
+            if trigger == SCHEDULED:
+                logger.debug("Not starting a pass of %s: one is going.", platform_id)
+                return None
+            raise Busy("A run is going.")
         try:
             if trigger == RETRY:
                 retry_ids = self.retry_ids(platform_id)
@@ -334,6 +365,8 @@ class RunManager:
                     raise NothingToRetry("The last run left no session to retry.")
             else:
                 retry_ids = sorted(self.store.queued(platform_id))
+            # Every start counts, even one the S3 lock stops: the next scheduled pass is an interval later.
+            self.store.set_setting(platform_id, LAST_STARTED, now().isoformat())
             try:
                 holder = self.lock_check(platform)
             except Exception as error:
@@ -347,6 +380,9 @@ class RunManager:
             raise
         if note is not None:
             self._release(platform_id, slot)
+            if holder is not None and trigger == SCHEDULED:
+                logger.debug("Not starting a pass of %s: another process holds the run lock.", platform_id)
+                return None
             return self._not_started(platform, trigger, SKIPPED if holder is not None else FAILED, note)
         thread = threading.Thread(
             target=self._execute, args=(platform, run, retry_ids), daemon=True, name=f"run-{run.id}"
@@ -426,7 +462,9 @@ class RunManager:
         try:
             log_path.parent.mkdir(parents=True, exist_ok=True)
             table = self._retry_table(platform, run.id, retry_ids) if run.trigger == RETRY else None
-            command = self.command(platform, retry_file=self._retry_file(run.id, retry_ids), session_table=table)
+            command = self.command(
+                platform, retry_file=self._retry_file(run.id, retry_ids), session_table=table, trigger=run.trigger
+            )
             env = self._environment()
             process = self.popen(
                 command,
@@ -525,21 +563,53 @@ class RunManager:
             failure_reasons={session: parser.reasons.get(session, "runner error") for session in parser.failing},
             log_tail="\n".join(tail),
         )
+        if status == FINISHED:
+            self.store.set_setting(platform.id, LAST_CHECKED, now().isoformat())
+        dropped = run.trigger == SCHEDULED and (status == SKIPPED or (status == FINISHED and _found_nothing(parser)))
+        if dropped:
+            # A scheduled pass that did no work (nothing pending, or another process held the lock) is not history.
+            self.store.delete_run(run.id)
+            for path in (
+                self.data_dir / "logs" / f"run-{run.id}.log",
+                self.data_dir / "retry" / f"run-{run.id}.ids",
+            ):
+                path.unlink(missing_ok=True)
         with self._lock:
             self._active.pop(platform.id, None)
         self.snapshots.expire(platform.id)
-        finished = self.store.run(run.id)
-        assert finished is not None and finished.status != RUNNING
-        logger.info("Run %d of %s ended: %s (exit code %s).", run.id, platform.id, status, code)
+        if not dropped:
+            finished = self.store.run(run.id)
+            assert finished is not None and finished.status != RUNNING
+        logger.log(
+            logging.DEBUG if dropped else logging.INFO,
+            "Run %d of %s ended: %s (exit code %s)%s.",
+            run.id,
+            platform.id,
+            status,
+            code,
+            "; nothing was pending, so it is not kept" if dropped and status == FINISHED else "",
+        )
+
+
+def _found_nothing(parser: LogParser) -> bool:
+    """Whether a pass found nothing to do: no session pending, so nothing processed and no runner error."""
+    return (
+        parser.pending == 0
+        and not parser.done
+        and not parser.failing
+        and not parser.unsupported
+        and not parser.statuses.total()
+    )
 
 
 class Scheduler:
-    """Starts each platform's nightly run at its ``schedule`` (HH:MM, in ``tz``, the local time zone by default), and
-    has the ``reporter`` send the daily reports.
+    """Starts a pass of each platform every ``every`` (counted from the start of the last pass), and has the
+    ``reporter`` send the daily reports.
 
-    A thread calls :meth:`tick` every ``interval`` seconds; a run due since the last tick is started (or recorded as
-    skipped), unless the platform is paused. Missed nights while the service was down are not caught up: the next run
-    is the next HH:MM.
+    A thread calls :meth:`tick` every ``interval`` seconds. A pass is started when ``every`` has passed since the last
+    one started, the platform is not paused and no pass is going; otherwise the tick does nothing and records nothing.
+    Without ``every`` (``QC_RUNNER_INTERVAL_MINUTES`` empty or 0) no pass starts by itself. After a restart the first
+    pass is due ``every`` after the last one started (at once when that is longer ago).
     """
 
     def __init__(
@@ -547,6 +617,7 @@ class Scheduler:
         manager: RunManager,
         platforms: dict[str, Platform],
         *,
+        every: datetime.timedelta | None = datetime.timedelta(minutes=15),
         tz: datetime.tzinfo | None = None,
         interval: float = 20.0,
         clock: Callable[[], datetime.datetime] | None = None,
@@ -554,42 +625,49 @@ class Scheduler:
     ):
         self.manager = manager
         self.platforms = platforms
+        self.every = every
         self.reporter = reporter
         self.tz = tz
         self.interval = interval
         self.clock = clock or (lambda: datetime.datetime.now(self.tz).astimezone(self.tz))
-        self._due: dict[str, datetime.datetime | None] = {}
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
-    def next_run(self, platform: Platform, after: datetime.datetime | None = None) -> datetime.datetime | None:
-        if not platform.schedule:
+    def last_started(self, platform_id: str) -> datetime.datetime | None:
+        value = self.manager.store.setting(platform_id, LAST_STARTED)
+        try:
+            return datetime.datetime.fromisoformat(value) if value else None
+        except ValueError:
             return None
-        after = after or self.clock()
-        hours, minutes = (int(part) for part in platform.schedule.split(":"))
-        due = after.replace(hour=hours, minute=minutes, second=0, microsecond=0)
-        return due if due > after else due + datetime.timedelta(days=1)
 
     def due(self, platform_id: str) -> datetime.datetime | None:
-        if platform_id not in self._due:
-            self._due[platform_id] = self.next_run(self.platforms[platform_id])
-        return self._due[platform_id]
+        """When the next pass is due (it may be in the past while one is going); None without automatic passes."""
+        if self.every is None:
+            return None
+        last = self.last_started(platform_id)
+        return self.clock() if last is None else last + self.every
 
     def tick(self, at: datetime.datetime | None = None) -> list[Run]:
         at = at or self.clock()
         started = []
-        for platform_id, platform in self.platforms.items():
+        for platform_id in self.platforms:
             due = self.due(platform_id)
-            if due is None or at < due:
+            if due is None or at < due or self.manager.busy(platform_id):
                 continue
-            self._due[platform_id] = self.next_run(platform, at)
             if self.manager.store.paused(platform_id) is not None:
-                logger.info("Not starting the nightly run of %s: it is paused.", platform_id)
                 continue
             try:
-                started.append(self.manager.start(platform_id, NIGHTLY))
+                run = self.manager.start(platform_id, SCHEDULED)
+            except Paused:
+                continue
             except Exception:
-                logger.exception("Could not start the nightly run of %s.", platform_id)
+                logger.exception("Could not start a pass of %s.", platform_id)
+                run = None
+            # Counted from this tick (the manager also records the start), so a pass the lock or an error stopped is
+            # tried again an interval later, not at every tick.
+            self.manager.store.set_setting(platform_id, LAST_STARTED, at.isoformat())
+            if run is not None:
+                started.append(run)
         if self.reporter is not None:
             try:
                 self.reporter.tick(at)
@@ -598,8 +676,6 @@ class Scheduler:
         return started
 
     def start(self) -> None:
-        for platform_id in self.platforms:
-            self.due(platform_id)
         self._thread = threading.Thread(target=self._loop, daemon=True, name="scheduler")
         self._thread.start()
 

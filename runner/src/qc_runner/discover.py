@@ -242,48 +242,37 @@ def metadata_db_client(database: str) -> Any:
 
 
 def query_metadata_db(platform: "Platform", *, client: Any | None = None) -> list[SessionRow]:
-    """Finds the platform's raw sessions in the AIND metadata database by ``acquisition.acquisition_type``.
+    """Finds the platform's raw sessions in the AIND metadata database with its ``query_filter``, passed verbatim.
 
-    Each record's ``name`` is the session id and the asset name; its ``location`` is the raw S3 location, its
-    ``acquisition.acquisition_start_time`` the date, and the ``version`` of the ``acquisition.data_streams[*].code[*]``
-    entry named ``platform.version_code_name`` the version (None when there is none or it is not a PEP 440 version,
-    such as a commit hash: the QC child then infers it from the session). Records lacking a name, a
-    location or a start time are skipped, each logged at INFO, their count in one WARNING.
+    The runner adds the projection, the sort and the paging. Each record's ``name`` is the session id and the asset
+    name; its ``location`` is the raw S3 location, its ``acquisition.acquisition_start_time`` the date, and the
+    ``version`` of the ``acquisition.data_streams[*].code[*]`` entry named ``platform.version_code_name`` the version
+    (None when there is none or it is not a PEP 440 version, such as a commit hash: the QC child then infers it from the
+    session). Records lacking a name, a location or a start time are skipped, each logged at INFO, their count in one
+    WARNING.
 
     Args:
-        platform: The platform; its ``acquisition_type``, ``metadata_db``, ``version_code_name`` and ``min_version``
-            (when set, only sessions whose code version is at least it, as a string, with a ``.`` in it) are used.
+        platform: The platform; its ``query_filter``, ``metadata_db`` and ``version_code_name`` are used.
         client: A ``MetadataDbClient``-like object; by default one for ``platform.metadata_db``.
 
     Raises:
-        RuntimeError: If the query fails; the message names the database and the cause.
+        RuntimeError: If the platform has no filter or the query fails; the message names the database and the cause,
+            never the filter.
     """
-    if not platform.acquisition_type:
-        raise RuntimeError(f"Platform {platform.id} has no acquisition_type to find its sessions by.")
-    query: dict[str, Any] = {
-        "data_description.data_level": "raw",
-        "acquisition.acquisition_type": platform.acquisition_type,
-    }
-    if platform.min_version:
-        if not platform.version_code_name:
-            raise RuntimeError(f"Platform {platform.id} has a min_version but no version_code_name to compare.")
-        # A string comparison in the database. The "." guard leaves out commit hashes, which compare >= "1.0.0" as
-        # strings too. It is right only while the threshold and the versions have the same number of major digits.
-        query["acquisition.data_streams.code"] = {
-            "$elemMatch": {
-                "name": platform.version_code_name,
-                "version": {"$gte": platform.min_version, "$regex": "\\."},
-            }
-        }
+    if not platform.query_filter:
+        raise RuntimeError(
+            f"Platform {platform.id} has no query_filter to find its sessions by (set QC_RUNNER_QUERY or the "
+            "registry's query_filter)."
+        )
     try:
         client = client if client is not None else metadata_db_client(platform.metadata_db)
         records = client.retrieve_docdb_records(
-            filter_query=query, projection=METADATA_DB_PROJECTION, sort=METADATA_DB_SORT
+            filter_query=dict(platform.query_filter), projection=METADATA_DB_PROJECTION, sort=METADATA_DB_SORT
         )
     except Exception as error:
         raise RuntimeError(
-            f"Could not query the metadata database {platform.metadata_db} for {platform.acquisition_type} "
-            f"sessions: {_cause(error)}"
+            f"Could not query the metadata database {platform.metadata_db} for the {platform.id} sessions: "
+            f"{_cause(error)}"
         ) from error
     rows = [row for row in (_db_row(record, platform.version_code_name) for record in records) if row is not None]
     dropped = len(records) - len(rows)

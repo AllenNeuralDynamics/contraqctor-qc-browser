@@ -790,8 +790,10 @@ class FakeDbClient:
     def __init__(self, records, error=None):
         self.records = records
         self.error = error
+        self.calls: list[dict] = []
 
     def retrieve_docdb_records(self, filter_query=None, projection=None, paginate_batch_size=None, **kwargs):
+        self.calls.append({"filter_query": filter_query, **kwargs})
         if self.error is not None:
             raise self.error
         return list(self.records)
@@ -822,7 +824,7 @@ def db(tmp_path, monkeypatch):
         "platforms:\n"
         "  - id: db\n    name: DB\n    pipeline: writes\n    output: o\n"
         "    query: qc_runner.discover:query_metadata_db\n"
-        "    acquisition_type: AindVrForaging\n"
+        '    query_filter: \'{"acquisition.acquisition_type": "AindVrForaging"}\'\n'
         "    version_code_name: aind-behavior-vr-foraging\n"
         "    version_inference: fake_pipelines:infers_0_5_0\n"
         "    supported_versions:\n"
@@ -879,3 +881,94 @@ def test_a_lock_lost_after_an_unsupported_session_writes_no_sidecar(db, monkeypa
     monkeypatch.setattr(RunLock, "refresh", lost)
     assert run_db("--limit", "1", "--retry", DB_SESSIONS[1]) == 1
     assert not (output / "cache" / SIDECAR).exists()
+
+
+# Runner errors are retried at most once per --retry-after-hours.
+
+
+def _raises_for(ids):
+    real = cli.process_session
+
+    def flaky(row, **kwargs):
+        if row.session_id in ids:
+            raise OSError("the session cannot be read")
+        return real(row, **kwargs)
+
+    return flaky
+
+
+def test_runner_error_retried_after_24h_not_before(run, out, monkeypatch):
+    from qc_runner.runner_errors import SIDECAR, read_runner_errors
+
+    real = cli.process_session
+    monkeypatch.setattr(cli, "process_session", _raises_for({"s2"}))
+    assert run("--retry-after-hours", "24") == 0
+    cache = out / "cache"
+    recorded = read_runner_errors(str(cache))
+    assert list(recorded) == ["s2"] and recorded["s2"]["reason"] == "could not process the session"
+    assert datetime.datetime.now(UTC) - datetime.datetime.fromisoformat(recorded["s2"]["at"]) < datetime.timedelta(
+        minutes=5
+    )
+
+    started = []
+
+    def record(row, **kwargs):
+        started.append(row.session_id)
+        return real(row, **kwargs)
+
+    monkeypatch.setattr(cli, "process_session", record)
+    assert run("--retry-after-hours", "24") == 0
+    assert started == []  # s2's runner error is newer than 24 h: not retried yet
+
+    # 25 hours later (the sidecar's time moved back): retried, and once processed it is forgotten.
+    old = (datetime.datetime.now(UTC) - datetime.timedelta(hours=25)).isoformat()
+    (cache / SIDECAR).write_text(json.dumps({"s2": {"at": old, "reason": "could not process the session"}}))
+    assert run("--retry-after-hours", "24") == 0
+    assert started == ["s2"]
+    assert read_runner_errors(str(cache)) == {}
+    assert processed_session_ids(cache) == {"s1", "s2", "s3"}
+
+
+def test_memory_stops_are_recorded_as_runner_errors(run, out, monkeypatch):
+    from qc_runner.runner_errors import read_runner_errors
+
+    monkeypatch.setattr(cli, "process_session", lambda row, **kwargs: _over_cap(row, **kwargs))
+    assert run("--limit", "1", "--worker-memory-gb", "1.5") == 0
+    assert read_runner_errors(str(out / "cache"))["s3"]["reason"] == "stopped at 1.5 GB"
+
+
+def test_manual_retry_ignores_backoff_in_the_cli(run, out, monkeypatch):
+    real = cli.process_session
+    monkeypatch.setattr(cli, "process_session", _raises_for({"s2"}))
+    assert run("--retry-after-hours", "24") == 0
+    started = []
+
+    def record(row, **kwargs):
+        started.append(row.session_id)
+        return real(row, **kwargs)
+
+    monkeypatch.setattr(cli, "process_session", record)
+    assert run("--retry-after-hours", "24", "--retry", "s2") == 0  # named for a retry: run despite the back-off
+    assert started == ["s2"]
+    started.clear()
+    assert run() == 0  # without --retry-after-hours nothing is held back (s2 is now cached anyway)
+    assert started == []
+
+
+def test_query_option_and_variable_replace_the_registry_filter(db, monkeypatch, capsys):
+    client, _, run_db = db
+    assert run_db("--dry-run") == 0
+    assert client.calls[-1]["filter_query"] == {"acquisition.acquisition_type": "AindVrForaging"}
+    monkeypatch.setenv("QC_RUNNER_QUERY", '{"from": "env"}')
+    assert run_db("--dry-run") == 0
+    assert client.calls[-1]["filter_query"] == {"from": "env"}
+    assert run_db("--dry-run", "--query", '{"from": "option", "n": {"$gte": "1.0.0"}}') == 0
+    assert client.calls[-1]["filter_query"] == {"from": "option", "n": {"$gte": "1.0.0"}}
+    with pytest.raises(SystemExit):
+        run_db("--dry-run", "--query", '{"VerySpecificValue": oops}')
+    err = capsys.readouterr().err
+    assert "--query" in err and "not valid JSON" in err and "VerySpecificValue" not in err
+    monkeypatch.setenv("QC_RUNNER_QUERY", '["VerySpecificValue"]')
+    assert run_db("--dry-run") == 1
+    err = capsys.readouterr().err
+    assert "QC_RUNNER_QUERY" in err and "VerySpecificValue" not in err

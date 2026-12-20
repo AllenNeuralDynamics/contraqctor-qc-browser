@@ -2,13 +2,15 @@
 acquisition versions its pipeline reads.
 
 The registry is a YAML file (the packaged ``platforms.yaml`` by default, or the file named by
-``QC_RUNNER_PLATFORMS_FILE``) with a ``platforms`` list. It holds what is tied to code; the deployment values (which
-platforms run, their output, workers, the schedule) come from the environment (:mod:`qc_runner.config`).
+``QC_RUNNER_PLATFORMS_FILE``) with a ``platforms`` list. It holds what is tied to code; the deployment values (output,
+workers, the metadata query, how often passes start) come from the environment (:mod:`qc_runner.config`). The service
+runs the registry's single platform; ``qc-runner run`` can pick one of several.
 ``qc-runner run`` uses it to leave out the sessions acquired with an unsupported version; the service uses it for its
 status pages. Both go through :func:`filter_supported`, so they agree on what is pending.
 """
 
 import importlib
+import json
 import logging
 import os
 from collections.abc import Callable, Iterable
@@ -32,13 +34,14 @@ UNKNOWN = "Unknown"
 """The label of a version that matches no rule (or cannot be parsed); such sessions are processed."""
 
 
+TEAMS_WEBHOOK_ENV = "QC_RUNNER_TEAMS_WEBHOOK"
+"""The default variable holding the Teams webhook URL (a secret, read only where it is used)."""
+REMOVED_KEYS = {"acquisition_type": "query_filter", "min_version": "query_filter"}
+"""Registry keys that are no longer read, and what replaced them."""
+
+
 class ConfigError(ValueError):
     """The platforms config or the environment configuration cannot be read or is invalid."""
-
-
-def env_prefix(platform_id: str) -> str:
-    """The prefix of a platform's environment variables: ``vr-foraging`` gives ``QC_RUNNER_VR_FORAGING_``."""
-    return "QC_RUNNER_" + platform_id.upper().replace("-", "_") + "_"
 
 
 @dataclass(frozen=True)
@@ -66,22 +69,17 @@ class Platform:
     pipeline: str
     output: str
     session_table: str | None = None
-    acquisition_type: str = ""
-    """The metadata DB's ``acquisition.acquisition_type`` of the platform's sessions."""
+    query_filter: dict[str, Any] | None = field(default=None, repr=False)
+    """The metadata-DB filter :func:`qc_runner.discover.query_metadata_db` passes verbatim (``QC_RUNNER_QUERY``
+    replaces the registry's); the runner adds the projection, the sort and the paging."""
     metadata_db: str = DEFAULT_METADATA_DB
     version_code_name: str = ""
     """The ``acquisition.data_streams[*].code[*].name`` whose ``version`` is the acquisition version."""
-    min_version: str | None = None
-    """When set, :func:`qc_runner.discover.query_metadata_db` finds only the sessions whose ``version_code_name`` code
-    version is at least this, compared as strings in the database (see ``platforms.yaml``)."""
     version_inference: str | None = None
     """``module:function`` called as ``function(session_path) -> version`` when the metadata has no version."""
     workers: int = 1
     viewer_url: str | None = None
     mounts: dict[str, str] = field(default_factory=dict)
-    schedule: str | None = None
-    """The nightly run (HH:MM), set from the global ``QC_RUNNER_SCHEDULE`` by
-    :func:`qc_runner.config.enabled_platforms`."""
     run_args: tuple[str, ...] = ()
     query: str = DEFAULT_QUERY
     contract: str | None = None
@@ -184,10 +182,32 @@ def _rules(value: Any, where: str) -> tuple[VersionRule, ...]:
     return tuple(rules)
 
 
+def _query_filter(value: Any, where: str) -> dict[str, Any] | None:
+    """A mapping, or a JSON object as a string (so the filter can be written as the database takes it)."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError as error:
+            raise ConfigError(
+                f"{where}.query_filter: not valid JSON: {error.msg} at line {error.lineno} column {error.colno}"
+            ) from None
+    if not isinstance(value, dict):
+        raise ConfigError(f"{where}.query_filter: expected a JSON object (a mapping)")
+    return value
+
+
 def _platform(entry: Any, index: int) -> Platform:
     where = f"platforms[{index}]"
     if not isinstance(entry, dict):
         raise ConfigError(f"{where}: expected a mapping")
+    removed = [key for key in REMOVED_KEYS if key in entry]
+    if removed:
+        raise ConfigError(
+            f"{where}: {', '.join(removed)} {'is' if len(removed) == 1 else 'are'} no longer read; "
+            "write the whole metadata filter as query_filter"
+        )
     missing = [key for key in ("id", "name", "pipeline", "output") if not entry.get(key)]
     if missing:
         raise ConfigError(f"{where}: missing {', '.join(missing)}")
@@ -202,10 +222,9 @@ def _platform(entry: Any, index: int) -> Platform:
         pipeline=str(entry["pipeline"]),
         output=str(entry["output"]),
         session_table=str(entry["session_table"]) if entry.get("session_table") else None,
-        acquisition_type=str(entry.get("acquisition_type") or ""),
+        query_filter=_query_filter(entry.get("query_filter"), where),
         metadata_db=str(entry.get("metadata_db") or DEFAULT_METADATA_DB),
         version_code_name=str(entry.get("version_code_name") or ""),
-        min_version=str(entry["min_version"]) if entry.get("min_version") else None,
         version_inference=entry.get("version_inference"),
         workers=workers,
         viewer_url=entry.get("viewer_url"),
@@ -218,7 +237,7 @@ def _platform(entry: Any, index: int) -> Platform:
         notifications=Notifications(
             channel=str(notifications.get("channel", "teams")),
             name=str(notifications.get("name", "")),
-            webhook_env=notifications.get("webhook_env") or f"{env_prefix(platform_id)}TEAMS_WEBHOOK",
+            webhook_env=notifications.get("webhook_env") or TEAMS_WEBHOOK_ENV,
         ),
     )
 

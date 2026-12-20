@@ -1,10 +1,15 @@
-"""The daily report: once a day, per platform, one Teams message with everything worth telling.
+"""The daily report: at most once a day, one Teams message with everything worth telling, sent only when there are
+new problems.
 
-It replaces the per-event notifications. At or after the report time (``QC_RUNNER_REPORT_TIME``, in the service's time
-zone) the :class:`Reporter` builds the platform's report from the cache and the last discovery, sends it if the
-platform has a webhook, and stores its figures with the time it was sent, so a restart never sends it twice. A report
-missed while the service was down is sent when it starts the same day; past days are never sent. A failed send is
-logged (without the webhook URL) and tried once more an hour later at the earliest.
+At or after the report time (``QC_RUNNER_REPORT_TIME``, whose zone is the service's "local day") the
+:class:`Reporter` evaluates the period since the last report that was sent: it builds the report from the cache and
+the last discovery, and sends it if the period has at least one newly failed session or one runner error and the
+platform has a webhook. Otherwise the day is stored as evaluated (``"no new problems"``) and nothing is sent; its
+problems-free period is then part of the next sent report. Missing sessions, the backlog, new versions and a pause
+are in the card when it is sent, but never cause a send on their own. The figures are stored with the time the
+report was sent, so a restart never evaluates or sends a day twice. A report missed while the service was down is
+evaluated when it starts the same day; past days never are. A failed send is logged (without the webhook URL) and
+tried once more an hour later at the earliest.
 """
 
 import dataclasses
@@ -19,7 +24,7 @@ from urllib.parse import quote, urlencode, urlsplit
 from packaging.version import InvalidVersion, Version
 
 from qc_runner.platforms import Platform
-from qc_runner.service.events import Events
+from qc_runner.service.events import Events, SendResult
 from qc_runner.service.notify import Message
 from qc_runner.service.pins import Pins
 from qc_runner.service.stats import Snapshot, Snapshots, backlog, problems_by_rig
@@ -40,6 +45,8 @@ REASON_RUNS = 200
 """How many recent runs are searched for why a missing session failed."""
 VERSIONS_BASELINE = "versions.baseline"
 """Setting set once the versions first seen were recorded as known (only later ones are new)."""
+NO_NEW_PROBLEMS = "no new problems"
+"""Why a day's report was evaluated and not sent."""
 
 IN_QUEUE, PAUSED, TIMED_OUT = "in the queue", "paused", "timed out"
 
@@ -90,7 +97,7 @@ class DailyReport:
     paused_since: datetime.datetime | None
     discovery_as_of: datetime.datetime
     since: datetime.datetime | None = None
-    """The start of the period reported: the previous report's time, else a day before ``generated``."""
+    """The start of the period reported: the last sent report's time, else a day before ``generated``."""
     platform_name: str = ""
 
     def as_json(self) -> dict[str, Any]:
@@ -173,7 +180,7 @@ def build_report(
 ) -> DailyReport:
     """The report of ``platform`` at ``now`` (an aware time in the service's zone, whose date is the report's day).
 
-    The period reported starts at the ``previous`` report (a day before ``now`` without one).
+    The period reported starts at the ``previous`` report, the last one sent (a day before ``now`` without one).
     """
     since = previous.generated if previous is not None else now - MISSING_AFTER
     recent = [
@@ -235,6 +242,11 @@ def build_report(
         paused_since=paused_since,
         discovery_as_of=snapshot.loaded,
     )
+
+
+def has_new_problems(report: DailyReport) -> bool:
+    """Whether the report's period has a newly failed session or a runner error: what makes it worth sending."""
+    return bool(report.failed_ids or report.runner_error_ids)
 
 
 def data_root(output: str) -> str | None:
@@ -358,7 +370,8 @@ def _report_time(value: str) -> datetime.time:
 
 @dataclass
 class Reporter:
-    """Sends each platform's daily report once, at or after ``report_time`` (HH:MM in ``tz``, local by default).
+    """Evaluates each platform's daily report once a day, at or after ``report_time`` (HH:MM in ``tz``, local by
+    default), and sends it when it has new problems (:func:`has_new_problems`).
 
     The scheduler calls :meth:`tick`. A platform with no webhook gets its report's figures stored, nothing sent.
     """
@@ -387,7 +400,8 @@ class Reporter:
         if snapshot is None:
             return None
         local = self.local(at)
-        stored = self.store.previous_report(platform_id, local.date())
+        # The period starts at the last report sent: the days evaluated with no new problems are folded into it.
+        stored = self.store.previous_report(platform_id, local.date(), sent=True)
         previous = DailyReport.from_json(stored.report) if stored is not None and stored.report else None
         return build_report(platform, snapshot, self.store, now=local, previous=previous, pins=self.pins(platform))
 
@@ -396,7 +410,8 @@ class Reporter:
         return report_message(report, self.link(platform.id), viewer_link(platform, report, self.viewer_url(platform)))
 
     def tick(self, at: datetime.datetime) -> list[str]:
-        """Sends the reports due at ``at``; returns the platforms whose report was sent."""
+        """Evaluates the reports due at ``at`` and sends those with new problems; returns the platforms whose report was
+        sent."""
         sent = []
         for platform_id in self.platforms:
             try:
@@ -412,8 +427,8 @@ class Reporter:
         if local.time() < _report_time(self.report_time):
             return False
         stored = self.store.report(platform_id, today)
-        if stored is not None and stored.sent_at is not None:
-            return False
+        if stored is not None and (stored.sent_at is not None or stored.skipped is not None):
+            return False  # sent, or evaluated with nothing new: a day is never evaluated twice
         if not self.events.notifier(platform_id).configured:
             if stored is None or stored.report is None:  # keep the day's figures for the next report's changes
                 report = self.build(platform_id, at)
@@ -431,21 +446,35 @@ class Reporter:
             logger.warning("Could not make the daily report of %s: %s", platform_id, error)
             self.store.save_report(platform_id, today, None, attempt_at=at, error=error)
             return False
-        sent = self.events.send(platform_id, self.message(report), REPORT_EVENT)
-        error = None if sent else ((self.events.last(platform_id) or {}).get("error") or "Could not send.")
+        if not has_new_problems(report):
+            logger.info("No daily report for %s today: no new failed session or runner error.", platform_id)
+            self.store.save_report(platform_id, today, json.dumps(report.as_json()), skipped=NO_NEW_PROBLEMS)
+            return False
+        result = self.events.send(platform_id, self.message(report), REPORT_EVENT)
+        # A crash between a successful send and this save sends the day's report again at the next start.
         self.store.save_report(
-            platform_id, today, json.dumps(report.as_json()), at if sent else None, attempt_at=at, error=error
+            platform_id,
+            today,
+            json.dumps(report.as_json()),
+            at if result.sent else None,
+            attempt_at=at,
+            error=None if result.sent else (result.error or "Could not send."),
         )
-        if sent:
+        if result.sent:
             self.store.add_notified_versions(platform_id, report.new_versions)
-        return sent
+        return result.sent
 
-    def send_test(self, platform_id: str, at: datetime.datetime) -> bool | None:
-        """Sends today's report as a test, without marking the day as sent; None when it cannot be made."""
+    def send_test(self, platform_id: str, at: datetime.datetime) -> SendResult | None:
+        """Sends today's report as a test, whether or not it has new problems, without marking the day as sent; None
+        when it cannot be made."""
         report = self.build(platform_id, at)
         if report is None:
             return None
         message = self.message(report)
         message.title = f"Test: {message.title}"
-        message.lines.insert(0, f"A test of the daily report; the real one is sent each day at {self.report_time}.")
+        message.lines.insert(
+            0,
+            f"A test of the daily report; the real one is sent at {self.report_time} on the days with a newly failed "
+            "session or a runner error.",
+        )
         return self.events.send(platform_id, message, "test")

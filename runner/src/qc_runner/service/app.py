@@ -1,5 +1,5 @@
-"""The web service: a status page per platform, run detail pages, the Run now / Retry failed / Pause buttons, the
-versions, the daily report's channel with its "Send a test", and a JSON API with the same data.
+"""The web service: the status page of the deployment's platform, run detail pages, the Run now / Retry failed /
+Pause buttons, the versions, the daily report's channel with its "Send a test", and a JSON API with the same data.
 
 There is no login: it is for the internal network only. Every POST checks that it comes from the same origin and
 carries the form token of the page.
@@ -22,7 +22,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Red
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from qc_runner.config import Config, enabled_platforms
+from qc_runner.config import Config, deployment_platform
 from qc_runner.platforms import ConfigError, Platform, config_path, load_platforms
 from qc_runner.service import views
 from qc_runner.service.events import Events
@@ -32,6 +32,7 @@ from qc_runner.service.notify import Notifier
 from qc_runner.service.pins import Pins, runner_pins
 from qc_runner.service.report import VERSIONS_BASELINE, Reporter, known_versions
 from qc_runner.service.runs import (
+    LAST_CHECKED,
     Busy,
     NothingToRetry,
     Paused,
@@ -61,22 +62,25 @@ NOTES = {
     "test-failed": "The test report could not be sent; see the channel line.",
     "test-no-data": "The test report could not be made: the sessions could not be read yet.",
     "paused": "Paused: no run starts until it is resumed. The daily report is still sent.",
-    "resumed": "Resumed: the nightly run starts at its time again.",
+    "resumed": "Resumed: the automatic passes start again.",
 }
 
 
 @dataclass
 class Settings:
-    """How the service runs. The platform registry holds what each platform is; ``config`` (from the environment, see
-    :mod:`qc_runner.config`) picks the platforms to run and their deployment values. Without ``config`` every
-    registry platform is used as it is (tests)."""
+    """How the service runs. The platform registry holds what the platform is (it must list one); ``config`` (from
+    the environment, see :mod:`qc_runner.config`) gives its deployment values. Without ``config`` the registry's
+    platforms are used as they are (tests)."""
 
     platforms_path: Path | None = None
     config: Config | None = None
     data_dir: Path = Path("qc-runner-service")
     dry_run: bool = False
     scheduler: bool = True
-    timezone: str | None = None
+    timezone: str | datetime.tzinfo | None = None
+    """The zone of the "local day" (the report time's): an IANA name or a tzinfo; None for the system's."""
+    interval_minutes: int | None = 15
+    """Minutes between the starts of two automatic passes; None for none."""
     stats_ttl: datetime.timedelta = datetime.timedelta(minutes=5)
     public_url: str | None = None
     base_path: str = ""
@@ -85,7 +89,7 @@ class Settings:
     allowed_hosts: tuple[str, ...] = ()
     """Host names the service answers to, besides 127.0.0.1, localhost, ::1 and the ``public_url`` host."""
     report_time: str = "08:00"
-    """When the daily report is sent (HH:MM in ``timezone``)."""
+    """When the daily report is due (HH:MM in ``timezone``)."""
 
     def check(self) -> None:
         """Raises :class:`ConfigError` if the public URL does not reach the app: its path must be the base path
@@ -128,9 +132,11 @@ class Service:
         if platforms is None:
             platforms = load_platforms(self.platforms_path)
             if settings.config is not None:
-                platforms = enabled_platforms(settings.config, platforms)
+                platform = deployment_platform(settings.config, platforms)
+                platforms = {platform.id: platform}
         self.platforms = platforms
-        self.clock = views.Clock(ZoneInfo(settings.timezone) if settings.timezone else None)
+        tz = ZoneInfo(settings.timezone) if isinstance(settings.timezone, str) else settings.timezone
+        self.clock = views.Clock(tz)
         self.store = Store(Path(settings.data_dir) / "state.sqlite")
         for run in self.store.runs_with_status(RUNNING):
             note = left_running_note(run.pid)
@@ -163,7 +169,8 @@ class Service:
             link=self.link,
             viewer_url=lambda platform: platform.viewer_url or settings.browser_url,
         )
-        self.scheduler = Scheduler(self.manager, self.platforms, tz=self.clock.tz, reporter=self.reporter)
+        every = datetime.timedelta(minutes=settings.interval_minutes) if settings.interval_minutes else None
+        self.scheduler = Scheduler(self.manager, self.platforms, every=every, tz=self.clock.tz, reporter=self.reporter)
         token = self.store.setting("*", "csrf")
         if token is None:
             token = secrets.token_urlsafe(32)
@@ -237,6 +244,10 @@ class Service:
         if progress is not None:
             last = self.store.last_run(platform.id, completed=True)
         next_run = self.scheduler.due(platform.id) if self.settings.scheduler else None
+        if next_run is not None and progress is not None:
+            next_run = None  # the next pass waits for this one
+        checked = self.store.setting(platform.id, LAST_CHECKED)
+        last_checked = datetime.datetime.fromisoformat(checked) if checked else None
         parts = views.verdict(len(items) if items is not None else None, last, progress, self.clock, stats["error"])
         return {
             "stats": stats,
@@ -244,8 +255,9 @@ class Service:
             "progress": progress,
             "last": last,
             "next_run": next_run,
+            "last_checked": last_checked,
             "verdict": parts,
-            "sub": views.sub_line(last, next_run, self.clock),
+            "sub": views.sub_line(last, next_run, self.clock, last_checked),
             "retry_ids": self.manager.retry_ids(platform.id),
             "pins": self.pins(platform),
             "paused": self.store.paused(platform.id),
@@ -546,6 +558,7 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
             "running": status["progress"],
             "last_run": status["last"].as_json() if status["last"] is not None else None,
             "next_run": _time(status["next_run"]),
+            "last_checked": _time(status["last_checked"]),
             "backlog": {"sessions": len(status["items"])} if status["items"] is not None else None,
             "retry_ids": status["retry_ids"],
             "stats": _stats_json(status["stats"]),

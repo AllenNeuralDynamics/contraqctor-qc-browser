@@ -34,7 +34,7 @@
       </form>
       <form method="post" action="{{ base }}/p/{{ platform.id }}/{{ 'resume' if paused else 'pause' }}">
         <input type="hidden" name="csrf" value="{{ csrf_token }}">
-        <button class="btn" type="submit" title="{% if paused %}Let the nightly run start again{% else %}Stop starting runs (a run going is not stopped); the daily report is still sent{% endif %}">{{ "Resume" if paused else "Pause" }}</button>
+        <button class="btn" type="submit" title="{% if paused %}Let the automatic passes start again{% else %}Stop starting runs (a run going is not stopped); the daily report is still sent{% endif %}">{{ "Resume" if paused else "Pause" }}</button>
       </form>
     </div>
     {% if running %}<span class="why">Disabled while a run is going. <a href="{{ base }}/p/{{ platform.id }}/runs/{{ status.progress.run_id }}">Follow it</a></span>{% endif %}
@@ -76,7 +76,7 @@
 
   <section aria-labelledby="runs-h">
     <h2 id="runs-h">Recent runs</h2>
-    <p class="lead">Each nightly pass, or one started here.</p>
+    <p class="lead">Each pass that had work to do, or one started here. A check that found nothing pending is not listed.</p>
     {% if runs %}
     <div class="scroll"><table>
       <thead><tr><th>Started</th><th class="n">Sessions</th><th class="n">Problems</th><th>Result</th></tr></thead>
@@ -109,7 +109,7 @@
   {% if versions %}
     {% if platform.version_code_name or platform.version_column %}
     {% if platform.version_code_name %}
-    <p class="lead">Sessions by the {{ platform.name }} version they were acquired with, from the metadata's <span class="mono">{{ platform.version_code_name }}</span> code version{% if platform.version_inference %}, or read from the session by the runner when the metadata has none{% endif %}{% if platform.min_version %} (only sessions from {{ platform.min_version }} on are listed){% endif %}.</p>
+    <p class="lead">Sessions by the {{ platform.name }} version they were acquired with, from the metadata's <span class="mono">{{ platform.version_code_name }}</span> code version{% if platform.version_inference %}, or read from the session by the runner when the metadata has none{% endif %}.</p>
     {% else %}
     <p class="lead">Sessions by the {{ platform.name }} version they were acquired with, from the session table's <span class="mono">{{ platform.version_column }}</span>.</p>
     {% endif %}
@@ -150,7 +150,7 @@
 
 <section aria-labelledby="report-h">
   <h2 id="report-h">Daily report</h2>
-  <p class="lead">One message a day at {{ channel.report_time }}: what was QC'd, failures, runner errors, sessions missing after 24 h, the backlog and new versions.</p>
+  <p class="lead">At {{ channel.report_time }}, one message on the days with a newly failed session or a runner error since the last report sent: what was QC'd, failures, runner errors, sessions missing after 24 h, the backlog and new versions. Nothing is sent on the other days.</p>
   <div class="chan">
     <span>{{ "Teams" if channel.kind == "teams" else channel.kind | capitalize }} channel {% if channel.name %}<span class="mono">{{ channel.name }}</span>{% endif %}</span>
     <span class="{{ channel.tone }}">{{ channel.state }}</span>
@@ -162,6 +162,8 @@
   <p class="lead after">
     {%- if today is not none and today.sent_at is not none -%}
       Today's report was sent at {{ clock.when(today.sent_at) }}.
+    {%- elif today is not none and today.skipped -%}
+      Nothing sent today: {{ today.skipped }}.
     {%- elif today is not none and today.attempts -%}
       Today's report could not be sent{% if today.error %} ({{ today.error }}){% endif %}.{% if today.attempts < 2 %} It is tried again an hour later.{% endif %}
     {%- elif channel.configured -%}

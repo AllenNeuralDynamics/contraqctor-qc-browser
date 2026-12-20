@@ -160,6 +160,8 @@ def test_tools_listed(mcp_app):
     tools = mcp_app.tools()
     assert {tool.name for tool in tools} == TOOLS
     assert all(tool.annotations.read_only_hint for tool in tools)
+    # A deployment serves one platform: no tool takes a platform.
+    assert not [tool.name for tool in tools if "platform" in (tool.input_schema.get("properties") or {})]
 
 
 def test_find_sessions_filters(mcp_app):
@@ -207,10 +209,9 @@ def test_find_sessions_input_hardening(mcp_app):
     long = "x" * 10_000
     error, text = mcp_app.call("find_sessions", subject=long)
     assert error and "too long" in text and "200" in text and long not in text
-    for bad in ({"date_from": "2026-1-5"}, {"date_to": "yesterday"}, {"status": "broken"}, {"platform": "nope"}):
+    for bad in ({"date_from": "2026-1-5"}, {"date_to": "yesterday"}, {"status": "broken"}):
         error, text = mcp_app.call("find_sessions", **bad)
         assert error and "Traceback" not in text, bad
-    assert "vr-foraging" in mcp_app.call("find_sessions", platform="nope")[1]  # lists the valid ids
     error, answer = mcp_app.call("find_sessions", limit=10_000)
     assert not error and len(answer["sessions"]) == 4
 
@@ -310,7 +311,7 @@ def test_backlog_status(mcp_app):
 
 
 def test_no_write_tools_and_no_secrets(tmp_path, monkeypatch):
-    monkeypatch.setenv("QC_RUNNER_VR_FORAGING_TEAMS_WEBHOOK", WEBHOOK)
+    monkeypatch.setenv("QC_RUNNER_TEAMS_WEBHOOK", WEBHOOK)
     for name, value in AWS.items():
         monkeypatch.setenv(name, value)
     teams = []
@@ -328,7 +329,7 @@ def test_no_write_tools_and_no_secrets(tmp_path, monkeypatch):
             app.call("get_session", session_id="s1", include_passed=True),
             app.call("failing_check", check="test_a"),
             app.call("backlog_status"),
-            app.call("find_sessions", platform="nope"),
+            app.call("find_sessions", date_from="nope"),
         ]
     assert names == TOOLS
     assert not [name for name in names if any(word in name for word in ("run", "retry", "pause", "resume"))]

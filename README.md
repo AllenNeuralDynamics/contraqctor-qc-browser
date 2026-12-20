@@ -68,11 +68,13 @@ session and each batch, and it is deleted at the end. If another pass holds it, 
 warning. `--max-runtime <hours>` stops a pass from starting new sessions after that long; it then appends what it
 processed, compacts and exits.
 
-Sessions acquired with a version the platform's pipeline cannot read are left out. The platforms config
-(`runner/src/qc_runner/platforms.yaml`, or the file named by `--platforms` / `QC_RUNNER_PLATFORMS`) lists each
-platform's session table, pipeline, output, mount, nightly time and `supported_versions` rules, matched against the
-session table's `version_column`. A pass uses the platform named by `--platform`, else the one whose `pipeline` is
-`--pipeline`. For VR Foraging, sessions from 1.0 on are read natively, 0.6 sessions through the v1 contract, and the
+Sessions acquired with a version the platform's pipeline cannot read are left out. The platform registry
+(`runner/src/qc_runner/platforms.yaml`, or the file named by `--platforms` / `QC_RUNNER_PLATFORMS_FILE`) lists each
+platform's pipeline, output, mount, metadata `query_filter` (a JSON object passed to the metadata database verbatim;
+`--query` or `QC_RUNNER_QUERY` replaces it), `version_code_name` and `supported_versions` rules. A pass uses the
+platform named by `--platform`, else the one whose `pipeline` is `--pipeline`. Each runner error is recorded in
+`<output>/cache/runner-errors.json`; with `--retry-after-hours <h>` a session whose latest runner error is newer than
+that is left out (a `--retry` id is run anyway). For VR Foraging, sessions from 1.0 on are read natively, 0.6 sessions through the v1 contract, and the
 sessions before 0.6 (3,553 today) are not run. `--include-unsupported` runs them anyway.
 
 It is a Python 3.12 project managed with [uv](https://docs.astral.sh/uv/) (`runner/`). QC pipelines are found through
@@ -175,14 +177,18 @@ stopped.
 
 `qc-runner-service` (in the same package, `runner/src/qc_runner/service/`) is a small web service around the runner:
 
-- a status page per platform at `/p/<platform>`: the backlog, the recent runs, the versions and the notifications;
-- Run now and Retry failed buttons;
-- the nightly run at each platform's `schedule`;
-- version-mismatch reporting;
-- Microsoft Teams notifications.
+- the status page of its platform at `/p/<platform>`: the backlog, the recent runs, the versions and the daily report;
+- Run now, Retry failed and Pause buttons;
+- a pass every `QC_RUNNER_INTERVAL_MINUTES` (15 by default), when none is going and runs are not paused;
+- a daily Microsoft Teams report at `QC_RUNNER_REPORT_TIME` (`08:00[America/Los_Angeles]` by default), sent only when
+  a session newly failed QC or hit a runner error since the last report sent;
+- a read-only MCP endpoint at `/mcp`.
 
-Each run is a `qc-runner run` subprocess, so a crash cannot take the service down. A run is recorded as skipped when
-the S3 run lock is held. The state (runs, notification settings, the re-run queue) is a SQLite file in `--data-dir`.
+A deployment runs one platform: the single entry of its platform registry, configured by the environment (see
+`runner/.env.example`). Each run is a `qc-runner run` subprocess, so a crash cannot take the service down. A scheduled
+pass that found nothing pending, or that another process's run lock kept from starting, leaves no row in the run
+history; a manual run is recorded as skipped when the S3 run lock is held. The automatic passes retry a session with a
+runner error at most once a day (`--retry-after-hours 24`); Retry failed runs them at once. The state (runs, notification settings, the re-run queue) is a SQLite file in `--data-dir`.
 The same data is served as JSON under `/api/` (see `/api/docs`).
 
 **It has no login, so it must only be reachable from the internal network.** It binds to `127.0.0.1` unless `--host`
@@ -193,14 +199,17 @@ origin and carry the page's form token.
 ```
 cd runner
 uv run qc-runner-service --dry-run                     # http://127.0.0.1:8080, runs only list what they would do
-uv run qc-runner-service --platforms my-platforms.yaml --data-dir ./service-data --port 8080
+uv run qc-runner-service --platforms my-platforms.yaml --data-dir ./service-data --port 8080  # one platform in it
 ```
 
 To try it against a local output folder, copy `platforms.yaml`, set `output` to the folder (its cache is
 `<output>/cache`) and `mount` to a local folder, and pass the copy with `--platforms`.
 
-In Docker, `serve` mounts `aind-open-data` like `run` does and starts the service. `runner/compose.service.yaml` is an
-example: `docker compose -f runner/compose.service.yaml up -d`.
+In Docker, `serve` mounts `aind-open-data` like `run` does (without credentials: the bucket is public) and starts the
+service. `runner/compose.service.yaml` is an example: `docker compose -f runner/compose.service.yaml up -d`. It mounts
+the host's AWS folder `HOST_AWS_DIR` read-only at the same absolute path in the container and sets
+`AWS_CONFIG_FILE=$HOST_AWS_DIR/config`, so a profile whose `credential_process` names absolute paths (IAM Roles
+Anywhere) works as on the host; `AWS_PROFILE` is passed through.
 
 Notifications go to a Teams channel through a Workflows webhook:
 
@@ -208,8 +217,8 @@ Notifications go to a Teams channel through a Workflows webhook:
    webhook request is received**.
 2. Name it, pick the team and the channel, and create it.
 3. Copy the URL the last step shows.
-4. Give that URL to the service in the environment variable named by the platform's `notifications.webhook_env`
-   (`QC_RUNNER_TEAMS_WEBHOOK_VR_FORAGING`), for example in an untracked `.env` file next to the compose file.
+4. Give that URL to the service in `QC_RUNNER_TEAMS_WEBHOOK` (the variable named by the platform's
+   `notifications.webhook_env`), for example in the untracked `.env` file next to the compose file.
 
-The URL is a secret: it is never logged or shown. Use **Send a test message** on the status page to check it, then
-choose the events to be told about.
+The URL is a secret: it is never logged or shown. Use **Send a test** on the status page to check it; a test is
+always sent, whatever the day's problems.

@@ -24,8 +24,8 @@ from qc_runner.service.mcp_tools import DEFAULT_LIMIT, QueryError, Tools
 NAME = "contraqctor-runner"
 INSTRUCTIONS = (
     "Read-only QC state of the contraqctor runner: the daily report, the QC'd sessions and their check results, the "
-    "checks that fail, and the backlog. Every tool takes an optional `platform` (default: the first one). Dates are "
-    "YYYY-MM-DD. Nothing here starts, retries or pauses a run."
+    "checks that fail, and the backlog, of the one platform this runner serves. Dates are YYYY-MM-DD, counted in the "
+    "zone of the daily report time. Nothing here starts, retries or pauses a run."
 )
 READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
 
@@ -62,12 +62,13 @@ def create_mcp(tools: Tools, trusted_hosts: Iterable[str]) -> McpEndpoint:
     server = MCPServer(NAME, instructions=INSTRUCTIONS, log_level=None)
 
     @server.tool(annotations=READ_ONLY)
-    def daily_report(date: str | None = None, platform: str | None = None) -> dict[str, Any]:
-        """The daily QC report of a platform, as sent to its Teams channel. For a past date (YYYY-MM-DD) it is the
-        report stored that day; for today (or no date) it is computed now from the latest sessions and QC results.
-        It lists the sessions QC'd since the previous report, the ones with failed checks or errors (and by rig), the
+    def daily_report(date: str | None = None) -> dict[str, Any]:
+        """The daily QC report, as sent to the Teams channel on the days with new problems. For a past date
+        (YYYY-MM-DD) it is the report stored that day (sent_at null when nothing was sent); for today (or no date) it
+        is computed now from the latest sessions and QC results. It lists the sessions QC'd since the last sent
+        report, the ones with failed checks or errors (and by rig), the
         runner errors, the sessions missing QC 24 h after acquisition with why, the backlog and new versions."""
-        return _answer(tools.daily_report, date=date, platform=platform)
+        return _answer(tools.daily_report, date=date)
 
     @server.tool(annotations=READ_ONLY)
     def find_sessions(
@@ -79,19 +80,17 @@ def create_mcp(tools: Tools, trusted_hosts: Iterable[str]) -> McpEndpoint:
         status: str | None = None,
         check: str | None = None,
         limit: int = DEFAULT_LIMIT,
-        platform: str | None = None,
     ) -> dict[str, Any]:
         """QC'd sessions matching every filter given, newest first (latest QC of each session).
 
         subject, rig and experimenter match whole values, ignoring case. date_from and date_to (YYYY-MM-DD, inclusive)
-        bound the local acquisition date (the day in the service's time zone, as the daily report counts days).
+        bound the local acquisition date (the day in the daily report time's zone, as the daily report counts days).
         status is one of passed (no failed, error or warning result), failed, error, warning or has-problems (a
         failed or error result). With check (a check's name `Suite.test_name`, its test name, or its full key), only
         sessions whose latest QC has that check are kept, and status applies to that check's result.
         limit is 1 to 500 (default 50); `truncated` says whether more sessions matched."""
         return _answer(
             tools.find_sessions,
-            platform=platform,
             subject=subject,
             rig=rig,
             experimenter=experimenter,
@@ -103,11 +102,11 @@ def create_mcp(tools: Tools, trusted_hosts: Iterable[str]) -> McpEndpoint:
         )
 
     @server.tool(annotations=READ_ONLY)
-    def get_session(session_id: str, include_passed: bool = False, platform: str | None = None) -> dict[str, Any]:
+    def get_session(session_id: str, include_passed: bool = False) -> dict[str, Any]:
         """One session's latest QC: its summary, its failed, error and warning check results (all results with
         include_passed), the URL of its results.json, where its raw data is, and its link in the QC viewer. A session
         found by discovery but not QC'd yet is answered with qc null."""
-        return _answer(tools.get_session, session_id=session_id, include_passed=include_passed, platform=platform)
+        return _answer(tools.get_session, session_id=session_id, include_passed=include_passed)
 
     @server.tool(annotations=READ_ONLY)
     def failing_check(
@@ -115,22 +114,19 @@ def create_mcp(tools: Tools, trusted_hosts: Iterable[str]) -> McpEndpoint:
         date_from: str | None = None,
         date_to: str | None = None,
         limit: int = DEFAULT_LIMIT,
-        platform: str | None = None,
     ) -> dict[str, Any]:
         """The sessions whose latest QC has a check failed or errored, newest first, with the check's messages.
         check is the check's name `Suite.test_name`, its test name, or its full key. date_from and date_to
-        (YYYY-MM-DD, inclusive) bound the local acquisition date (in the service's time zone); limit is 1 to 500
+        (YYYY-MM-DD, inclusive) bound the local acquisition date (in the daily report time's zone); limit is 1 to 500
         (default 50). Each result names its instance and stream, to tell per-camera or per-stream checks apart."""
-        return _answer(
-            tools.failing_check, platform=platform, check=check, date_from=date_from, date_to=date_to, limit=limit
-        )
+        return _answer(tools.failing_check, check=check, date_from=date_from, date_to=date_to, limit=limit)
 
     @server.tool(annotations=READ_ONLY)
-    def backlog_status(platform: str | None = None) -> dict[str, Any]:
+    def backlog_status() -> dict[str, Any]:
         """Where the platform's QC stands: sessions discovered, QC'd, waiting for a run, of unsupported versions, and
         that the last run could not process (runner errors); the sessions by acquisition version with the share
         QC'd; and whether runs are paused."""
-        return _answer(tools.backlog_status, platform=platform)
+        return _answer(tools.backlog_status)
 
     # Our host guard checks the Host header before any request gets here; the SDK checks the Origin header.
     security = TransportSecuritySettings(

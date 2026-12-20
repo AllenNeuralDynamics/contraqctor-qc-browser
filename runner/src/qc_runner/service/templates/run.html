@@ -13,7 +13,7 @@
   {%- endif -%}
 </p>
 <p class="sub">
-  {{ {"nightly": "Nightly run", "manual": "Started by hand", "retry": "Retry of failed sessions"}[run.trigger] }},
+  {{ {"scheduled": "Scheduled pass", "nightly": "Nightly run", "manual": "Started by hand", "retry": "Retry of failed sessions"}.get(run.trigger, run.trigger) }},
   {{ clock.when(run.started) }}{% if run.ended %} to {{ clock.time(run.ended) }}{% endif %}.
   {% if run.note and run.status != "skipped" %}{{ run.note }}{% endif %}
 </p>

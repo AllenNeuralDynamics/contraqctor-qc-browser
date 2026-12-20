@@ -5,6 +5,7 @@ There are no per-event notifications: everything worth telling is in the daily r
 
 import json
 import logging
+from dataclasses import dataclass
 
 from qc_runner.platforms import Platform
 from qc_runner.service.notify import Message, Notifier, NotifyError, notifier_for
@@ -13,6 +14,20 @@ from qc_runner.service.store import Store, now
 logger = logging.getLogger(__name__)
 
 LAST_KEY = "notify.last"
+
+
+@dataclass(frozen=True)
+class SendResult:
+    """The outcome of a send: true when it was sent; otherwise ``error`` is the scrubbed reason (never the URL)."""
+
+    error: str | None = None
+
+    @property
+    def sent(self) -> bool:
+        return self.error is None
+
+    def __bool__(self) -> bool:
+        return self.sent
 
 
 class Events:
@@ -24,8 +39,9 @@ class Events:
     def notifier(self, platform_id: str) -> Notifier:
         return self.notifiers[platform_id]
 
-    def send(self, platform_id: str, message: Message, event: str) -> bool:
-        """Sends a message; returns whether it was sent. A failure is logged (without the URL) and recorded."""
+    def send(self, platform_id: str, message: Message, event: str) -> SendResult:
+        """Sends a message; returns whether it was sent, with the scrubbed reason when not (so a caller never reads
+        it back from the shared "last message" record). A failure is logged (without the URL) and recorded."""
         notifier = self.notifier(platform_id)
         try:
             notifier.send(message)
@@ -33,16 +49,16 @@ class Events:
             reason = notifier.scrub(str(error))
             logger.warning("Could not send the %s message of %s: %s", event, platform_id, reason)
             self._record(platform_id, event, reason)
-            return False
+            return SendResult(reason)
         except Exception as error:
             # An unexpected error's text could hold the channel's secret: log and keep its type only.
             reason = f"Could not send ({type(error).__name__})."
             logger.warning("Could not send the %s message of %s: %s", event, platform_id, reason)
             self._record(platform_id, event, reason)
-            return False
+            return SendResult(reason)
         logger.info("Sent the %s message of %s.", event, platform_id)
         self._record(platform_id, event, None)
-        return True
+        return SendResult()
 
     def _record(self, platform_id: str, event: str, error: str | None) -> None:
         self.store.set_setting(

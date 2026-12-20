@@ -55,11 +55,16 @@ def test_the_packaged_config_has_vr_foraging_with_the_brief_rules():
     assert vrf.version_column is None
     assert vrf.query == "qc_runner.discover:query_metadata_db"
     assert vrf.session_table is None
-    assert vrf.schedule is None  # the schedule is global (QC_RUNNER_SCHEDULE), applied by enabled_platforms
-    assert vrf.acquisition_type == "AindVrForaging"
+    # The metadata filter, passed verbatim: raw VR Foraging sessions from 1.0.0 on (a "." keeps commit hashes out).
+    assert vrf.query_filter == {
+        "data_description.data_level": "raw",
+        "acquisition.acquisition_type": "AindVrForaging",
+        "acquisition.data_streams.code": {
+            "$elemMatch": {"name": "aind-behavior-vr-foraging", "version": {"$gte": "1.0.0", "$regex": "\\."}}
+        },
+    }
     assert vrf.metadata_db == "metadata_index_v2"
     assert vrf.version_code_name == "aind-behavior-vr-foraging"
-    assert vrf.min_version == "1.0.0"
     # Sessions with no version in the metadata are not run, so no inference. Were it set, this is the path: the
     # package's ContractVersions object is ``data_contract.versions`` (there is no ``versions`` module).
     assert vrf.version_inference is None
@@ -73,7 +78,7 @@ def test_the_packaged_config_has_vr_foraging_with_the_brief_rules():
         ("<1.0", "No (before 1.0)", False),
     ]
     assert vrf.notifications.channel == "teams"
-    assert vrf.notifications.webhook_env == "QC_RUNNER_VR_FORAGING_TEAMS_WEBHOOK"
+    assert vrf.notifications.webhook_env == "QC_RUNNER_TEAMS_WEBHOOK"
 
 
 @pytest.mark.parametrize(
@@ -172,7 +177,22 @@ def test_a_registry_entry_needs_no_session_table_and_defaults_its_webhook_variab
     path = _config(tmp_path, "platforms:\n  - {id: my-rig, name: X, pipeline: p, output: o}\n")
     entry = load_platforms(path)["my-rig"]
     assert entry.session_table is None
-    assert entry.notifications.webhook_env == "QC_RUNNER_MY_RIG_TEAMS_WEBHOOK"
+    assert entry.notifications.webhook_env == "QC_RUNNER_TEAMS_WEBHOOK"
+
+
+def test_a_registry_query_filter_is_a_mapping_or_json_and_old_keys_are_refused(tmp_path):
+    entry = "platforms:\n  - {id: a, name: A, pipeline: p, output: o, query_filter: %s}\n"
+    as_json = load_platforms(_config(tmp_path, entry % '\'{"x": {"$gte": "1"}}\''))["a"]
+    assert as_json.query_filter == {"x": {"$gte": "1"}}
+    as_mapping = load_platforms(_config(tmp_path, entry % "{x: 1}"))["a"]
+    assert as_mapping.query_filter == {"x": 1}
+    for bad, message in (("'{oops'", "query_filter: not valid JSON"), ("'[1]'", "expected a JSON object")):
+        with pytest.raises(ConfigError, match=message):
+            load_platforms(_config(tmp_path, entry % bad))
+    for key in ("min_version: '1.0.0'", "acquisition_type: X"):
+        old = f"platforms:\n  - {{id: a, name: A, pipeline: p, output: o, {key}}}\n"
+        with pytest.raises(ConfigError, match="query_filter"):
+            load_platforms(_config(tmp_path, old))
 
 
 def test_platform_for_prefers_the_session_table():
@@ -274,11 +294,11 @@ def test_run_takes_the_platform_output_from_the_environment(tmp_path, platform_c
     table = _table(tmp_path / "s.parquet", {"new": "1.3.2"})
     args = ["--pipeline", "writes", "--session-table", str(table), "--platforms", str(platform_config)]
     args += ["--mount", f"s3://aind-open-data/={tmp_path / 'raw'}"]
-    monkeypatch.setenv("QC_RUNNER_TEST_OUTPUT", str(tmp_path / "out"))
+    monkeypatch.setenv("QC_RUNNER_OUTPUT", str(tmp_path / "out"))
     assert _dry_run(capsys, *args) == ["new"]
-    monkeypatch.setenv("QC_RUNNER_TEST_OUTPUT", "http://example.org/out")
+    monkeypatch.setenv("QC_RUNNER_OUTPUT", "http://example.org/out")
     assert main(["run", *args, "--dry-run"]) == 1
-    assert "QC_RUNNER_TEST_OUTPUT" in capsys.readouterr().err
+    assert "QC_RUNNER_OUTPUT" in capsys.readouterr().err
 
 
 def test_run_without_a_platform_needs_the_table_and_output(tmp_path, capsys):

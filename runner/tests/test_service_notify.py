@@ -111,7 +111,8 @@ def test_a_failed_post_never_reveals_the_url(webhook, tmp_path, caplog):
     vrf = platform(tmp_path, notifications=Notifications("teams", "#qc", ENV))
     events = Events(store, {vrf.id: vrf})
     with caplog.at_level(logging.DEBUG):
-        assert events.send(vrf.id, notify.test_message(vrf), "test") is False
+        result = events.send(vrf.id, notify.test_message(vrf), "test")
+        assert not result.sent and result.error and webhook.url not in result.error
     last = events.last(vrf.id)
     assert last["error"] == "Teams answered HTTP 400 Bad Request"
     assert webhook.url not in caplog.text and SECRET_PATH not in caplog.text

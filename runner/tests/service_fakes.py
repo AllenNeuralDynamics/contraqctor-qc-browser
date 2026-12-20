@@ -38,7 +38,6 @@ def platform(tmp_path: Path, **changes) -> Platform:
         "output": str(tmp_path / "out"),
         "session_table": str(tmp_path / "session.parquet"),
         "mounts": {MOUNT: str(tmp_path / "raw")},
-        "schedule": "02:00",
     }
     return dataclasses.replace(base, **{**defaults, **changes})
 

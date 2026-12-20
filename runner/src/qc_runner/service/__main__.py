@@ -1,4 +1,5 @@
-"""``qc-runner-service``: serves the runner's status pages and runs the nightly passes.
+"""``qc-runner-service``: serves the runner's status page, runs a pass every ``QC_RUNNER_INTERVAL_MINUTES`` and sends
+the daily report on the days with new problems.
 
 It binds to 127.0.0.1 unless ``--host`` says otherwise. It has no login, so it must only be reachable from the
 internal network.
@@ -28,8 +29,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--host", default="127.0.0.1", help="address to bind (default 127.0.0.1; 0.0.0.0 for all)")
     parser.add_argument("--port", type=int, default=8080, help="port (default 8080)")
     parser.add_argument("--dry-run", action="store_true", help="add --dry-run to every run (nothing is processed)")
-    parser.add_argument("--no-scheduler", action="store_true", help="do not start the nightly runs")
-    parser.add_argument("--timezone", help="time zone of the schedule and of the pages (default: $QC_RUNNER_TIMEZONE)")
+    parser.add_argument("--no-scheduler", action="store_true", help="start no automatic pass and send no daily report")
     parser.add_argument(
         "--stats-ttl", type=float, default=5.0, metavar="MINUTES", help="how long backlog and version stats are kept"
     )
@@ -76,13 +76,15 @@ def main(argv: list[str] | None = None) -> int:
         data_dir=args.data_dir,
         dry_run=args.dry_run,
         scheduler=not args.no_scheduler,
-        timezone=args.timezone or config.timezone,
+        # The report time's zone is the "local day" of the report, the pages and the MCP date filters.
+        timezone=config.report_time.tz,
+        interval_minutes=config.interval_minutes,
         stats_ttl=datetime.timedelta(minutes=args.stats_ttl),
         public_url=args.public_url or config.public_url,
         base_path=config.base_path,
         browser_url=args.browser_url or DEFAULT_BROWSER_URL,
         allowed_hosts=tuple(args.allowed_host),
-        report_time=config.report_time,
+        report_time=config.report_time.clock,
     )
     try:
         app = create_app(settings)

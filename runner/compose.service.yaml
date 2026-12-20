@@ -1,6 +1,6 @@
 # The runner service: status pages, Run now / Retry, versions and Teams notifications around `qc-runner run`.
 #
-#   cp runner/.env.example runner/.env   # then edit it (platforms, output, workers, Teams webhook, schedule...)
+#   cp runner/.env.example runner/.env   # then edit it (output, workers, query, Teams webhook, AWS dir and profile...)
 #   docker compose -f runner/compose.service.yaml up -d
 #
 # Its configuration is the .env file next to this one (git-ignored; see .env.example): restart to apply a change.
@@ -17,10 +17,14 @@ services:
       - "127.0.0.1:8080:8080"
     env_file: .env
     environment:
-      # Log times in the service's time zone.
-      TZ: ${QC_RUNNER_TIMEZONE:-America/Los_Angeles}
-      # AWS credentials for the output (see the README for the policy).
-      AWS_PROFILE: ${AWS_PROFILE:-default}
+      # Log times in this zone (the report's "local day" comes from QC_RUNNER_REPORT_TIME, not from this).
+      TZ: ${TZ:-America/Los_Angeles}
+      # AWS credentials for the output (see the README for the policy). The host's AWS folder is mounted at the same
+      # absolute path, so a credential_process with absolute paths (IAM Roles Anywhere: helper, certificate, key)
+      # resolves inside the container whatever its user's home is.
+      AWS_PROFILE: ${AWS_PROFILE:?set AWS_PROFILE to the profile of the output credentials}
+      AWS_CONFIG_FILE: ${HOST_AWS_DIR:?set HOST_AWS_DIR to the host folder with the AWS config}/config
+      AWS_SHARED_CREDENTIALS_FILE: ${HOST_AWS_DIR}/credentials
       AWS_DEFAULT_REGION: us-west-2
     # Mountpoint for Amazon S3 needs FUSE to mount aind-open-data for the runs.
     devices:
@@ -36,7 +40,7 @@ services:
         max-file: "3"
     volumes:
       - qc-runner-service:/data
-      - ${HOME}/.aws:/root/.aws:ro
+      - ${HOST_AWS_DIR:?set HOST_AWS_DIR to the host folder with the AWS config}:${HOST_AWS_DIR}:ro
       # With QC_RUNNER_PLATFORMS_FILE=/config/platforms.yaml in .env, a custom platform registry:
       # - ./platforms.yaml:/config/platforms.yaml:ro
     restart: unless-stopped

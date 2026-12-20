@@ -457,12 +457,22 @@ def test_a_session_table_version_that_is_not_a_version_is_unknown(tmp_path):
     assert row.version is None
 
 
-def test_a_platform_without_min_version_gets_the_plain_filter():
+def test_the_query_filter_is_passed_verbatim():
     from qc_runner.discover import query_metadata_db
 
     client = FakeClient([_record()])
-    query_metadata_db(_db_platform(min_version=None), client=client)
-    assert client.calls[0]["filter_query"] == {
-        "data_description.data_level": "raw",
-        "acquisition.acquisition_type": "AindVrForaging",
-    }
+    custom = {"acquisition.acquisition_type": "Other", "subject.subject_id": {"$in": ["1"]}}
+    query_metadata_db(_db_platform(query_filter=custom), client=client)
+    assert client.calls[0]["filter_query"] == custom
+    assert client.calls[0]["sort"] == {"_id": 1}
+
+
+def test_a_platform_without_a_query_filter_cannot_be_queried_and_errors_never_show_the_filter():
+    from qc_runner.discover import query_metadata_db
+
+    with pytest.raises(RuntimeError, match="query_filter"):
+        query_metadata_db(_db_platform(query_filter=None), client=FakeClient([_record()]))
+    custom = {"acquisition.acquisition_type": "VerySpecificValue"}
+    with pytest.raises(RuntimeError) as error:
+        query_metadata_db(_db_platform(query_filter=custom), client=FakeClient(error=ConnectionError("unreachable")))
+    assert "VerySpecificValue" not in str(error.value) and "vr-foraging" in str(error.value)

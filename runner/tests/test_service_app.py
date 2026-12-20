@@ -80,7 +80,7 @@ def test_the_status_page_renders(app):
     html = page.text
     assert "<h1>VR Foraging</h1>" in html
     assert "3 sessions waiting. No run yet." in html
-    assert "Next run" in html and 'Runner image <span class="mono">abc1234</span>' in html
+    assert "Next check" in html and 'Runner image <span class="mono">abc1234</span>' in html
     assert "Retry failed (0)</button>" in html and "Run now</button>" in html
     for session_id in ("s-new", "s-rc", "s-also-new"):
         assert f'<td class="mono">{session_id}</td>' in html
@@ -89,7 +89,7 @@ def test_the_status_page_renders(app):
     assert "No (before 1.0)" in html
     assert "1 session was QC'd by an older runner" in html
     assert "Queue them for re-run" in html
-    assert "Daily report" in html and "One message a day at 08:00" in html
+    assert "Daily report" in html and "At 08:00, one message on the days with a newly failed session" in html
     assert "Send a test</button>" in html and "Pause</button>" in html
     assert 'name="events"' not in html and "/notifications" not in html
     assert 'data-watch=""' in html
@@ -275,8 +275,8 @@ def test_api_shapes(app):
 
     status = app.client.get("/api/p/vr-foraging/status").json()
     assert set(status) == {
-        "platform", "verdict", "running", "last_run", "next_run", "backlog", "retry_ids", "stats", "pins",
-        "paused_since",
+        "platform", "verdict", "running", "last_run", "next_run", "last_checked", "backlog", "retry_ids", "stats",
+        "pins", "paused_since",
     }  # fmt: skip
     assert status["platform"] == {"id": "vr-foraging", "name": "VR Foraging"}
     assert status["verdict"] == "3 sessions waiting. The last run finished with 1 runner error."
@@ -285,7 +285,11 @@ def test_api_shapes(app):
     assert set(status["stats"]) == {"ready", "loading", "updated", "error"}
     assert status["pins"]["contraqctor_commit"] == "bef36c5"
     assert status["paused_since"] is None
-    assert datetime.datetime.fromisoformat(status["next_run"]).hour == 2
+    # The next pass is due an interval (15 minutes) after the last one started; the run checked the sessions.
+    started = datetime.datetime.fromisoformat(status["last_run"]["started"])
+    gap = datetime.datetime.fromisoformat(status["next_run"]) - started
+    assert abs(gap - datetime.timedelta(minutes=15)) < datetime.timedelta(seconds=5)
+    assert datetime.datetime.fromisoformat(status["last_checked"]) >= started
 
     backlog = app.client.get("/api/p/vr-foraging/backlog?per_page=2").json()
     assert backlog["total"] == 3 and backlog["page"] == 1 and backlog["per_page"] == 2

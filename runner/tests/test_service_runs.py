@@ -1,4 +1,5 @@
-"""Starting runs: the subprocess command lines, the run lock, the log parsing, and the nightly scheduler."""
+"""Starting runs: the subprocess command lines, the run lock, the log parsing, and the scheduler's passes every
+interval."""
 
 import datetime
 import json
@@ -11,16 +12,25 @@ from service_fakes import FakePopen, cli_output, day, platform, row, snapshot
 
 from qc_runner.lock import LocalStore, RunLock
 from qc_runner.service.runs import (
+    LAST_CHECKED,
     SKIPPED_NOTE,
     Busy,
     LogParser,
     NothingToRetry,
+    Paused,
     RunManager,
     Scheduler,
     lock_holder,
 )
 from qc_runner.service.stats import Snapshots
-from qc_runner.service.store import FAILED, FINISHED, MANUAL, NIGHTLY, RETRY, SKIPPED, Store
+from qc_runner.service.store import FAILED, FINISHED, MANUAL, RETRY, SCHEDULED, SKIPPED, Store
+
+EMPTY_PASS = cli_output(
+    "0 sessions pending (10 in the table, 10 already processed); processing 0.",
+    "0 sessions processed (none); 0 runner errors.",
+)
+"""A pass that found nothing to do."""
+MINUTES = datetime.timedelta(minutes=1)
 
 RUN_OUTPUT = [
     "2026-01-02 02:00:00,000 INFO qc_runner.cli: Platform vr-foraging (VR Foraging).\n",
@@ -114,7 +124,8 @@ def test_run_now_starts_qc_runner_run_with_the_platform_args(tmp_path):
         "--session-table", str(tmp_path / "session.parquet"), "--output", str(tmp_path / "out"),
         "--mount", f"s3://aind-open-data/={tmp_path / 'raw'}",
         "--platforms", str(tmp_path / "platforms.yaml"), "--platform", "vr-foraging", "--workers", "1",
-        "--max-runtime", "20", "--retry-file", str(tmp_path / "data" / "retry" / "run-1.ids"),
+        "--max-runtime", "20", "--retry-after-hours", "24",
+        "--retry-file", str(tmp_path / "data" / "retry" / "run-1.ids"),
     ]  # fmt: skip
     assert (tmp_path / "data" / "retry" / "run-1.ids").read_text() == "q1\nq2\n"
     assert kwargs["stderr"] is not None and kwargs["text"] is True
@@ -159,15 +170,15 @@ def test_dry_run_mode_adds_dry_run(tmp_path):
     assert run.dry_run and run.pending == 3
 
 
-def test_a_manual_run_while_one_goes_is_refused_and_a_nightly_one_skipped(tmp_path):
+def test_a_manual_run_while_one_goes_is_refused_and_a_scheduled_one_records_nothing(tmp_path):
     gate = threading.Event()
     harness = Harness(tmp_path, popen=FakePopen(RUN_OUTPUT, gate=gate))
     first = harness.manager.start("vr-foraging", MANUAL)
     assert harness.manager.active("vr-foraging").id == first.id
     with pytest.raises(Busy):
         harness.manager.start("vr-foraging", MANUAL)
-    skipped = harness.manager.start("vr-foraging", NIGHTLY)
-    assert skipped.status == SKIPPED and skipped.note == SKIPPED_NOTE
+    assert harness.manager.start("vr-foraging", SCHEDULED) is None
+    assert [run.id for run in harness.store.runs("vr-foraging")] == [first.id]
     gate.set()
     harness.manager.wait(first.id, 10)
     assert harness.manager.active("vr-foraging") is None
@@ -195,31 +206,140 @@ def test_lock_holder_reads_the_s3_lock_file(tmp_path):
     assert lock_holder(stale) is None
 
 
-def test_the_scheduler_skips_the_nightly_run_while_the_lock_is_held(tmp_path):
-    harness = Harness(tmp_path, lock_check=lock_holder)
-    _hold_lock(tmp_path)
-    now = [datetime.datetime(2026, 12, 19, 23, 0, tzinfo=datetime.UTC)]
-    scheduler = Scheduler(harness.manager, harness.platforms, tz=datetime.UTC, clock=lambda: now[0])
-    assert scheduler.due("vr-foraging") == datetime.datetime(2026, 12, 20, 2, 0, tzinfo=datetime.UTC)
-    assert scheduler.tick() == []
-    now[0] = datetime.datetime(2026, 12, 20, 2, 0, 20, tzinfo=datetime.UTC)
-    [run] = scheduler.tick()
-    assert run.status == SKIPPED and run.trigger == NIGHTLY and run.note == "Skipped: previous run still going"
-    assert harness.popen.calls == []
-    assert scheduler.due("vr-foraging") == datetime.datetime(2026, 12, 21, 2, 0, tzinfo=datetime.UTC)
-    assert scheduler.tick() == []
+def _scheduler(harness, now, every=15 * MINUTES):
+    return Scheduler(harness.manager, harness.platforms, every=every, tz=datetime.UTC, clock=lambda: now[0])
 
 
-def test_the_scheduler_starts_the_nightly_run_when_the_lock_is_free(tmp_path):
-    harness = Harness(tmp_path, lock_check=lock_holder)
-    now = [datetime.datetime(2026, 12, 20, 1, 59, tzinfo=datetime.UTC)]
-    scheduler = Scheduler(harness.manager, harness.platforms, tz=datetime.UTC, clock=lambda: now[0])
-    scheduler.due("vr-foraging")
-    now[0] = datetime.datetime(2026, 12, 20, 2, 0, 5, tzinfo=datetime.UTC)
+def test_interval_starts_pass_when_idle(tmp_path):
+    harness = Harness(tmp_path)
+    now = [datetime.datetime(2026, 12, 20, 10, 0, tzinfo=datetime.UTC)]
+    scheduler = _scheduler(harness, now)
+    assert scheduler.due("vr-foraging") == now[0]  # never ran: due at once
+    [first] = scheduler.tick()
+    harness.manager.wait(first.id, 10)
+    assert harness.store.run(first.id).trigger == SCHEDULED
+    assert "--retry-after-hours" in harness.popen.calls[0][0]
+    assert scheduler.due("vr-foraging") == now[0] + 15 * MINUTES
+    now[0] += 14 * MINUTES
+    assert scheduler.tick() == []
+    now[0] += 1 * MINUTES
+    [second] = scheduler.tick()  # counted from the start of the last pass
+    harness.manager.wait(second.id, 10)
+    assert len(harness.popen.calls) == 2
+    # After a restart the next pass is still an interval after the last start.
+    restarted = _scheduler(Harness(tmp_path), now)
+    assert restarted.due("vr-foraging") == now[0] + 15 * MINUTES
+    assert _scheduler(harness, now, every=None).due("vr-foraging") is None
+    assert _scheduler(harness, now, every=None).tick() == []
+
+
+def test_interval_no_overlap_and_no_skip_rows(tmp_path):
+    gate = threading.Event()
+    harness = Harness(tmp_path, popen=FakePopen(RUN_OUTPUT, gate=gate))
+    now = [datetime.datetime(2026, 12, 20, 10, 0, tzinfo=datetime.UTC)]
+    scheduler = _scheduler(harness, now)
+    [going] = scheduler.tick()
+    for _ in range(8):  # two hours of backlog: every tick does nothing and records nothing
+        now[0] += 15 * MINUTES
+        assert scheduler.tick() == []
+    assert [run.id for run in harness.store.runs("vr-foraging")] == [going.id]
+    gate.set()
+    harness.manager.wait(going.id, 10)
+    [next_pass] = scheduler.tick()
+    harness.manager.wait(next_pass.id, 10)
+    assert len(harness.popen.calls) == 2
+    # Another process holding the S3 run lock: silent too, and tried again only an interval later.
+    checks = []
+    held = Harness(tmp_path / "held", lock_check=lambda p: checks.append(p) or {"token": "other"})
+    held_scheduler = _scheduler(held, now)
+    assert held_scheduler.tick() == [] and held.store.runs("vr-foraging") == [] and held.popen.calls == []
+    now[0] += 1 * MINUTES
+    assert held_scheduler.tick() == [] and len(checks) == 1
+    now[0] += 14 * MINUTES
+    assert held_scheduler.tick() == [] and len(checks) == 2 and held.store.runs("vr-foraging") == []
+
+
+def test_paused_no_pass(tmp_path):
+    harness = Harness(tmp_path)
+    now = [datetime.datetime(2026, 12, 20, 10, 0, tzinfo=datetime.UTC)]
+    scheduler = _scheduler(harness, now)
+    harness.store.set_paused("vr-foraging", True)
+    for _ in range(3):
+        assert scheduler.tick() == []
+        now[0] += 15 * MINUTES
+    assert harness.popen.calls == [] and harness.store.runs("vr-foraging") == []
+    with pytest.raises(Paused):
+        harness.manager.start("vr-foraging", SCHEDULED)
+    harness.store.set_paused("vr-foraging", False)
     [run] = scheduler.tick()
     harness.manager.wait(run.id, 10)
-    assert harness.store.run(run.id).trigger == NIGHTLY
     assert len(harness.popen.calls) == 1
+
+
+def test_a_pause_that_lands_while_starting_is_seen_under_the_lock(tmp_path):
+    harness = Harness(tmp_path)
+    store = harness.store
+    real = store.paused
+    calls = []
+
+    def paused(platform_id):
+        calls.append(platform_id)
+        # Not paused at the first check; paused by the time the start takes the manager's lock.
+        return None if len(calls) == 1 else datetime.datetime.now(datetime.UTC)
+
+    store.paused = paused
+    with pytest.raises(Paused):
+        harness.manager.start("vr-foraging", MANUAL)
+    store.paused = real
+    assert len(calls) == 2 and not harness.manager.busy("vr-foraging") and harness.popen.calls == []
+
+
+def test_empty_pass_not_in_history(tmp_path):
+    harness = Harness(tmp_path, popen=FakePopen(EMPTY_PASS))
+    now = [datetime.datetime(2026, 12, 20, 10, 0, tzinfo=datetime.UTC)]
+    scheduler = _scheduler(harness, now)
+    [run] = scheduler.tick()
+    harness.manager.wait(run.id, 10)
+    assert harness.store.runs("vr-foraging") == [] and harness.store.run(run.id) is None
+    assert not (tmp_path / "data" / "logs" / f"run-{run.id}.log").exists()
+    assert harness.store.setting("vr-foraging", LAST_CHECKED) is not None  # the status page's "last checked"
+    assert not harness.manager.busy("vr-foraging")
+    # A pass with work is kept, and so is a manual run that found nothing.
+    harness.popen.lines = RUN_OUTPUT
+    now[0] += 15 * MINUTES
+    [kept] = scheduler.tick()
+    harness.manager.wait(kept.id, 10)
+    assert [item.id for item in harness.store.runs("vr-foraging")] == [kept.id]
+    harness.popen.lines = EMPTY_PASS
+    manual = harness.start(MANUAL)
+    assert manual.status == FINISHED and harness.store.run(manual.id) is not None
+    # A scheduled pass whose subprocess found the lock held is dropped too.
+    harness.popen.lines = cli_output(
+        "Another pass holds the run lock (host h, pid 1, started x, heartbeat y); exiting."
+    )
+    now[0] = datetime.datetime.now(datetime.UTC) + 15 * MINUTES  # the manual run's start counts as the last one
+    [held] = scheduler.tick()
+    harness.manager.wait(held.id, 10)
+    assert harness.store.run(held.id) is None
+
+
+def test_manual_retry_ignores_backoff(tmp_path):
+    rows = [row("s3", "1.3.2", day(3)), row("s4", "1.2.0", day(4))]
+    harness = Harness(tmp_path, rows=rows)
+    harness.start(MANUAL)  # leaves s3 and s4 failing
+    harness.popen.lines = []
+    harness.start(RETRY)
+    command = harness.popen.calls[-1][0]
+    assert "--retry-after-hours" not in command
+    assert "--retry-after-hours" in harness.popen.calls[0][0]
+
+
+def test_a_manual_run_with_the_lock_held_is_recorded_as_skipped(tmp_path):
+    harness = Harness(tmp_path, lock_check=lock_holder)
+    _hold_lock(tmp_path)
+    run = harness.manager.start("vr-foraging", MANUAL)
+    assert run.status == SKIPPED and run.note == SKIPPED_NOTE
+    assert harness.popen.calls == []
 
 
 def test_a_lock_that_cannot_be_read_is_a_failed_run(tmp_path):

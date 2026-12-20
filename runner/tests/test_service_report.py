@@ -1,5 +1,6 @@
-"""The daily Teams report: its figures, the card and viewer link, sending it once a day (restarts included), Pause, and
-the webhook URL kept out of the logs and the state file. All data is synthetic."""
+"""The daily Teams report: its figures, the card and viewer link, sending it at most once a day and only with new
+problems (restarts included), Pause, and the webhook URL kept out of the logs and the state file. All data is
+synthetic."""
 
 import dataclasses
 import datetime
@@ -14,6 +15,7 @@ from test_service_app import App
 from qc_runner.service.events import Events
 from qc_runner.service.notify import NotifyError, TeamsNotifier
 from qc_runner.service.report import (
+    NO_NEW_PROBLEMS,
     VERSIONS_BASELINE,
     DailyReport,
     Reporter,
@@ -24,7 +26,7 @@ from qc_runner.service.report import (
 )
 from qc_runner.service.runs import RunManager, Scheduler
 from qc_runner.service.stats import Snapshots
-from qc_runner.service.store import NIGHTLY, Store
+from qc_runner.service.store import MANUAL, NIGHTLY, Store
 
 UTC = datetime.UTC
 LA = ZoneInfo("America/Los_Angeles")
@@ -42,17 +44,34 @@ def _platform(tmp_path):
     return dataclasses.replace(platform(tmp_path), viewer_url=VIEWER, output=OUTPUT)
 
 
-class Rig:
-    """The scheduler and reporter of a service on a state file; building a new one on the same folder is a restart."""
+def _fresh_failure(now: datetime.datetime):
+    """A snapshot with a session whose QC failed at 07:00 (LA) each day of December: every 08:00 report has one new
+    problem, that day's."""
+    failures = [cached(f"s-fail-{day}", created=at(day, 7), failed=1) for day in range(1, 32)]
+    return snapshot([row("s-a", "1.3.2", at(10, 9))], failures)
 
-    def __init__(self, tmp_path, notifier, snap=None):
+
+def _clean(now: datetime.datetime):
+    """A snapshot with nothing new: one session QC'd long ago, passed."""
+    return snapshot([row("s-a", "1.3.2", at(1, 9))], [cached("s-a", created=at(1, 10))])
+
+
+class Rig:
+    """The scheduler and reporter of a service on a state file; building a new one on the same folder is a restart.
+
+    The sessions are read at every report (``snap`` is a fixed snapshot, else ``make(now)``; by default a session
+    failed QC an hour before, so every report has a new problem)."""
+
+    def __init__(self, tmp_path, notifier, snap=None, make=_fresh_failure):
         self.platform = _platform(tmp_path)
         self.id = self.platform.id
         self.platforms = {self.id: self.platform}
         self.store = Store(tmp_path / "data" / "state.sqlite")
         self.events = Events(self.store, self.platforms, {self.id: notifier})
-        snap = snap or snapshot([row("s-a", "1.3.2", at(10, 9))])
-        self.snapshots = Snapshots(self.platforms, loader=lambda p: snap)
+        self.now = at(1, 0)
+        self.snapshots = Snapshots(
+            self.platforms, datetime.timedelta(0), loader=lambda p: snap if snap is not None else make(self.now)
+        )
         self.popen = FakePopen([])
         self.manager = RunManager(
             self.store,
@@ -73,8 +92,10 @@ class Rig:
             pins=lambda p: PINS,
             link=lambda platform_id: f"https://host/qc-runner/p/{platform_id}",
         )
-        self.now = at(1, 0)
-        self.scheduler = Scheduler(self.manager, self.platforms, tz=LA, clock=lambda: self.now, reporter=self.reporter)
+        # No automatic pass here: these tests are about the report (the passes are tested in test_service_runs).
+        self.scheduler = Scheduler(
+            self.manager, self.platforms, every=None, tz=LA, clock=lambda: self.now, reporter=self.reporter
+        )
 
     def tick(self, when: datetime.datetime):
         self.now = when
@@ -249,7 +270,7 @@ def test_report_sent_once_after_restart(tmp_path):
     assert len(notifier.sent) == 1
     stored = again.store.report("vr-foraging", datetime.date(2026, 12, 20))
     assert stored.sent_at == at(20, 8) and stored.attempts == 1 and stored.report["day"] == "2026-12-20"
-    assert first.popen.calls == []  # no nightly run was due between the ticks
+    assert first.popen.calls == []
 
 
 def test_missed_report_sent_on_start_same_day(tmp_path):
@@ -272,6 +293,98 @@ def test_missed_report_sent_on_start_same_day(tmp_path):
     # backlog_change compares with the last stored report, the 21st's.
     stored = later.store.report("vr-foraging", datetime.date(2026, 12, 23)).report
     assert stored["backlog_change"] == 0 and stored["since"] == at(21, 8).isoformat()
+
+
+def test_report_not_sent_without_new_problems(tmp_path):
+    notifier = FakeNotifier()
+    rig = Rig(tmp_path, notifier, make=_clean)
+    rig.store.set_paused("vr-foraging", True)  # a pause, the backlog and missing sessions never cause a send
+    assert rig.tick(at(20, 8)) == [] and notifier.sent == []
+    stored = rig.store.report("vr-foraging", datetime.date(2026, 12, 20))
+    assert stored.skipped == NO_NEW_PROBLEMS and stored.sent_at is None and stored.attempts == 0
+    assert stored.report["failed_ids"] == [] and stored.report["runner_error_ids"] == []
+    # Evaluated once: a restart the same day, even with a new failure by then, sends nothing today.
+    restarted = Rig(tmp_path, notifier)
+    restarted.tick(at(20, 9))
+    restarted.tick(at(20, 23))
+    assert notifier.sent == []
+    assert restarted.store.report("vr-foraging", datetime.date(2026, 12, 20)).skipped == NO_NEW_PROBLEMS
+
+
+def test_report_sent_with_new_failure(tmp_path):
+    notifier = FakeNotifier()
+    rig = Rig(tmp_path, notifier)
+    assert rig.tick(at(20, 8)) == []  # the scheduler returns the runs it started; the report is sent all the same
+    [message] = notifier.sent
+    assert message.id_groups["Failed checks or errors"] == ["s-fail-20"]
+    stored = rig.store.report("vr-foraging", datetime.date(2026, 12, 20))
+    assert stored.sent_at == at(20, 8) and stored.skipped is None
+
+
+def test_report_sent_with_a_runner_error_alone(tmp_path):
+    notifier = FakeNotifier()
+    rig = Rig(tmp_path, notifier, make=_clean)
+    rig.store.create_run(
+        "vr-foraging", MANUAL, status="finished", ended=at(20, 3), failing_ids=["s-b"],
+        failure_reasons={"s-b": "runner error: stopped at 1.25 GB"},
+    )  # fmt: skip
+    rig.tick(at(20, 8))
+    [message] = notifier.sent
+    assert message.id_groups["Runner errors"] == ["s-b"] and not message.id_groups.get("Failed checks or errors")
+
+
+def test_report_window_since_last_sent(tmp_path):
+    notifier = FakeNotifier()
+    days = {}
+
+    def make(now):
+        # A failure QC'd on the 19th (in the 19th's period), then nothing new until one on the 21st at 07:00.
+        cache = [cached("s-19", created=at(19, 7), failed=1)]
+        if now >= at(21, 7):
+            cache.append(cached("s-21", created=at(21, 7), failed=1))
+        days[now.date()] = True
+        return snapshot([row("s-a", "1.3.2", at(10, 9))], cache)
+
+    rig = Rig(tmp_path, notifier, make=make)
+    rig.tick(at(19, 8))
+    assert len(notifier.sent) == 1
+    rig.tick(at(20, 8))  # nothing new since the 19th's report: evaluated, not sent
+    assert len(notifier.sent) == 1
+    assert rig.store.report("vr-foraging", datetime.date(2026, 12, 20)).skipped == NO_NEW_PROBLEMS
+    rig.tick(at(21, 8))
+    assert len(notifier.sent) == 2
+    stored = rig.store.report("vr-foraging", datetime.date(2026, 12, 21)).report
+    # The period starts at the last report sent (the 19th's), not at the 20th's evaluation.
+    assert stored["since"] == at(19, 8).isoformat()
+    assert stored["failed_ids"] == ["s-21"]
+
+
+def test_report_time_iana_and_offset(tmp_path):
+    from qc_runner.config import parse_report_time
+
+    pdt = datetime.timezone(datetime.timedelta(hours=-7))
+    pst = datetime.timezone(datetime.timedelta(hours=-8))
+    cases = [
+        # 08:00[America/Los_Angeles] is 08:00 local whether daylight saving time is on (July) or not (January).
+        ("08:00[America/Los_Angeles]", datetime.datetime(2026, 1, 15, 7, 59, tzinfo=pst), False),
+        ("08:00[America/Los_Angeles]", datetime.datetime(2026, 1, 15, 8, 0, tzinfo=pst), True),
+        ("08:00[America/Los_Angeles]", datetime.datetime(2026, 7, 15, 7, 59, tzinfo=pdt), False),
+        ("08:00[America/Los_Angeles]", datetime.datetime(2026, 7, 15, 8, 0, tzinfo=pdt), True),
+        # A fixed offset ignores daylight saving time: 08:00-08:00 is 09:00 PDT.
+        ("08:00-08:00", datetime.datetime(2026, 7, 15, 8, 59, tzinfo=pdt), False),
+        ("08:00-08:00", datetime.datetime(2026, 7, 15, 9, 0, tzinfo=pdt), True),
+        ("16:00Z", datetime.datetime(2026, 7, 15, 9, 0, tzinfo=pdt), True),
+    ]
+    for index, (value, when, due) in enumerate(cases):
+        report_time = parse_report_time(value)
+        notifier = FakeNotifier()
+        failure = snapshot(
+            [row("s-a", "1.3.2", when)], [cached("s-f", created=when - datetime.timedelta(hours=1), failed=1)]
+        )
+        rig = Rig(tmp_path / str(index), notifier, snap=failure)
+        rig.reporter.report_time, rig.reporter.tz = report_time.clock, report_time.tz
+        rig.reporter.tick(when.astimezone(UTC))
+        assert bool(notifier.sent) is due, (value, when)
 
 
 def test_no_webhook_stores_the_figures_and_sends_nothing(tmp_path):
@@ -303,7 +416,7 @@ def test_no_other_notifications(tmp_path):
 def test_send_test_does_not_mark_sent(tmp_path):
     notifier = FakeNotifier()
     rig = Rig(tmp_path, notifier)
-    assert rig.reporter.send_test("vr-foraging", at(20, 8, 30)) is True
+    assert rig.reporter.send_test("vr-foraging", at(20, 8, 30)).sent is True
     [test] = notifier.sent
     assert test.title.startswith("Test: VR Foraging: daily QC report") and "A test of the daily report" in test.lines[0]
     assert rig.store.report("vr-foraging", datetime.date(2026, 12, 20)) is None
@@ -315,6 +428,9 @@ def test_send_test_does_not_mark_sent(tmp_path):
 def test_pause_blocks_runs_not_report(tmp_path):
     app = App(tmp_path, scheduler=False)
     service = app.service
+    # A session failed QC just before the report: it is sent.
+    app.data["cache"] = [*app.data["cache"], cached("s-fresh-fail", created=at(20, 7, tz=UTC), failed=1)]
+    service.snapshots.load("vr-foraging", fresh=True)
     now = [at(20, 1, 59, tz=UTC)]
     service.scheduler.clock = lambda: now[0]
     assert app.post("/p/vr-foraging/pause").status_code == 303
@@ -334,7 +450,7 @@ def test_pause_blocks_runs_not_report(tmp_path):
     stored = service.store.report("vr-foraging", datetime.date(2026, 12, 20))
     assert stored.sent_at is not None and stored.report["paused_since"] == paused_since.isoformat()
     assert {item["reason"] for item in stored.report["missing"]} == {"paused"}
-    # Resumed: the next night's run starts again.
+    # Resumed: the next pass starts again.
     assert app.post("/p/vr-foraging/resume").status_code == 303
     now[0] = at(21, 2, 0, tz=UTC)
     [run] = service.scheduler.tick(now[0])

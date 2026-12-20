@@ -13,7 +13,9 @@ from typing import Any
 
 UTC = datetime.UTC
 
-NIGHTLY, MANUAL, RETRY = "nightly", "manual", "retry"
+SCHEDULED, MANUAL, RETRY = "scheduled", "manual", "retry"
+NIGHTLY = "nightly"
+"""The trigger of the daily passes of earlier versions, still found in old state files."""
 RUNNING, FINISHED, SKIPPED, FAILED, STOPPED = "running", "finished", "skipped", "failed", "stopped"
 
 REPORTS_KEPT = datetime.timedelta(days=90)
@@ -69,6 +71,7 @@ CREATE TABLE IF NOT EXISTS reports (
     attempts INTEGER NOT NULL DEFAULT 0,
     last_attempt TEXT,
     error TEXT,
+    skipped TEXT,
     PRIMARY KEY (platform, day)
 );
 CREATE TABLE IF NOT EXISTS paused (
@@ -79,8 +82,11 @@ CREATE TABLE IF NOT EXISTS paused (
 
 _JSON_LISTS = ("failing_ids", "retry_ids")
 _JSON_DICTS = ("failure_reasons",)
-_ADDED_COLUMNS = {"failure_reasons": "TEXT NOT NULL DEFAULT '{}'"}
-"""Columns of ``runs`` added after the first release, added to an older state file when it is opened."""
+_ADDED_COLUMNS = {
+    "runs": {"failure_reasons": "TEXT NOT NULL DEFAULT '{}'"},
+    "reports": {"skipped": "TEXT"},
+}
+"""Columns added after the first release, by table, added to an older state file when it is opened."""
 
 
 def now() -> datetime.datetime:
@@ -162,10 +168,11 @@ class Store:
         self._write = threading.Lock()
         with self._connect() as db:
             db.executescript(_SCHEMA)
-            columns = {row["name"] for row in db.execute("PRAGMA table_info(runs)")}
-            for name, definition in _ADDED_COLUMNS.items():
-                if name not in columns:
-                    db.execute(f"ALTER TABLE runs ADD COLUMN {name} {definition}")
+            for table, added in _ADDED_COLUMNS.items():
+                columns = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
+                for name, definition in added.items():
+                    if name not in columns:
+                        db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -210,6 +217,10 @@ class Store:
         columns = ", ".join(f"{name} = ?" for name in fields)
         with self._write, self._connect() as db:
             db.execute(f"UPDATE runs SET {columns} WHERE id = ?", (*values, run_id))
+
+    def delete_run(self, run_id: int) -> None:
+        with self._write, self._connect() as db:
+            db.execute("DELETE FROM runs WHERE id = ?", (run_id,))
 
     def run(self, run_id: int, platform: str | None = None) -> Run | None:
         with self._connect() as db:
@@ -313,20 +324,23 @@ class Store:
         *,
         attempt_at: datetime.datetime | None = None,
         error: str | None = None,
+        skipped: str | None = None,
     ) -> None:
         """Stores the report of a day (its figures as JSON), and whether and when it was sent.
 
-        ``attempt_at`` counts a send attempt made then (``error`` is its scrubbed failure, None when it was sent). A
-        given ``report_json`` or ``sent_at`` replaces the stored one; None keeps it. Reports older than
-        ``REPORTS_KEPT`` are pruned.
+        ``attempt_at`` counts a send attempt made then (``error`` is its scrubbed failure, None when it was sent).
+        ``skipped`` says why the day was evaluated but nothing sent (``"no new problems"``). A given ``report_json``,
+        ``sent_at`` or ``skipped`` replaces the stored one; None keeps it. Reports older than ``REPORTS_KEPT`` are
+        pruned.
         """
         attempted = attempt_at is not None
         with self._write, self._connect() as db:
             db.execute(
-                "INSERT INTO reports (platform, day, report, sent_at, attempts, last_attempt, error) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?) "
+                "INSERT INTO reports (platform, day, report, sent_at, attempts, last_attempt, error, skipped) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT (platform, day) DO UPDATE SET "
                 "report = COALESCE(excluded.report, report), sent_at = COALESCE(excluded.sent_at, sent_at), "
+                "skipped = COALESCE(excluded.skipped, skipped), "
                 "attempts = attempts + excluded.attempts, "
                 "last_attempt = COALESCE(excluded.last_attempt, last_attempt), "
                 "error = CASE WHEN excluded.attempts > 0 THEN excluded.error ELSE error END",
@@ -338,6 +352,7 @@ class Store:
                     int(attempted),
                     _text(attempt_at),
                     error if attempted else None,
+                    skipped,
                 ),
             )
             db.execute(
@@ -352,13 +367,14 @@ class Store:
             ).fetchone()
         return None if row is None else StoredReport.from_row(row)
 
-    def previous_report(self, platform: str, before_day: datetime.date) -> "StoredReport | None":
-        """The newest stored report (with figures) of a day before ``before_day``."""
+    def previous_report(self, platform: str, before_day: datetime.date, *, sent: bool = False) -> "StoredReport | None":
+        """The newest stored report (with figures) of a day before ``before_day``; with ``sent``, the newest one that
+        was sent."""
+        query = "SELECT * FROM reports WHERE platform = ? AND day < ? AND report IS NOT NULL"
+        if sent:
+            query += " AND sent_at IS NOT NULL"
         with self._connect() as db:
-            row = db.execute(
-                "SELECT * FROM reports WHERE platform = ? AND day < ? AND report IS NOT NULL ORDER BY day DESC LIMIT 1",
-                (platform, before_day.isoformat()),
-            ).fetchone()
+            row = db.execute(query + " ORDER BY day DESC LIMIT 1", (platform, before_day.isoformat())).fetchone()
         return None if row is None else StoredReport.from_row(row)
 
     # Pause.
@@ -389,6 +405,8 @@ class StoredReport:
     attempts: int
     last_attempt: datetime.datetime | None
     error: str | None
+    skipped: str | None = None
+    """Why the day was evaluated and nothing sent (``"no new problems"``), or None."""
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> "StoredReport":
@@ -400,4 +418,5 @@ class StoredReport:
             attempts=row["attempts"],
             last_attempt=_time(row["last_attempt"]),
             error=row["error"],
+            skipped=row["skipped"],
         )

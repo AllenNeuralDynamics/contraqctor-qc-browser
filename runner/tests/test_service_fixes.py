@@ -152,7 +152,8 @@ def test_a_malformed_webhook_url_is_never_logged(tmp_path, monkeypatch, caplog):
     vrf = platform(tmp_path, notifications=Notifications("teams", "#qc", "TEST_TEAMS_WEBHOOK"))
     events = Events(store, {vrf.id: vrf})
     with caplog.at_level(logging.DEBUG):
-        assert events.send(vrf.id, notify.test_message(vrf), "test") is False
+        result = events.send(vrf.id, notify.test_message(vrf), "test")
+        assert not result and result.error == events.last(vrf.id)["error"]
     assert "TOPSECRET123" not in caplog.text and "hooks.example" not in caplog.text
     last = events.last(vrf.id)
     assert last["error"] == "The webhook URL in TEST_TEAMS_WEBHOOK is not a valid URL."
@@ -170,7 +171,8 @@ def test_any_error_of_a_channel_is_caught_without_its_text(tmp_path, caplog):
     vrf = platform(tmp_path)
     events = Events(store, {vrf.id: vrf}, {vrf.id: Leaky()})
     with caplog.at_level(logging.DEBUG):
-        assert events.send(vrf.id, Message("x"), "test") is False
+        result = events.send(vrf.id, Message("x"), "test")
+        assert not result and result.error == "Could not send (RuntimeError)."
     assert "LEAKED" not in caplog.text and "LEAKED" not in str(events.last(vrf.id))
 
 
@@ -255,13 +257,13 @@ def test_qc_runner_run_reads_a_retry_file(tmp_path, monkeypatch, capsys, caplog)
 
 
 def test_the_child_environment_has_no_webhook(tmp_path, monkeypatch):
-    monkeypatch.setenv("QC_RUNNER_VR_FORAGING_TEAMS_WEBHOOK", "https://hooks.example/secret")
+    monkeypatch.setenv("QC_RUNNER_TEAMS_WEBHOOK", "https://hooks.example/secret")
     monkeypatch.setenv("QC_RUNNER_OTHER_TEAMS_WEBHOOK", "https://hooks.example/other")
     monkeypatch.setenv("AWS_PROFILE", "kept")
     harness = Harness(tmp_path)
     harness.start(MANUAL)
     env = harness.popen.calls[0][1]["env"]
-    assert "QC_RUNNER_VR_FORAGING_TEAMS_WEBHOOK" not in env
+    assert "QC_RUNNER_TEAMS_WEBHOOK" not in env
     assert "QC_RUNNER_OTHER_TEAMS_WEBHOOK" not in env
     assert env["AWS_PROFILE"] == "kept" and env["PYTHONUNBUFFERED"] == "1"
 
