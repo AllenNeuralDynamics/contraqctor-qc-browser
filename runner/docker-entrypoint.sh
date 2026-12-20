@@ -4,12 +4,21 @@
 # For `run`, it fills in the default --pipeline, --session-table, --output and --mount that are not given (so
 # `docker run <image> run --dry-run --limit 3` works), and mounts s3://aind-open-data read-only at
 # /mnt/aind-open-data with Mountpoint, unless something is already mounted there (for example a bind mount of a
-# host-side mount). Other subcommands (`pipelines`, `--help`) run without a mount.
+# host-side mount). `run --help`/`-h` and other subcommands (`pipelines`) run as given, without a mount. qc-runner
+# rejects abbreviated options, so an option given as `--out` cannot be followed by the default `--output` here.
 set -euo pipefail
 
 MOUNT_POINT=/mnt/aind-open-data
 
-if [[ ${1:-} == run ]]; then
+is_help() {
+    local arg
+    for arg in "$@"; do
+        [[ $arg == -h || $arg == --help ]] && return 0
+    done
+    return 1
+}
+
+if [[ ${1:-} == run ]] && ! is_help "$@"; then
     args=("$@")
     has() {
         local arg

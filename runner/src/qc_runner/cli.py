@@ -49,11 +49,13 @@ def _positive(value: str) -> int:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="qc-runner", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+        prog="qc-runner", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False
     )
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("pipelines", help="list the installed QC pipelines")
-    run = commands.add_parser("run", help="run a pipeline's QC on the sessions that have none yet")
+    # No abbreviated options: the image's entrypoint fills in the options it does not see in full, so `--out x` would
+    # otherwise be followed by the default --output and argparse would keep the default.
+    commands.add_parser("pipelines", help="list the installed QC pipelines", allow_abbrev=False)
+    run = commands.add_parser("run", help="run a pipeline's QC on the sessions that have none yet", allow_abbrev=False)
     run.add_argument("--pipeline", required=True, help="entry point name of the pipeline to run")
     run.add_argument("--session-table", required=True, help="URL or path of the session table (Parquet)")
     run.add_argument("--output", required=True, help="output root (s3:// URL or path); the cache is <output>/cache")

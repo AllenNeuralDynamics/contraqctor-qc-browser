@@ -287,3 +287,17 @@ def test_retry_of_a_session_without_a_mount_is_warned(table, out, tmp_path, capl
 
     warnings = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
     assert any("s2" in line and "mount" in line for line in warnings)
+
+
+@pytest.mark.parametrize("abbreviated", ["--out", "--sess", "--pipe"])
+def test_abbreviated_options_are_rejected(table, out, raw, abbreviated):
+    full = {"--out": "--output", "--sess": "--session-table", "--pipe": "--pipeline"}[abbreviated]
+    options = {"--pipeline": "writes", "--session-table": str(table), "--output": str(out)}
+    argv = ["run", "--mount", f"s3://aind-open-data/={raw}", "--dry-run"]
+    for option, value in options.items():
+        argv += [abbreviated if option == full else option, value]
+
+    with pytest.raises(SystemExit) as exc:
+        main(argv)
+
+    assert exc.value.code != 0

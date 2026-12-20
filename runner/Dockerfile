@@ -6,7 +6,7 @@
 # Build stage: git is needed here only, to fetch the git dependencies of uv.lock.
 FROM python:3.12-slim AS build
 
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.14.0 /uv /usr/local/bin/uv
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git \
@@ -26,6 +26,7 @@ RUN uv sync --frozen --no-dev --no-editable
 # Final stage: the virtual environment, Mountpoint and the libraries opencv needs; no git, no uv.
 FROM python:3.12-slim
 
+ARG MOUNTPOINT_VERSION=1.26.0
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl fuse3 libgl1 libglib2.0-0 \
     && case "$(dpkg --print-architecture)" in \
@@ -33,7 +34,7 @@ RUN apt-get update \
          arm64) arch=arm64 ;; \
          *) echo "unsupported architecture $(dpkg --print-architecture)" >&2; exit 1 ;; \
        esac \
-    && curl -fsSL -o /tmp/mount-s3.deb "https://s3.amazonaws.com/mountpoint-s3-release/latest/${arch}/mount-s3.deb" \
+    && curl -fsSL -o /tmp/mount-s3.deb "https://s3.amazonaws.com/mountpoint-s3-release/${MOUNTPOINT_VERSION}/${arch}/mount-s3-${MOUNTPOINT_VERSION}-${arch}.deb" \
     && apt-get install -y --no-install-recommends /tmp/mount-s3.deb \
     && rm /tmp/mount-s3.deb \
     && apt-get purge -y curl \
