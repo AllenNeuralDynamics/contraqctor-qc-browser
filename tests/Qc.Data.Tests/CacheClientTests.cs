@@ -85,11 +85,25 @@ public class CacheClientTests
     [Fact]
     public async Task LoadReportsOtherHttpFailuresWithTheUrl()
     {
-        var http = new FakeHandler().Respond(ManifestUrl, "denied", HttpStatusCode.Forbidden);
+        var http = new FakeHandler().Respond(ManifestUrl, "oops", HttpStatusCode.InternalServerError);
         var client = new CacheClient(new HttpClient(http), new FakeEngine(), new Uri(Root));
 
         var error = await Assert.ThrowsAsync<HttpRequestException>(() => client.LoadAsync());
         Assert.Contains(ManifestUrl, error.Message);
+        Assert.Equal(HttpStatusCode.InternalServerError, error.StatusCode);
+    }
+
+    [Fact]
+    public async Task LoadExplainsThatS3Answers403ForAMissingManifest()
+    {
+        var http = new FakeHandler().Respond(ManifestUrl, "denied", HttpStatusCode.Forbidden);
+        var client = new CacheClient(new HttpClient(http), new FakeEngine(), new Uri(Root));
+
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() => client.LoadAsync());
+        Assert.Equal(HttpStatusCode.Forbidden, error.StatusCode);
+        Assert.Contains(ManifestUrl, error.Message);
+        Assert.Contains("S3 answers 403 for a missing object when listing is not allowed", error.Message);
+        Assert.Contains("the cache may not exist yet, or access is denied", error.Message);
     }
 
     [Fact]

@@ -29,7 +29,7 @@ public class CacheSqlTests
         Assert.Equal(
             "CREATE OR REPLACE VIEW sessions AS SELECT * FROM read_parquet(["
             + "'https://data.example.org/qc/cache/sessions/a.parquet', 'https://data.example.org/qc/cache/sessions/b.parquet'"
-            + "]) QUALIFY row_number() OVER (PARTITION BY session_id ORDER BY created DESC) = 1;\n"
+            + "]) QUALIFY row_number() OVER (PARTITION BY session_id ORDER BY created DESC, run_id DESC) = 1;\n"
             + "CREATE OR REPLACE VIEW results AS SELECT * EXCLUDE (filename) FROM read_parquet(["
             + "'https://data.example.org/qc/cache/results/a.parquet'"
             + "], filename = true) WHERE run_id IN (SELECT run_id FROM sessions)"
@@ -39,6 +39,15 @@ public class CacheSqlTests
             + "], filename = true) WHERE run_id IN (SELECT run_id FROM sessions)"
             + " QUALIFY dense_rank() OVER (PARTITION BY run_id ORDER BY filename) = 1;",
             sql);
+    }
+
+    [Fact]
+    public void LatestViewsBreaksTiesOnCreatedByRunId()
+    {
+        // two runs of a session created at the same instant: the greater run_id wins, every time
+        var sql = CacheSql.LatestViews(ManifestWith(["sessions/a.parquet"]), CacheRoot);
+
+        Assert.Contains("PARTITION BY session_id ORDER BY created DESC, run_id DESC", sql);
     }
 
     [Fact]

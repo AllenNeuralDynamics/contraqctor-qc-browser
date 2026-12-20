@@ -47,7 +47,8 @@ public static class CacheSql
     /// <c>metrics</c> views over the parts of <paramref name="manifest"/>.
     /// </summary>
     /// <remarks>
-    /// <c>sessions</c> keeps, per <c>session_id</c>, the row with the greatest <c>created</c>.
+    /// <c>sessions</c> keeps, per <c>session_id</c>, the row with the greatest <c>created</c> (ties go to
+    /// the greatest <c>run_id</c>, so the choice is the same every time).
     /// <c>results</c> and <c>metrics</c> keep the rows whose <c>run_id</c> is in <c>sessions</c>, and
     /// of a run listed in several parts (the same folder appended twice) only the rows of the first
     /// part by name, so nothing is counted twice. A table without parts is an empty view with the
@@ -66,7 +67,7 @@ public static class CacheSql
         sql.Append("CREATE OR REPLACE VIEW sessions AS ");
         sql.Append(Empty("sessions")
             ? EmptyTable("sessions")
-            : $"SELECT * FROM read_parquet([{Parts("sessions")}]) QUALIFY row_number() OVER (PARTITION BY session_id ORDER BY created DESC) = 1");
+            : $"SELECT * FROM read_parquet([{Parts("sessions")}]) QUALIFY row_number() OVER (PARTITION BY session_id ORDER BY created DESC, run_id DESC) = 1");
         sql.Append(";\n");
         foreach (var table in new[] { "results", "metrics" })
         {

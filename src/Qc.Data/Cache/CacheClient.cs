@@ -42,7 +42,10 @@ public sealed class CacheClient
     /// Calling it again reloads the cache.
     /// </summary>
     /// <returns>The manifest, or null when there is no cache yet (<c>manifest.json</c> answers 404).</returns>
-    /// <exception cref="HttpRequestException">The manifest could not be read (other than 404).</exception>
+    /// <exception cref="HttpRequestException">
+    /// The manifest could not be read (other than 404). For 403 the message says that S3 answers 403 for a
+    /// missing object when listing is not allowed, so the cache may not exist yet, or access is denied.
+    /// </exception>
     /// <exception cref="InvalidDataException">The manifest has an unsupported format version.</exception>
     /// <exception cref="System.Text.Json.JsonException">The manifest is malformed.</exception>
     /// <exception cref="QueryEngineException">The engine could not read the parts (for example a listed part is missing).</exception>
@@ -137,6 +140,12 @@ public sealed class CacheClient
         var uri = ManifestUri;
         using var response = await http.GetAsync(uri, ct);
         if (response.StatusCode == HttpStatusCode.NotFound) return null;
+        if (response.StatusCode == HttpStatusCode.Forbidden)
+        {
+            throw new HttpRequestException(
+                $"Could not read {uri}: 403 Forbidden. S3 answers 403 for a missing object when listing is not allowed,"
+                + " so the cache may not exist yet, or access is denied.", null, response.StatusCode);
+        }
         if (!response.IsSuccessStatusCode)
         {
             throw new HttpRequestException(
