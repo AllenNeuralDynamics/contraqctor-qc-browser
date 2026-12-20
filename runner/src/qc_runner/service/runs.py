@@ -67,7 +67,35 @@ def lock_holder(platform: Platform, stale_after: datetime.timedelta = LOCK_STALE
     return content if now() - heartbeat < stale_after else None
 
 
-_MESSAGE = re.compile(r" (?:INFO|WARNING|ERROR|CRITICAL|DEBUG) qc_runner\.cli: (.*)$")
+def running_qc_runner(pid: int | None) -> bool:
+    """Whether ``pid`` is a live ``qc-runner run`` process; only answerable on Linux (``/proc``), else False."""
+    if not pid:
+        return False
+    try:
+        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return False
+    return b"qc_runner.cli" in cmdline and b"run" in cmdline.split(b"\0")
+
+
+def left_running_note(pid: int | None) -> str:
+    """The note of a run a previous service left going.
+
+    Its process is not killed: killing a pass mid-batch leaves the S3 run lock held (until its heartbeat is
+    ``--lock-stale-after`` old, 6 hours) and loses the batch, while a pass left alone finishes, appends to the cache and
+    releases the lock. A container restart has already ended it anyway.
+    """
+    if running_qc_runner(pid):
+        return (
+            f"The service restarted while this run was going. Its qc-runner process (pid {pid}) was left to finish: "
+            "it holds the run lock until it ends, and its results reach the cache but are not followed here."
+        )
+    return "The service stopped while the run was going."
+
+
+_MESSAGE = re.compile(r" (?:INFO|WARNING|ERROR|CRITICAL|DEBUG) qc_runner(?:\.[\w.]+)?: (.*)$")
+"""A log line of any ``qc_runner`` logger (the lock messages come from ``qc_runner.lock``, the rest from
+``qc_runner.cli``)."""
 _PENDING = re.compile(r"^(\d+) sessions pending \(.*\); processing (\d+)\.$")
 _DRY_PENDING = re.compile(r"^(\d+) sessions pending; listing (\d+)\.$")
 _SESSION = re.compile(r"^(\S+) (passed|failed|warning|error) passed=")
@@ -137,7 +165,9 @@ class LogParser:
 
 @dataclass
 class _Active:
-    run_id: int
+    """A run of a platform; ``run_id`` is None while :meth:`RunManager.start` checks the lock."""
+
+    run_id: int | None
     parser: LogParser
     process: Any = None
 
@@ -193,12 +223,12 @@ class RunManager:
     def active(self, platform_id: str) -> Run | None:
         with self._lock:
             active = self._active.get(platform_id)
-        return None if active is None else self.store.run(active.run_id)
+        return None if active is None or active.run_id is None else self.store.run(active.run_id)
 
     def progress(self, platform_id: str) -> dict[str, Any] | None:
         with self._lock:
             active = self._active.get(platform_id)
-        if active is None:
+        if active is None or active.run_id is None:
             return None
         parser = active.parser
         return {"run_id": active.run_id, "done": parser.done, "planned": parser.planned, "pending": parser.pending}
@@ -216,9 +246,10 @@ class RunManager:
     # Starting a run.
 
     def command(
-        self, platform: Platform, *, retry_ids: Sequence[str] = (), session_table: str | None = None
+        self, platform: Platform, *, retry_file: str | None = None, session_table: str | None = None
     ) -> list[str]:
-        """The ``qc-runner run`` command line of a run."""
+        """The ``qc-runner run`` command line of a run. The ids to re-run go in ``retry_file``, never on the command
+        line, which has a length limit (32k characters on Windows)."""
         command = [self.python, "-m", "qc_runner.cli", "run", "--pipeline", platform.pipeline]
         command += ["--session-table", session_table or platform.session_table, "--output", platform.output]
         for prefix, folder in platform.mounts.items():
@@ -226,8 +257,8 @@ class RunManager:
         if self.platforms_path is not None:
             command += ["--platforms", str(self.platforms_path)]
         command += ["--platform", platform.id, *platform.run_args]
-        if retry_ids:
-            command += ["--retry", *retry_ids]
+        if retry_file:
+            command += ["--retry-file", retry_file]
         if self.dry_run:
             command.append("--dry-run")
         return command
@@ -243,11 +274,18 @@ class RunManager:
             NothingToRetry: For a retry run when the last run left nothing to retry.
         """
         platform = self.platforms[platform_id]
+        # Only the check-and-set is under the lock; the lock read (S3) and the notifications (Teams) are not, so
+        # progress() and active() never wait on them. The reserved slot (run_id None) keeps a second start out.
         with self._lock:
-            if platform_id in self._active:
-                if trigger != NIGHTLY:
-                    raise Busy("A run is going.")
-                return self._not_started(platform, trigger, SKIPPED, SKIPPED_NOTE)
+            busy = platform_id in self._active
+            if not busy:
+                slot = _Active(None, LogParser())
+                self._active[platform_id] = slot
+        if busy:
+            if trigger != NIGHTLY:
+                raise Busy("A run is going.")
+            return self._not_started(platform, trigger, SKIPPED, SKIPPED_NOTE)
+        try:
             if trigger == RETRY:
                 retry_ids = self.retry_ids(platform_id)
                 if not retry_ids:
@@ -257,19 +295,31 @@ class RunManager:
             try:
                 holder = self.lock_check(platform)
             except Exception as error:
-                note = f"Could not read the run lock in {platform.cache}: {type(error).__name__}: {error}"
-                return self._not_started(platform, trigger, FAILED, note)
-            if holder is not None:
-                return self._not_started(platform, trigger, SKIPPED, SKIPPED_NOTE)
-            run = self.store.create_run(platform_id, trigger, dry_run=self.dry_run, retry_ids=retry_ids)
-            self._active[platform_id] = _Active(run.id, LogParser())
-            thread = threading.Thread(
-                target=self._execute, args=(platform, run, retry_ids), daemon=True, name=f"run-{run.id}"
-            )
+                holder, note = None, f"Could not read the run lock in {platform.cache}: {type(error).__name__}: {error}"
+            else:
+                note = SKIPPED_NOTE if holder is not None else None
+            if note is None:
+                run = self.store.create_run(platform_id, trigger, dry_run=self.dry_run, retry_ids=retry_ids)
+        except BaseException:
+            self._release(platform_id, slot)
+            raise
+        if note is not None:
+            self._release(platform_id, slot)
+            return self._not_started(platform, trigger, SKIPPED if holder is not None else FAILED, note)
+        thread = threading.Thread(
+            target=self._execute, args=(platform, run, retry_ids), daemon=True, name=f"run-{run.id}"
+        )
+        with self._lock:
+            slot.run_id = run.id
             self._threads[run.id] = thread
         logger.info("Started run %d of %s (%s).", run.id, platform_id, trigger)
         thread.start()
         return run
+
+    def _release(self, platform_id: str, slot: _Active) -> None:
+        with self._lock:
+            if self._active.get(platform_id) is slot:
+                del self._active[platform_id]
 
     def _not_started(self, platform: Platform, trigger: str, status: str, note: str) -> Run:
         run = self.store.create_run(platform.id, trigger, status=status, ended=now(), note=note, dry_run=self.dry_run)
@@ -280,6 +330,21 @@ class RunManager:
             notify.could_not_start_message(platform, run, note, self.link(platform.id, run.id)),
         )
         return run
+
+    def _retry_file(self, run_id: int, ids: Sequence[str]) -> str | None:
+        """Writes the ids to re-run, one per line, for ``qc-runner run --retry-file``."""
+        if not ids:
+            return None
+        path = self.data_dir / "retry" / f"run-{run_id}.ids"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(f"{session_id}\n" for session_id in ids), encoding="utf-8")
+        return str(path)
+
+    def _environment(self) -> dict[str, str]:
+        """The child's environment: the service's, without any webhook secret."""
+        secrets = {p.notifications.webhook_env for p in self.platforms.values() if p.notifications.webhook_env}
+        env = {name: value for name, value in os.environ.items() if name not in secrets}
+        return {**env, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
 
     def _retry_table(self, platform: Platform, run_id: int, ids: Iterable[str]) -> str | None:
         """Writes a session table of just the sessions to retry, so the retry run takes on only those."""
@@ -309,8 +374,10 @@ class RunManager:
         return str(path)
 
     def _execute(self, platform: Platform, run: Run, retry_ids: list[str]) -> None:
-        active = self._active[platform.id]
+        with self._lock:
+            active = self._active[platform.id]
         parser = active.parser
+        process = None
         tail: collections.deque[str] = collections.deque(maxlen=TAIL_LINES)
         code: int | None = None
         failure: str | None = None
@@ -318,8 +385,8 @@ class RunManager:
         try:
             log_path.parent.mkdir(parents=True, exist_ok=True)
             table = self._retry_table(platform, run.id, retry_ids) if run.trigger == RETRY else None
-            command = self.command(platform, retry_ids=retry_ids, session_table=table)
-            env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
+            command = self.command(platform, retry_file=self._retry_file(run.id, retry_ids), session_table=table)
+            env = self._environment()
             process = self.popen(
                 command,
                 stdout=subprocess.PIPE,
@@ -336,6 +403,8 @@ class RunManager:
             last_write = 0.0
             with open(log_path, "w", encoding="utf-8") as log:
                 log.write(" ".join(command) + "\n")
+                if retry_ids:
+                    log.write(f"({len(retry_ids)} sessions to re-run, listed in the --retry-file)\n")
                 for line in process.stdout:
                     log.write(line)
                     log.flush()
@@ -347,10 +416,24 @@ class RunManager:
             code = process.wait()
         except Exception as error:
             logger.exception("Run %d of %s failed to run.", run.id, platform.id)
-            failure = f"The run could not start: {type(error).__name__}: {error}"
+            started = process is not None
+            if started:
+                self._kill(process)
+            what = "was stopped" if started else "could not start"
+            failure = f"The run {what}: {type(error).__name__}: {error}"
             tail.append(failure)
         finally:
             self._finish(platform, run, parser, code, failure, list(tail))
+
+    @staticmethod
+    def _kill(process: Any) -> None:
+        """Kills a child whose output can no longer be followed, so it does not run on untracked."""
+        try:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=30)
+        except Exception:
+            logger.exception("Could not kill the run's process %s.", getattr(process, "pid", "?"))
 
     def _finish(
         self, platform: Platform, run: Run, parser: LogParser, code: int | None, failure: str | None, tail: list[str]

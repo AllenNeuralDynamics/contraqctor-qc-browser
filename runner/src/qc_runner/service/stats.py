@@ -15,6 +15,7 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.parquet as pq
 from contraqctor.qc.results import read_manifest
+from packaging.version import InvalidVersion, Version
 
 from qc_runner.discover import SessionRow, _as_path, _newest_per_session, local_session_path
 from qc_runner.platforms import UNKNOWN, Platform, filter_supported, minor_of
@@ -25,6 +26,8 @@ UTC = datetime.UTC
 CACHE_COLUMNS = ("session_id", "created", "contraqctor_version", "contract_version", "rig_name", "failed", "error")
 
 NEW, RUNNER_ERROR, QUEUED = "New", "Runner error, retry", "Queued for re-run"
+ERROR_RETRY = datetime.timedelta(minutes=1)
+"""How long a failed load is shown before the next try."""
 
 
 @dataclass(frozen=True)
@@ -161,7 +164,16 @@ class Snapshots:
         self._lock = threading.Lock()
 
     def _stale(self, snapshot: Snapshot | None) -> bool:
-        return snapshot is None or snapshot.stale or datetime.datetime.now(UTC) - snapshot.loaded >= self.ttl
+        if snapshot is None:
+            return True
+        if snapshot.error is not None:
+            # A failed load is kept, with its time, and retried after ERROR_RETRY rather than on every request.
+            return self._age(snapshot) >= min(self.ttl, ERROR_RETRY)
+        return snapshot.stale or self._age(snapshot) >= self.ttl
+
+    @staticmethod
+    def _age(snapshot: Snapshot) -> datetime.timedelta:
+        return datetime.datetime.now(UTC) - snapshot.loaded
 
     def _load(self, platform_id: str) -> None:
         platform = self.platforms[platform_id]
@@ -171,8 +183,11 @@ class Snapshots:
                 self._snapshots[platform_id] = snapshot
             if self.on_load is not None:
                 self.on_load(platform, snapshot)
-        except Exception:
+        except Exception as error:
             logger.exception("Could not load the snapshot of %s.", platform_id)
+            failed = Snapshot([], {}, datetime.datetime.now(UTC), f"Could not read the sessions: {error}")
+            with self._lock:
+                self._snapshots[platform_id] = failed
         finally:
             with self._lock:
                 self._loading.pop(platform_id, None)
@@ -364,16 +379,31 @@ class OlderRunner:
         return {"sessions": len(self.session_ids), "versions": self.versions}
 
 
+def _older(cached: str | None, current: Version) -> bool:
+    """Whether a cached contraqctor version is older than the running one; an unparsable one counts as older."""
+    try:
+        return Version(str(cached)) < current
+    except InvalidVersion:
+        return True
+
+
 def older_runner(platform: Platform, snapshot: Snapshot, contraqctor_version: str | None) -> OlderRunner:
-    """The supported sessions of the table whose cached ``contraqctor_version`` is not ``contraqctor_version``."""
+    """The supported sessions of the table whose cached ``contraqctor_version`` is older than ``contraqctor_version``.
+
+    Newer ones (QC'd before the runner was rolled back) are not flagged: re-running them would not bring them up to
+    date."""
     ids: list[str] = []
     versions: dict[str, int] = {}
-    if contraqctor_version is None:
+    try:
+        current = Version(contraqctor_version) if contraqctor_version is not None else None
+    except InvalidVersion:
+        current = None
+    if current is None:
         return OlderRunner(ids, versions)
     rows = filter_supported(platform, snapshot.rows)[0] if platform.version_column else snapshot.rows
     for row in sorted(rows, key=_newest_first, reverse=True):
         cached = snapshot.cache.get(row.session_id)
-        if cached is None or cached.contraqctor_version == contraqctor_version:
+        if cached is None or not _older(cached.contraqctor_version, current):
             continue
         ids.append(row.session_id)
         name = cached.contraqctor_version or "unknown"

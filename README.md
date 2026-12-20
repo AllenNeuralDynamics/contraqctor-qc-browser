@@ -55,7 +55,7 @@ stays out of the cache and is tried again on the next pass. After each append th
 more than `--compact-parts` parts. The exit code is non-zero only for a runner failure (an output it cannot write,
 5 runner errors in a row, or runner errors with no session processed in the whole pass), so a scheduler can alert on
 it. Sessions that failed QC still exit 0. At the end of a pass, the sessions that timed out or hit runner errors are
-logged as a `--retry ...` line.
+logged as a `--retry ...` line. `--retry-file <path>` reads more ids to re-run, one per line.
 
 Before it starts, a pass writes and deletes a probe object under `<output>/cache/` (and exits 1 if it cannot), then
 takes the run lock `<output>/cache/runner.lock`, a small JSON file with the host, pid, start time and heartbeat time of
@@ -183,7 +183,9 @@ the S3 run lock is held. The state (runs, notification settings, the re-run queu
 The same data is served as JSON under `/api/` (see `/api/docs`).
 
 **It has no login, so it must only be reachable from the internal network.** It binds to `127.0.0.1` unless `--host`
-says otherwise. Every POST must come from the same origin and carry the page's form token.
+says otherwise. It answers only to the host names `127.0.0.1`, `localhost`, the `--public-url` host and any
+`--allowed-host`, which protects against DNS rebinding. Its pages cannot be framed. Every POST must come from the same
+origin and carry the page's form token.
 
 ```
 cd runner

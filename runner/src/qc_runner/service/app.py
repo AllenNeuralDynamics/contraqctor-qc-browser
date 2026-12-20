@@ -18,7 +18,7 @@ from urllib.parse import urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -27,7 +27,7 @@ from qc_runner.service import notify, views
 from qc_runner.service.events import Events
 from qc_runner.service.notify import Notifier
 from qc_runner.service.pins import Pins, runner_pins
-from qc_runner.service.runs import Busy, NothingToRetry, RunManager, Scheduler, lock_holder
+from qc_runner.service.runs import Busy, NothingToRetry, RunManager, Scheduler, left_running_note, lock_holder
 from qc_runner.service.stats import (
     Snapshot,
     Snapshots,
@@ -37,7 +37,7 @@ from qc_runner.service.stats import (
     unsupported_versions,
     version_buckets,
 )
-from qc_runner.service.store import EVENTS, MANUAL, RETRY, Store
+from qc_runner.service.store import EVENTS, MANUAL, RETRY, RUNNING, STOPPED, Store, now
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +71,16 @@ class Settings:
     stats_ttl: datetime.timedelta = datetime.timedelta(minutes=5)
     public_url: str | None = None
     browser_url: str = DEFAULT_BROWSER_URL
+    allowed_hosts: tuple[str, ...] = ()
+    """Host names the service answers to, besides 127.0.0.1, localhost, ::1 and the ``public_url`` host."""
+
+    def trusted_hosts(self) -> set[str]:
+        hosts = {"127.0.0.1", "localhost", "::1", *(host.lower() for host in self.allowed_hosts)}
+        if self.public_url:
+            name = urlsplit(self.public_url).hostname
+            if name:
+                hosts.add(name.lower())
+        return hosts
 
 
 class Service:
@@ -92,9 +102,10 @@ class Service:
         self.platforms = platforms if platforms is not None else load_platforms(self.platforms_path)
         self.clock = views.Clock(ZoneInfo(settings.timezone) if settings.timezone else None)
         self.store = Store(Path(settings.data_dir) / "state.sqlite")
-        stopped = self.store.stop_running("The service stopped while the run was going.")
-        if stopped:
-            logger.warning("Marked %d runs left going by a previous service as stopped.", stopped)
+        for run in self.store.runs_with_status(RUNNING):
+            note = left_running_note(run.pid)
+            self.store.update_run(run.id, status=STOPPED, ended=now(), note=note)
+            logger.warning("Run %d of %s was left going by a previous service: %s", run.id, run.platform, note)
         self.events = Events(self.store, self.platforms, notifiers)
         self.snapshots = Snapshots(self.platforms, settings.stats_ttl, loader, self._on_snapshot)
         extra = {"popen": popen} if popen is not None else {}
@@ -160,13 +171,14 @@ class Service:
             for version, count in versions.items()
             if version not in self.store.notified_versions(platform.id)
         }
-        if new:
+        # A version counts as notified only once a message about it was sent: while the event is off, the channel
+        # is not configured or Teams fails, it is tried again at the next load.
+        if new and self.events.emit(
+            platform.id,
+            "unsupported_version",
+            notify.unsupported_version_message(platform, new, self.link(platform.id)),
+        ):
             self.store.add_notified_versions(platform.id, new)
-            self.events.emit(
-                platform.id,
-                "unsupported_version",
-                notify.unsupported_version_message(platform, new, self.link(platform.id)),
-            )
 
     # The data of the pages and of the API.
 
@@ -244,6 +256,16 @@ class Service:
         }
 
 
+def _hostname(value: str | None) -> str | None:
+    """The host name of a ``Host`` header or a URL's netloc (``[::1]:8080`` gives ``::1``)."""
+    if not value:
+        return None
+    try:
+        return urlsplit(f"//{value}").hostname
+    except ValueError:
+        return None
+
+
 def _same_origin(request: Request) -> bool:
     host = request.headers.get("host")
     source = request.headers.get("origin") or request.headers.get("referer")
@@ -268,6 +290,20 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
 
     app = FastAPI(title="contraqctor runner", lifespan=lifespan, docs_url="/api/docs", redoc_url=None)
     app.state.service = service
+    trusted = settings.trusted_hosts()
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        # A request for a host name we do not answer to is refused, so a page on another site whose name was
+        # pointed at this address (DNS rebinding) cannot read or drive it.
+        if _hostname(request.headers.get("host")) not in trusted:
+            return PlainTextResponse("Unknown host. Add it with --allowed-host or --public-url.", status_code=400)
+        response = await call_next(request)
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
     env = templates.env
@@ -363,7 +399,7 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
             run=run,
             log=log,
             progress=service.manager.progress(platform_id),
-            command=service.manager.command(platform, retry_ids=run.retry_ids),
+            command=service.manager.command(platform),
         )
 
     # Actions.

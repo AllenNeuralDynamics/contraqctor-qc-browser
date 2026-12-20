@@ -103,6 +103,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--limit", type=int, help="process at most this many sessions (newest first)")
     run.add_argument("--retry", nargs="+", action="extend", default=[], metavar="ID", help="session_id to re-run")
+    run.add_argument(
+        "--retry-file", metavar="PATH", help="file of session_ids to re-run, one per line (added to --retry)"
+    )
     run.add_argument("--batch-size", type=_positive, default=10, help="sessions per cache append (default 10)")
     run.add_argument(
         "--session-timeout", type=_positive_float, default=1800.0, help="seconds one session may run (default 1800)"
@@ -264,7 +267,25 @@ def _selection(
     return selected
 
 
+def _read_retry_file(args: argparse.Namespace) -> int | None:
+    """Adds the ids of ``--retry-file`` to ``--retry``; returns an exit code if the file cannot be read."""
+    if not args.retry_file:
+        return None
+    try:
+        text = Path(args.retry_file).read_text(encoding="utf-8")
+    except OSError as error:
+        print(f"Could not read the --retry-file {args.retry_file}: {error}", file=sys.stderr)
+        return RUNNER_FAILED
+    ids = [line.strip() for line in text.splitlines() if line.strip()]
+    logger.info("Read %d session ids to re-run from %s.", len(ids), args.retry_file)
+    args.retry = list(dict.fromkeys([*args.retry, *ids]))
+    return None
+
+
 def _run(args: argparse.Namespace) -> int:
+    failed = _read_retry_file(args)
+    if failed is not None:
+        return failed
     pipeline = _select(args.pipeline)
     if isinstance(pipeline, int):
         return pipeline

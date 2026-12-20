@@ -33,6 +33,13 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--public-url", help="base URL of this service, for the links in notifications")
     parser.add_argument("--browser-url", help="URL of the QC browser, linked from the header")
+    parser.add_argument(
+        "--allowed-host",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="a host name the service answers to (repeatable); 127.0.0.1, localhost and the --public-url host always",
+    )
     return parser
 
 
@@ -59,6 +66,7 @@ def main(argv: list[str] | None = None) -> int:
         stats_ttl=datetime.timedelta(minutes=args.stats_ttl),
         public_url=args.public_url,
         browser_url=args.browser_url or DEFAULT_BROWSER_URL,
+        allowed_hosts=tuple(args.allowed_host),
     )
     try:
         app = create_app(settings)

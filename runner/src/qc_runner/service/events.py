@@ -30,6 +30,12 @@ class Events:
             logger.warning("Could not send the %s notification of %s: %s", event, platform_id, error)
             self._record(platform_id, event, str(error))
             return False
+        except Exception as error:
+            # An unexpected error's text could hold the channel's secret: log and keep its type only.
+            reason = f"Could not send ({type(error).__name__})."
+            logger.warning("Could not send the %s notification of %s: %s", event, platform_id, reason)
+            self._record(platform_id, event, reason)
+            return False
         logger.info("Sent the %s notification of %s.", event, platform_id)
         self._record(platform_id, event, None)
         return True

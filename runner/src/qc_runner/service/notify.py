@@ -133,14 +133,23 @@ class TeamsNotifier(Notifier):
         if not url:
             raise NotifyError(f"Teams is not configured: {self.missing}.")
         data = json.dumps(adaptive_card(message)).encode()
-        request = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"}, method="POST")
+        # Everything that sees the URL is in the try, and no error is chained (``from None``): a traceback of a
+        # malformed URL would print it.
         try:
+            request = urllib.request.Request(
+                url, data=data, headers={"Content-Type": "application/json"}, method="POST"
+            )
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 status = response.status
         except urllib.error.HTTPError as error:
             raise NotifyError(f"Teams answered HTTP {error.code} {self._scrub(str(error.reason))}") from None
+        except urllib.error.URLError as error:
+            raise NotifyError(f"Could not reach Teams: {self._scrub(str(error.reason))}") from None
+        except ValueError:
+            raise NotifyError(f"The webhook URL in {self.url_env} is not a valid URL.") from None
         except Exception as error:
-            raise NotifyError(f"Could not post to Teams: {type(error).__name__}: {self._scrub(str(error))}") from None
+            # Other errors may quote the URL in pieces the scrub cannot find: give the type only.
+            raise NotifyError(f"Could not post to Teams ({type(error).__name__}).") from None
         if not 200 <= status < 300:
             raise NotifyError(f"Teams answered HTTP {status}")
 

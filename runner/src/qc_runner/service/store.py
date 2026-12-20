@@ -210,14 +210,10 @@ class Store:
             row = db.execute(query + " ORDER BY id DESC LIMIT 1", (platform,)).fetchone()
         return None if row is None else Run.from_row(row)
 
-    def stop_running(self, note: str) -> int:
-        """Marks the runs left ``running`` (by a service that stopped) as stopped; returns how many."""
-        with self._write, self._connect() as db:
-            cursor = db.execute(
-                "UPDATE runs SET status = ?, note = ?, ended = ? WHERE status = ?",
-                (STOPPED, note, _text(now()), RUNNING),
-            )
-            return cursor.rowcount
+    def runs_with_status(self, status: str) -> list[Run]:
+        with self._connect() as db:
+            rows = db.execute("SELECT * FROM runs WHERE status = ? ORDER BY id", (status,)).fetchall()
+        return [Run.from_row(row) for row in rows]
 
     # Settings.
 

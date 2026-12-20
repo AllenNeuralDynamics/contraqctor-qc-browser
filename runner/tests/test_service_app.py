@@ -40,7 +40,7 @@ class App:
         self.notifier = FakeNotifier()
         self.popen = popen or FakePopen(RUN_OUTPUT)
         self.app = create_app(
-            Settings(data_dir=tmp_path / "data", scheduler=scheduler, timezone="UTC"),
+            Settings(data_dir=tmp_path / "data", scheduler=scheduler, timezone="UTC", allowed_hosts=("testserver",)),
             platforms={self.platform.id: self.platform},
             loader=loader or (lambda p: snapshot(self.data["rows"], self.data["cache"])),
             popen=self.popen,

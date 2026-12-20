@@ -103,8 +103,9 @@ def test_run_now_starts_qc_runner_run_with_the_platform_args(tmp_path):
         "--session-table", str(tmp_path / "session.parquet"), "--output", str(tmp_path / "out"),
         "--mount", f"s3://aind-open-data/={tmp_path / 'raw'}",
         "--platforms", str(tmp_path / "platforms.yaml"), "--platform", "vr-foraging",
-        "--max-runtime", "20", "--retry", "q1", "q2",
+        "--max-runtime", "20", "--retry-file", str(tmp_path / "data" / "retry" / "run-1.ids"),
     ]  # fmt: skip
+    assert (tmp_path / "data" / "retry" / "run-1.ids").read_text() == "q1\nq2\n"
     assert kwargs["stderr"] is not None and kwargs["text"] is True
     assert run.status == FINISHED and run.trigger == MANUAL
     assert (run.sessions_processed, run.problems, run.runner_errors) == (3, 2, 1)
@@ -112,7 +113,9 @@ def test_run_now_starts_qc_runner_run_with_the_platform_args(tmp_path):
     assert run.retry_ids == ["q1", "q2"]
     assert run.exit_code == 0 and run.pid == 4242
     assert "To run them again" in run.log_tail
-    assert (tmp_path / "data" / "logs" / f"run-{run.id}.log").read_text(encoding="utf-8").startswith("python -m")
+    log = (tmp_path / "data" / "logs" / f"run-{run.id}.log").read_text(encoding="utf-8")
+    assert log.startswith("python -m") and "(2 sessions to re-run, listed in the --retry-file)" in log
+    assert "q1" not in log.splitlines()[0]
     [message] = harness.notifier.sent
     assert "1 runner errors" in message.title and message.ids == ["s3", "s4"]
 
@@ -129,7 +132,8 @@ def test_retry_runs_only_the_failing_sessions(tmp_path):
     command = harness.popen.calls[-1][0]
     table = command[command.index("--session-table") + 1]
     assert table == str(tmp_path / "data" / "retry" / f"run-{run.id}.parquet")
-    assert command[command.index("--retry") :] == ["--retry", "s3", "s4"]
+    ids = command[command.index("--retry-file") + 1]
+    assert open(ids).read().split() == ["s3", "s4"]
     written = pq.read_table(table).to_pylist()
     assert sorted(item["session_id"] for item in written) == ["s3", "s4"]
     assert {item["dataset_version"] for item in written} == {"1.3.2", "1.2.0"}

@@ -96,33 +96,49 @@ class FakeProcess:
 
     pid = 4242
 
-    def __init__(self, lines: list[str], code: int, gate: threading.Event | None = None):
+    def __init__(self, lines: list[str], code: int, gate: threading.Event | None = None, fail_after: int | None = None):
         self._lines = lines
         self._code = code
         self._gate = gate
+        self._fail_after = fail_after
+        self.killed = False
         self.stdout = self._read()
 
     def _read(self):
         if self._gate is not None:
             self._gate.wait(10)
-        yield from self._lines
+        for index, line in enumerate(self._lines):
+            if index == self._fail_after:
+                raise OSError("the pipe broke")
+            yield line
 
-    def wait(self) -> int:
-        return self._code
+    def poll(self):
+        return -9 if self.killed else None
+
+    def kill(self) -> None:
+        self.killed = True
+
+    def wait(self, timeout: float | None = None) -> int:
+        return -9 if self.killed else self._code
 
 
 class FakePopen:
     """Records the command lines it is given, and returns a :class:`FakeProcess`."""
 
-    def __init__(self, lines: list[str] = (), code: int = 0, gate: threading.Event | None = None):
+    def __init__(
+        self, lines: list[str] = (), code: int = 0, gate: threading.Event | None = None, fail_after: int | None = None
+    ):
         self.lines = list(lines)
         self.code = code
         self.gate = gate
+        self.fail_after = fail_after
         self.calls: list[tuple[list[str], dict]] = []
+        self.processes: list[FakeProcess] = []
 
     def __call__(self, command, **kwargs):
         self.calls.append((list(command), kwargs))
-        return FakeProcess(self.lines, self.code, self.gate)
+        self.processes.append(FakeProcess(self.lines, self.code, self.gate, self.fail_after))
+        return self.processes[-1]
 
 
 class FakeNotifier(Notifier):

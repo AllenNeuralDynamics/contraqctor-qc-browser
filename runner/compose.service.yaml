@@ -8,6 +8,8 @@ services:
   qc-runner-service:
     image: ghcr.io/allenneuraldynamics/contraqctor-qc-runner:latest
     # 0.0.0.0 inside the container, so the published port reaches it; the host side decides who can connect.
+    # The service answers only to 127.0.0.1, localhost, the --public-url host and --allowed-host names: when it is
+    # reached by another name (for example http://<vm name>:8080), add "--public-url", "http://<vm name>:8080".
     command: ["serve", "--host", "0.0.0.0", "--port", "8080", "--data-dir", "/data", "--timezone", "America/Los_Angeles"]
     ports:
       - "127.0.0.1:8080:8080"
