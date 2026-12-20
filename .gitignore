@@ -17,3 +17,6 @@ tools/duckdb/node_modules/
 
 # vendored by scripts/vendor-monty.mjs (large, not committed; its package-lock.json is)
 tools/monty/node_modules/
+
+# the runner deployment configuration holds secrets (see runner/.env.example)
+runner/.env

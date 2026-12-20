@@ -81,6 +81,7 @@ class Harness:
             data_dir=tmp_path / "data",
             platforms_path=tmp_path / "platforms.yaml",
             dry_run=dry_run,
+            max_runtime_hours=20,
             python="python",
             popen=self.popen,
             lock_check=lock_check or (lambda p: None),

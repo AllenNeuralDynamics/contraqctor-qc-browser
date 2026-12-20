@@ -303,12 +303,14 @@ def test_versions_are_marked_notified_only_after_a_send(tmp_path):
 
 
 def test_the_child_environment_has_no_webhook(tmp_path, monkeypatch):
-    monkeypatch.setenv("QC_RUNNER_TEAMS_WEBHOOK_VR_FORAGING", "https://hooks.example/secret")
+    monkeypatch.setenv("QC_RUNNER_VR_FORAGING_TEAMS_WEBHOOK", "https://hooks.example/secret")
+    monkeypatch.setenv("QC_RUNNER_OTHER_TEAMS_WEBHOOK", "https://hooks.example/other")
     monkeypatch.setenv("AWS_PROFILE", "kept")
     harness = Harness(tmp_path)
     harness.start(MANUAL)
     env = harness.popen.calls[0][1]["env"]
-    assert "QC_RUNNER_TEAMS_WEBHOOK_VR_FORAGING" not in env
+    assert "QC_RUNNER_VR_FORAGING_TEAMS_WEBHOOK" not in env
+    assert "QC_RUNNER_OTHER_TEAMS_WEBHOOK" not in env
     assert env["AWS_PROFILE"] == "kept" and env["PYTHONUNBUFFERED"] == "1"
 
 

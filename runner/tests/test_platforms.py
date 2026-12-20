@@ -13,7 +13,7 @@ from qc_runner.cli import main
 from qc_runner.discover import SessionRow, read_session_table
 from qc_runner.platforms import (
     DEFAULT_CONFIG,
-    PLATFORMS_ENV,
+    PLATFORMS_FILE_ENV,
     ConfigError,
     filter_supported,
     load_platforms,
@@ -51,7 +51,13 @@ def test_the_packaged_config_has_vr_foraging_with_the_brief_rules():
     assert vrf.name == "VR Foraging"
     assert vrf.pipeline == "vr_foraging"
     assert vrf.version_column == "dataset_version"
-    assert vrf.schedule == "02:00"
+    assert vrf.schedule is None  # the schedule is global (QC_RUNNER_SCHEDULE), applied by enabled_platforms
+    assert vrf.acquisition_type == "AindVrForaging"
+    assert vrf.metadata_db == "metadata_index_v2"
+    assert vrf.version_code_name == "aind-behavior-vr-foraging"
+    assert vrf.version_inference == "aind_behavior_vr_foraging.data_contract.versions:infer_version"
+    assert vrf.workers == 1
+    assert "--max-runtime" not in vrf.run_args
     assert vrf.mounts == {"s3://aind-open-data/": "/mnt/aind-open-data"}
     assert vrf.cache == "s3://aind-scratch-data/vr-foraging/contraqctor-qc/cache"
     assert [(str(rule.versions), rule.label, rule.supported) for rule in vrf.rules] == [
@@ -60,7 +66,7 @@ def test_the_packaged_config_has_vr_foraging_with_the_brief_rules():
         ("<0.6", "No", False),
     ]
     assert vrf.notifications.channel == "teams"
-    assert vrf.notifications.webhook_env == "QC_RUNNER_TEAMS_WEBHOOK_VR_FORAGING"
+    assert vrf.notifications.webhook_env == "QC_RUNNER_VR_FORAGING_TEAMS_WEBHOOK"
 
 
 @pytest.mark.parametrize(
@@ -111,14 +117,14 @@ def _config(tmp_path: Path, body: str) -> Path:
     ("body", "message"),
     [
         ("platforms: []", "non-empty"),
-        ("platforms:\n  - id: a\n    name: A\n", "missing session_table, pipeline, output"),
+        ("platforms:\n  - id: a\n    name: A\n", "missing pipeline, output"),
         (
             "platforms:\n  - {id: a, name: A, session_table: t, pipeline: p, output: o, mount: nope}\n",
             "mount",
         ),
         (
-            "platforms:\n  - {id: a, name: A, session_table: t, pipeline: p, output: o, schedule: '25:00'}\n",
-            "schedule",
+            "platforms:\n  - {id: a, name: A, pipeline: p, output: o, workers: 0}\n",
+            "workers",
         ),
         (
             "platforms:\n  - id: a\n    name: A\n    session_table: t\n    pipeline: p\n    output: o\n"
@@ -139,8 +145,15 @@ def test_invalid_configs_are_reported(tmp_path, body, message):
 
 def test_the_config_comes_from_the_environment(tmp_path, monkeypatch):
     path = _config(tmp_path, "platforms:\n  - {id: x, name: X, session_table: t, pipeline: p, output: o}\n")
-    monkeypatch.setenv(PLATFORMS_ENV, str(path))
+    monkeypatch.setenv(PLATFORMS_FILE_ENV, str(path))
     assert list(load_platforms()) == ["x"]
+
+
+def test_a_registry_entry_needs_no_session_table_and_defaults_its_webhook_variable(tmp_path):
+    path = _config(tmp_path, "platforms:\n  - {id: my-rig, name: X, pipeline: p, output: o}\n")
+    entry = load_platforms(path)["my-rig"]
+    assert entry.session_table is None
+    assert entry.notifications.webhook_env == "QC_RUNNER_MY_RIG_TEAMS_WEBHOOK"
 
 
 def test_platform_for_prefers_the_session_table():
@@ -235,3 +248,19 @@ def test_run_rejects_an_unknown_platform(tmp_path, platform_config, capsys):
     )
     assert code == 1
     assert "Unknown platform 'nope'" in capsys.readouterr().err
+
+
+def test_run_takes_the_platform_output_from_the_environment(tmp_path, platform_config, capsys, monkeypatch):
+    table = _table(tmp_path / "s.parquet", {"new": "1.3.2"})
+    args = ["--pipeline", "writes", "--session-table", str(table), "--platforms", str(platform_config)]
+    args += ["--mount", f"s3://aind-open-data/={tmp_path / 'raw'}"]
+    monkeypatch.setenv("QC_RUNNER_TEST_OUTPUT", str(tmp_path / "out"))
+    assert _dry_run(capsys, *args) == ["new"]
+    monkeypatch.setenv("QC_RUNNER_TEST_OUTPUT", "http://example.org/out")
+    assert main(["run", *args, "--dry-run"]) == 1
+    assert "QC_RUNNER_TEST_OUTPUT" in capsys.readouterr().err
+
+
+def test_run_without_a_platform_needs_the_table_and_output(tmp_path, capsys):
+    assert main(["run", "--pipeline", "writes", "--dry-run"]) == 1
+    assert "--output and --session-table required" in capsys.readouterr().err

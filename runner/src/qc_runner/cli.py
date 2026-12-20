@@ -15,10 +15,12 @@ after each session and each batch, and the lock is released at the end. With ``-
 started once that many hours have passed; the pass then appends what it processed, compacts and exits. At the end,
 the sessions that timed out or hit runner errors are listed for ``--retry``.
 
-The platform of the pass is the entry of the platforms config (``--platforms``, else ``$QC_RUNNER_PLATFORMS``, else the
-packaged ``platforms.yaml``) named by ``--platform``, or the one whose pipeline is ``--pipeline``. Its
-``supported_versions`` rules leave out the sessions acquired with a version the pipeline cannot read (read from the
-table's ``version_column``); ``--include-unsupported`` keeps them. A pipeline with no platform runs every session.
+The platform of the pass is the entry of the platform registry (``--platforms``, else ``$QC_RUNNER_PLATFORMS_FILE``,
+else the packaged ``platforms.yaml``) named by ``--platform``, or the one whose pipeline is ``--pipeline``, with the
+deployment values of the environment applied (``QC_RUNNER_<PLATFORM>_OUTPUT`` and so on, see :mod:`qc_runner.config`).
+``--session-table`` and ``--output`` default to the platform's. Its ``supported_versions`` rules leave out the sessions
+acquired with a version the pipeline cannot read (read from the table's ``version_column``); ``--include-unsupported``
+keeps them. A pipeline with no platform runs every session.
 
 Exit codes: 0 when the pass ran (even if sessions failed QC or some sessions could not be processed, as long as at
 least one session was processed or none was pending) or another pass holds the lock; 1 for a runner failure (unknown
@@ -39,6 +41,7 @@ from pathlib import Path
 from contraqctor.qc.results import append_to_cache, compact_cache, read_manifest
 
 from qc_runner.child import extra_pipelines
+from qc_runner.config import apply_env, load_config, platform_env
 from qc_runner.discover import (
     SessionRow,
     mounted_sessions,
@@ -92,8 +95,10 @@ def _parser() -> argparse.ArgumentParser:
     commands.add_parser("pipelines", help="list the installed QC pipelines", allow_abbrev=False)
     run = commands.add_parser("run", help="run a pipeline's QC on the sessions that have none yet", allow_abbrev=False)
     run.add_argument("--pipeline", required=True, help="entry point name of the pipeline to run")
-    run.add_argument("--session-table", required=True, help="URL or path of the session table (Parquet)")
-    run.add_argument("--output", required=True, help="output root (s3:// URL or path); the cache is <output>/cache")
+    run.add_argument("--session-table", help="URL or path of the session table (Parquet; default: the platform's)")
+    run.add_argument(
+        "--output", help="output root (s3:// URL or path; default: the platform's); the cache is <output>/cache"
+    )
     run.add_argument(
         "--mount",
         type=_mount,
@@ -129,7 +134,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--dry-run", action="store_true", help="print the pending sessions and exit")
     run.add_argument(
-        "--platforms", metavar="YAML", help="platforms config (default: $QC_RUNNER_PLATFORMS or the packaged one)"
+        "--platforms", metavar="YAML", help="platform registry (default: $QC_RUNNER_PLATFORMS_FILE or the packaged one)"
     )
     run.add_argument("--platform", help="id of the platform in the config (default: the one with this --pipeline)")
     run.add_argument(
@@ -210,8 +215,18 @@ def _platform(args: argparse.Namespace) -> Platform | None | int:
         if args.platform not in platforms:
             print(f"Unknown platform '{args.platform}'. Configured platforms: {', '.join(platforms)}.", file=sys.stderr)
             return RUNNER_FAILED
-        return platforms[args.platform]
-    return platform_for(platforms, args.pipeline, args.session_table)
+        platform = platforms[args.platform]
+    else:
+        platform = platform_for(platforms, args.pipeline, args.session_table)
+    if platform is None:
+        return None
+    try:
+        config = load_config()
+        values = config.per_platform.get(platform.id) or platform_env(platform.id)
+    except ConfigError as error:
+        print(error, file=sys.stderr)
+        return RUNNER_FAILED
+    return apply_env(platform, values)
 
 
 def _supported(args: argparse.Namespace, platform: Platform | None, rows: list[SessionRow]) -> list[SessionRow]:
@@ -292,6 +307,14 @@ def _run(args: argparse.Namespace) -> int:
         return platform
     if platform is not None:
         logger.info("Platform %s (%s).", platform.id, platform.name)
+        args.output = args.output or platform.output
+        args.session_table = args.session_table or platform.session_table
+    # A platform's query may need no session table (a metadata DB query); without a platform, the table is read.
+    needed = ("output", "session_table") if platform is None else ("output",)
+    missing = ["--" + option.replace("_", "-") for option in needed if not getattr(args, option)]
+    if missing:
+        print(f"{' and '.join(missing)} required: no platform of the config gives it.", file=sys.stderr)
+        return RUNNER_FAILED
     cache = args.output.rstrip("/\\") + "/cache"
     try:
         if platform is None:

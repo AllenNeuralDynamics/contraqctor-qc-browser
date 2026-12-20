@@ -16,7 +16,9 @@ DATA_ENV = "QC_RUNNER_SERVICE_DATA"
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="qc-runner-service", description=__doc__, allow_abbrev=False)
-    parser.add_argument("--platforms", type=Path, help="platforms config (default: $QC_RUNNER_PLATFORMS or packaged)")
+    parser.add_argument(
+        "--platforms", type=Path, help="platform registry (default: $QC_RUNNER_PLATFORMS_FILE or the packaged one)"
+    )
     parser.add_argument(
         "--data-dir",
         type=Path,
@@ -27,11 +29,13 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--port", type=int, default=8080, help="port (default 8080)")
     parser.add_argument("--dry-run", action="store_true", help="add --dry-run to every run (nothing is processed)")
     parser.add_argument("--no-scheduler", action="store_true", help="do not start the nightly runs")
-    parser.add_argument("--timezone", help="time zone of the schedules and of the pages (default: the local one)")
+    parser.add_argument("--timezone", help="time zone of the schedule and of the pages (default: $QC_RUNNER_TIMEZONE)")
     parser.add_argument(
         "--stats-ttl", type=float, default=5.0, metavar="MINUTES", help="how long backlog and version stats are kept"
     )
-    parser.add_argument("--public-url", help="base URL of this service, for the links in notifications")
+    parser.add_argument(
+        "--public-url", help="base URL of this service, for the links in notifications (default: $QC_RUNNER_PUBLIC_URL)"
+    )
     parser.add_argument("--browser-url", help="URL of the QC browser, linked from the header")
     parser.add_argument(
         "--allowed-host",
@@ -54,17 +58,26 @@ def main(argv: list[str] | None = None) -> int:
 
     import uvicorn
 
+    from qc_runner.config import load_config
     from qc_runner.platforms import ConfigError
     from qc_runner.service.app import DEFAULT_BROWSER_URL, Settings, create_app
 
+    # The environment (.env) gives the defaults; the options override them. The `qc-runner run` subprocesses read the
+    # same environment.
+    try:
+        config = load_config()
+    except ConfigError as error:
+        print(error, file=sys.stderr)
+        return 1
     settings = Settings(
         platforms_path=args.platforms,
+        config=config,
         data_dir=args.data_dir,
         dry_run=args.dry_run,
         scheduler=not args.no_scheduler,
-        timezone=args.timezone,
+        timezone=args.timezone or config.timezone,
         stats_ttl=datetime.timedelta(minutes=args.stats_ttl),
-        public_url=args.public_url,
+        public_url=args.public_url or config.public_url,
         browser_url=args.browser_url or DEFAULT_BROWSER_URL,
         allowed_hosts=tuple(args.allowed_host),
     )

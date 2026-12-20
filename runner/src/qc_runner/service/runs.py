@@ -183,6 +183,8 @@ class RunManager:
         data_dir: Where run logs and retry tables are written.
         platforms_path: The platforms config, passed to ``qc-runner run --platforms``.
         dry_run: Adds ``--dry-run`` to every run.
+        max_runtime_hours: ``--max-runtime`` of every run (``QC_RUNNER_MAX_RUNTIME_HOURS``), unless the platform's
+            ``run_args`` give one; None for no limit.
         popen: Starts the subprocess (``subprocess.Popen``; tests pass a fake).
         lock_check: Returns the holder of a platform's run lock, or None (:func:`lock_holder`).
         link: Builds the URL of a run's page for the notifications, or None.
@@ -198,6 +200,7 @@ class RunManager:
         data_dir: Path,
         platforms_path: Path | None = None,
         dry_run: bool = False,
+        max_runtime_hours: float | None = None,
         python: str = sys.executable,
         popen: Callable[..., Any] = subprocess.Popen,
         lock_check: Callable[[Platform], dict[str, Any] | None] = lock_holder,
@@ -210,6 +213,7 @@ class RunManager:
         self.data_dir = Path(data_dir)
         self.platforms_path = platforms_path
         self.dry_run = dry_run
+        self.max_runtime_hours = max_runtime_hours
         self.python = python
         self.popen = popen
         self.lock_check = lock_check
@@ -251,12 +255,17 @@ class RunManager:
         """The ``qc-runner run`` command line of a run. The ids to re-run go in ``retry_file``, never on the command
         line, which has a length limit (32k characters on Windows)."""
         command = [self.python, "-m", "qc_runner.cli", "run", "--pipeline", platform.pipeline]
-        command += ["--session-table", session_table or platform.session_table, "--output", platform.output]
+        table = session_table or platform.session_table
+        if table:
+            command += ["--session-table", table]
+        command += ["--output", platform.output]
         for prefix, folder in platform.mounts.items():
             command += ["--mount", f"{prefix}={folder}"]
         if self.platforms_path is not None:
             command += ["--platforms", str(self.platforms_path)]
         command += ["--platform", platform.id, *platform.run_args]
+        if self.max_runtime_hours is not None and "--max-runtime" not in platform.run_args:
+            command += ["--max-runtime", f"{self.max_runtime_hours:g}"]
         if retry_file:
             command += ["--retry-file", retry_file]
         if self.dry_run:
@@ -343,7 +352,11 @@ class RunManager:
     def _environment(self) -> dict[str, str]:
         """The child's environment: the service's, without any webhook secret."""
         secrets = {p.notifications.webhook_env for p in self.platforms.values() if p.notifications.webhook_env}
-        env = {name: value for name, value in os.environ.items() if name not in secrets}
+        env = {
+            name: value
+            for name, value in os.environ.items()
+            if name not in secrets and not (name.startswith("QC_RUNNER_") and name.endswith("_TEAMS_WEBHOOK"))
+        }
         return {**env, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
 
     def _retry_table(self, platform: Platform, run_id: int, ids: Iterable[str]) -> str | None:

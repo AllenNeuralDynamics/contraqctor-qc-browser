@@ -1,9 +1,11 @@
-"""The platforms config: which session table, pipeline, output and schedule each platform has, and which acquisition
-versions its pipeline reads.
+"""The platform registry: how each platform's sessions are found, which pipeline and contract read them, and which
+acquisition versions its pipeline reads.
 
-The config is a YAML file (the packaged ``platforms.yaml`` by default, or the file named by ``QC_RUNNER_PLATFORMS``)
-with a ``platforms`` list. ``qc-runner run`` uses it to leave out the sessions acquired with an unsupported version;
-the service uses it for its status pages. Both go through :func:`filter_supported`, so they agree on what is pending.
+The registry is a YAML file (the packaged ``platforms.yaml`` by default, or the file named by
+``QC_RUNNER_PLATFORMS_FILE``) with a ``platforms`` list. It holds what is tied to code; the deployment values (which
+platforms run, their output, workers, the schedule) come from the environment (:mod:`qc_runner.config`).
+``qc-runner run`` uses it to leave out the sessions acquired with an unsupported version; the service uses it for its
+status pages. Both go through :func:`filter_supported`, so they agree on what is pending.
 """
 
 import importlib
@@ -22,15 +24,21 @@ from qc_runner.discover import SessionRow
 
 logger = logging.getLogger(__name__)
 
-PLATFORMS_ENV = "QC_RUNNER_PLATFORMS"
+PLATFORMS_FILE_ENV = "QC_RUNNER_PLATFORMS_FILE"
 DEFAULT_CONFIG = Path(__file__).with_name("platforms.yaml")
 DEFAULT_QUERY = "qc_runner.discover:read_session_table"
+DEFAULT_METADATA_DB = "metadata_index_v2"
 UNKNOWN = "Unknown"
 """The label of a version that matches no rule (or cannot be parsed); such sessions are processed."""
 
 
 class ConfigError(ValueError):
-    """The platforms config cannot be read or is invalid."""
+    """The platforms config or the environment configuration cannot be read or is invalid."""
+
+
+def env_prefix(platform_id: str) -> str:
+    """The prefix of a platform's environment variables: ``vr-foraging`` gives ``QC_RUNNER_VR_FORAGING_``."""
+    return "QC_RUNNER_" + platform_id.upper().replace("-", "_") + "_"
 
 
 @dataclass(frozen=True)
@@ -55,11 +63,22 @@ class Notifications:
 class Platform:
     id: str
     name: str
-    session_table: str
     pipeline: str
     output: str
+    session_table: str | None = None
+    acquisition_type: str = ""
+    """The metadata DB's ``acquisition.acquisition_type`` of the platform's sessions."""
+    metadata_db: str = DEFAULT_METADATA_DB
+    version_code_name: str = ""
+    """The ``acquisition.data_streams[*].code[*].name`` whose ``version`` is the acquisition version."""
+    version_inference: str | None = None
+    """``module:function`` called as ``function(session_path) -> version`` when the metadata has no version."""
+    workers: int = 1
+    viewer_url: str | None = None
     mounts: dict[str, str] = field(default_factory=dict)
     schedule: str | None = None
+    """The nightly run (HH:MM), set from the global ``QC_RUNNER_SCHEDULE`` by
+    :func:`qc_runner.config.enabled_platforms`."""
     run_args: tuple[str, ...] = ()
     query: str = DEFAULT_QUERY
     contract: str | None = None
@@ -157,23 +176,27 @@ def _platform(entry: Any, index: int) -> Platform:
     where = f"platforms[{index}]"
     if not isinstance(entry, dict):
         raise ConfigError(f"{where}: expected a mapping")
-    missing = [key for key in ("id", "name", "session_table", "pipeline", "output") if not entry.get(key)]
+    missing = [key for key in ("id", "name", "pipeline", "output") if not entry.get(key)]
     if missing:
         raise ConfigError(f"{where}: missing {', '.join(missing)}")
     notifications = entry.get("notifications") or {}
-    schedule = entry.get("schedule")
-    if schedule:
-        hours, _, minutes = str(schedule).partition(":")
-        if not (hours.isdigit() and minutes.isdigit() and int(hours) < 24 and int(minutes) < 60):
-            raise ConfigError(f"{where}.schedule: expected HH:MM, got {schedule!r}")
+    workers = entry.get("workers", 1)
+    if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
+        raise ConfigError(f"{where}.workers: expected a positive whole number, got {workers!r}")
+    platform_id = str(entry["id"])
     return Platform(
-        id=str(entry["id"]),
+        id=platform_id,
         name=str(entry["name"]),
-        session_table=str(entry["session_table"]),
         pipeline=str(entry["pipeline"]),
         output=str(entry["output"]),
+        session_table=str(entry["session_table"]) if entry.get("session_table") else None,
+        acquisition_type=str(entry.get("acquisition_type") or ""),
+        metadata_db=str(entry.get("metadata_db") or DEFAULT_METADATA_DB),
+        version_code_name=str(entry.get("version_code_name") or ""),
+        version_inference=entry.get("version_inference"),
+        workers=workers,
+        viewer_url=entry.get("viewer_url"),
         mounts=_mounts(entry.get("mount"), where),
-        schedule=str(schedule) if schedule else None,
         run_args=tuple(str(arg) for arg in entry.get("run_args") or ()),
         query=str(entry.get("query") or DEFAULT_QUERY),
         contract=entry.get("contract"),
@@ -182,14 +205,14 @@ def _platform(entry: Any, index: int) -> Platform:
         notifications=Notifications(
             channel=str(notifications.get("channel", "teams")),
             name=str(notifications.get("name", "")),
-            webhook_env=notifications.get("webhook_env"),
+            webhook_env=notifications.get("webhook_env") or f"{env_prefix(platform_id)}TEAMS_WEBHOOK",
         ),
     )
 
 
 def config_path(path: str | os.PathLike | None = None) -> Path:
-    """The config file: ``path``, else ``$QC_RUNNER_PLATFORMS``, else the packaged ``platforms.yaml``."""
-    return Path(path or os.environ.get(PLATFORMS_ENV) or DEFAULT_CONFIG)
+    """The registry file: ``path``, else ``$QC_RUNNER_PLATFORMS_FILE``, else the packaged ``platforms.yaml``."""
+    return Path(path or os.environ.get(PLATFORMS_FILE_ENV) or DEFAULT_CONFIG)
 
 
 def load_platforms(path: str | os.PathLike | None = None) -> dict[str, Platform]:

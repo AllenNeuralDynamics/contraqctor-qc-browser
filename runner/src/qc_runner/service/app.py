@@ -22,6 +22,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Red
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
+from qc_runner.config import Config, enabled_platforms
 from qc_runner.platforms import Platform, config_path, load_platforms
 from qc_runner.service import notify, views
 from qc_runner.service.events import Events
@@ -61,9 +62,12 @@ NOTES = {
 
 @dataclass
 class Settings:
-    """How the service runs. The platforms config holds what each platform is."""
+    """How the service runs. The platform registry holds what each platform is; ``config`` (from the environment, see
+    :mod:`qc_runner.config`) picks the platforms to run and their deployment values. Without ``config`` every
+    registry platform is used as it is (tests)."""
 
     platforms_path: Path | None = None
+    config: Config | None = None
     data_dir: Path = Path("qc-runner-service")
     dry_run: bool = False
     scheduler: bool = True
@@ -99,7 +103,11 @@ class Service:
     ):
         self.settings = settings
         self.platforms_path = config_path(settings.platforms_path)
-        self.platforms = platforms if platforms is not None else load_platforms(self.platforms_path)
+        if platforms is None:
+            platforms = load_platforms(self.platforms_path)
+            if settings.config is not None:
+                platforms = enabled_platforms(settings.config, platforms)
+        self.platforms = platforms
         self.clock = views.Clock(ZoneInfo(settings.timezone) if settings.timezone else None)
         self.store = Store(Path(settings.data_dir) / "state.sqlite")
         for run in self.store.runs_with_status(RUNNING):
@@ -117,6 +125,7 @@ class Service:
             data_dir=Path(settings.data_dir),
             platforms_path=self.platforms_path,
             dry_run=settings.dry_run,
+            max_runtime_hours=settings.config.max_runtime_hours if settings.config is not None else None,
             lock_check=lock_check,
             link=self.link,
             **extra,

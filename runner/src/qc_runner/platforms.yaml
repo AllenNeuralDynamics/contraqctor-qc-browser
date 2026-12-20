@@ -1,20 +1,27 @@
-# The platforms the runner and its service know about. `qc-runner run` picks the platform whose `pipeline` is the
-# `--pipeline` it is given (or the one named by `--platform`) and leaves out the sessions whose version is not
-# supported; `qc-runner-service` shows one status page per platform. Point QC_RUNNER_PLATFORMS (or --platforms) at a
-# copy of this file to change it.
+# The platforms the runner and its service know about: what is tied to code (pipeline, contract, version rules, how
+# sessions are found). `qc-runner run` picks the platform whose `pipeline` is the `--pipeline` it is given (or the one
+# named by `--platform`) and leaves out the sessions whose version is not supported; `qc-runner-service` shows one
+# status page per platform named by QC_RUNNER_PLATFORMS. The deployment values (output, acquisition type, workers,
+# schedule, Teams webhook) come from the environment (see runner/.env.example), which overrides the values here.
+# Point QC_RUNNER_PLATFORMS_FILE (or --platforms) at a copy of this file to change the rest.
 platforms:
   - id: vr-foraging
     name: VR Foraging
+    # Discovery in the metadata DB: the sessions whose acquisition.acquisition_type is this.
+    acquisition_type: AindVrForaging
+    # The acquisition.data_streams[*].code[*] entry whose version is the acquisition version.
+    version_code_name: aind-behavior-vr-foraging
+    # module:function called as function(session_path) -> version when the metadata has none.
+    version_inference: aind_behavior_vr_foraging.data_contract.versions:infer_version
+    # Discovery still reads the session table until qc_runner.discover:query_metadata_db replaces it.
     session_table: https://aind-scratch-data.s3.amazonaws.com/vr-foraging/vr-foraging-dataset/session.parquet
     # module:function called as query(session_table, version_column) -> list[SessionRow].
     query: qc_runner.discover:read_session_table
     pipeline: vr_foraging
     output: s3://aind-scratch-data/vr-foraging/contraqctor-qc
     mount: s3://aind-open-data/=/mnt/aind-open-data
-    # Nightly run, HH:MM local time of the service (its TZ); leave empty for no nightly run.
-    schedule: "02:00"
-    # Extra `qc-runner run` options for the service's runs.
-    run_args: ["--max-runtime", "20"]
+    # Extra `qc-runner run` options for the service's runs (--max-runtime comes from QC_RUNNER_MAX_RUNTIME_HOURS).
+    run_args: []
     # The data contract the pipeline reads with: module:Class with a `version` attribute.
     contract: aind_behavior_vr_foraging.data_contract.v1:VrForagingDataset
     version_column: dataset_version
@@ -33,4 +40,4 @@ platforms:
       channel: teams
       name: "#vr-foraging-qc"
       # The Teams Workflows webhook URL is a secret: it is read from this environment variable, never from here.
-      webhook_env: QC_RUNNER_TEAMS_WEBHOOK_VR_FORAGING
+      webhook_env: QC_RUNNER_VR_FORAGING_TEAMS_WEBHOOK
