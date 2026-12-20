@@ -13,6 +13,7 @@ never reaches an error, a repr, a log or a page.
 import dataclasses
 import math
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -58,7 +59,7 @@ class PlatformEnv:
 
     output: str | None = None
     acquisition_type: str | None = None
-    workers: int = 1
+    workers: int | None = None
     webhook_set: bool = False
     """Whether ``<prefix>TEAMS_WEBHOOK`` is set. The URL itself is never kept here."""
     viewer_url: str | None = None
@@ -86,11 +87,14 @@ def _get(environ: Mapping[str, str], name: str) -> str | None:
     return value.strip()
 
 
+_TIME = re.compile(r"([0-9]{1,2}):([0-9]{2})")
+
+
 def _time(name: str, value: str) -> str:
-    hours, sep, minutes = value.partition(":")
-    if not (sep and hours.isdigit() and minutes.isdigit() and int(hours) < 24 and int(minutes) < 60):
+    match = _TIME.fullmatch(value)
+    if match is None or int(match[1]) >= 24 or int(match[2]) >= 60:
         raise ConfigError(f"{name}: expected a time HH:MM, got {value!r}")
-    return f"{int(hours):02d}:{int(minutes):02d}"
+    return f"{int(match[1]):02d}:{int(match[2]):02d}"
 
 
 def _positive_float(name: str, value: str) -> float:
@@ -165,7 +169,7 @@ def platform_env(platform_id: str, environ: Mapping[str, str] = os.environ) -> P
     return PlatformEnv(
         output=_output(prefix + "OUTPUT", output) if output is not None else None,
         acquisition_type=get("ACQUISITION_TYPE"),
-        workers=_positive_int(prefix + "WORKERS", workers) if workers is not None else 1,
+        workers=_positive_int(prefix + "WORKERS", workers) if workers is not None else None,
         # Only whether it is set: the URL is a secret and is read where it is used (qc_runner.service.notify).
         webhook_set=get("TEAMS_WEBHOOK") is not None,
         viewer_url=_http_url(prefix + "VIEWER_URL", viewer_url) if viewer_url is not None else None,
@@ -207,7 +211,9 @@ def load_config(environ: Mapping[str, str] = os.environ) -> Config:
 
 def apply_env(platform: Platform, values: PlatformEnv) -> Platform:
     """The platform with the environment's deployment values in place of the registry's."""
-    changes: dict[str, object] = {"workers": values.workers}
+    changes: dict[str, object] = {}
+    if values.workers is not None:
+        changes["workers"] = values.workers
     if values.output is not None:
         changes["output"] = values.output
     if values.acquisition_type is not None:

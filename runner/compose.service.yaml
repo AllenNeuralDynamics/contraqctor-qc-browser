@@ -8,8 +8,8 @@
 # reverse proxy or an internal address in front of it, never a public one).
 services:
   qc-runner-service:
-    # The VM pins QC_RUNNER_TAG in its versions.env; `latest` when unset.
-    image: ghcr.io/allenneuraldynamics/contraqctor-qc-runner:${QC_RUNNER_TAG:-latest}
+    # A pinned image tag (a full commit sha, as the runner-image workflow publishes); the VM pins it in versions.env.
+    image: ghcr.io/allenneuraldynamics/contraqctor-qc-runner:${QC_RUNNER_TAG:?set QC_RUNNER_TAG to an image tag}
     # 0.0.0.0 inside the container, so the published port reaches it; the host side decides who can connect.
     # The service answers only to 127.0.0.1, localhost, the QC_RUNNER_PUBLIC_URL host and --allowed-host names.
     command: ["serve", "--host", "0.0.0.0", "--port", "8080", "--data-dir", "/data"]

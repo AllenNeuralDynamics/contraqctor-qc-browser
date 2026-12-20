@@ -1,5 +1,7 @@
 """The runner's configuration from the environment (``.env``)."""
 
+import dataclasses
+import re
 from pathlib import Path
 
 import pytest
@@ -32,7 +34,8 @@ def test_defaults():
     assert config.mount_memory_mb == 512
     assert config.base_path == ""
     vrf = config.per_platform["vr-foraging"]
-    assert vrf.workers == 1
+    assert vrf.workers is None  # unset: the registry's value is kept
+    assert enabled_platforms(config, registry())["vr-foraging"].workers == 1
     assert vrf.output is None and vrf.acquisition_type is None and vrf.viewer_url is None
     assert vrf.webhook_set is False
 
@@ -64,6 +67,8 @@ def test_enabled_platforms_keeps_registry_values_and_applies_the_global_schedule
         (f"{P}WORKERS", "0"),
         (f"{P}WORKERS", "two"),
         ("QC_RUNNER_REPORT_TIME", "25:00"),
+        ("QC_RUNNER_REPORT_TIME", "\u00b2:00"),
+        ("QC_RUNNER_SCHEDULE", "02:\u0663\u0660"),
         ("QC_RUNNER_SCHEDULE", "2am"),
         ("QC_RUNNER_BASE_PATH", "no-slash"),
         ("QC_RUNNER_PUBLIC_URL", "ftp://x"),
@@ -107,11 +112,25 @@ def test_several_platforms_get_their_own_variables():
 
 
 def test_env_example_lists_every_variable():
-    text = ENV_EXAMPLE.read_text(encoding="utf-8")
+    lines = ENV_EXAMPLE.read_text(encoding="utf-8").splitlines()
     names = [*config_module.VARIABLES, *(f"{P}{suffix}" for suffix in config_module.PLATFORM_VARIABLES)]
-    assert names, "config.py names no variables"
-    missing = [name for name in names if name not in text]
+    names.append("QC_RUNNER_TAG")  # read by compose.service.yaml
+    assert len(names) > 1, "config.py names no variables"
+    missing = [name for name in names if not any(re.match(rf"^#?\s*{name}=", line) for line in lines)]
     assert not missing
+
+
+def test_registry_workers_are_kept_unless_the_environment_sets_them():
+    base = registry()["vr-foraging"]
+    custom = {"vr-foraging": dataclasses.replace(base, workers=3)}
+    assert enabled_platforms(load_config({}), custom)["vr-foraging"].workers == 3
+    assert enabled_platforms(load_config({f"{P}WORKERS": "2"}), custom)["vr-foraging"].workers == 2
+
+
+def test_the_developer_environment_is_cleared(monkeypatch):
+    import os
+
+    assert not [name for name in os.environ if name.startswith("QC_RUNNER_")]
 
 
 def test_the_service_runs_the_enabled_platforms_with_the_config(tmp_path):
