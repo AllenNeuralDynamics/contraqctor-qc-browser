@@ -26,11 +26,12 @@ public sealed class AgentTurn(string question)
     public bool Stopped { get; set; }
 }
 
-public sealed record StoredAgentSettings(string? Key, string? Model);
+public sealed record StoredAgentSettings(string? Key, string? Model, bool Remember);
 
 /// <summary>
 /// Owns the chat and its settings (adapted from catalog-browser). The Anthropic key lives in memory and in
-/// localStorage, and is only ever sent to the Anthropic API.
+/// sessionStorage, or in localStorage when the user asks to remember it on this device, and is only ever sent
+/// to the Anthropic API.
 /// </summary>
 public sealed class AgentService(AppState state, CacheClient cache, ResultsClient results, IJSRuntime js, MontySandbox sandbox)
 {
@@ -46,6 +47,9 @@ public sealed class AgentService(AppState state, CacheClient cache, ResultsClien
     public string Model { get; private set; } = AgentOptions.Sonnet;
 
     public string? ApiKey { get; private set; }
+
+    /// <summary>Whether the key is kept in localStorage (across visits) rather than sessionStorage (this tab).</summary>
+    public bool RememberKey { get; private set; }
 
     public bool Running { get; private set; }
 
@@ -74,6 +78,7 @@ public sealed class AgentService(AppState state, CacheClient cache, ResultsClien
             if (stored is not null)
             {
                 ApiKey = string.IsNullOrWhiteSpace(stored.Key) ? null : stored.Key;
+                RememberKey = stored.Remember;
                 if (stored.Model is { } model && AgentOptions.AllowedModels.Contains(model)) Model = model;
             }
         }
@@ -97,14 +102,17 @@ public sealed class AgentService(AppState state, CacheClient cache, ResultsClien
     }
 
     /// <param name="key">A new key, or null to keep the saved one.</param>
-    public async Task SaveSettingsAsync(string? key, string model)
+    /// <param name="model">The model.</param>
+    /// <param name="remember">Keep the key in localStorage (this device, across visits) instead of sessionStorage (this tab).</param>
+    public async Task SaveSettingsAsync(string? key, string model, bool remember)
     {
         if (!AgentOptions.AllowedModels.Contains(model)) throw new ArgumentException("That model is not available.", nameof(model));
         Model = model;
+        RememberKey = remember;
         if (key is not null) ApiKey = string.IsNullOrWhiteSpace(key) ? null : key.Trim();
         try
         {
-            await js.InvokeVoidAsync("qcAgent.save", ApiKey, model);
+            await js.InvokeVoidAsync("qcAgent.save", ApiKey, model, remember);
         }
         catch (JSException)
         {
@@ -112,10 +120,11 @@ public sealed class AgentService(AppState state, CacheClient cache, ResultsClien
         Changed?.Invoke();
     }
 
-    /// <summary>Forgets the key, in memory and in localStorage.</summary>
+    /// <summary>Forgets the key, in memory, sessionStorage and localStorage.</summary>
     public async Task ForgetKeyAsync()
     {
         ApiKey = null;
+        RememberKey = false;
         try
         {
             await js.InvokeVoidAsync("qcAgent.forget");

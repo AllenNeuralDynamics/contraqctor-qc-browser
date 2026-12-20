@@ -22,9 +22,10 @@ describe('the chat', () => {
   });
 
   const openPanel = async () => { await app.page.click('.agent-btn'); await app.page.waitForSelector('.agent'); };
-  const saveKey = async ({ model } = {}) => {
+  const saveKey = async ({ model, remember } = {}) => {
     await app.page.fill('.agent-settings input[type=password]', KEY);
     if (model) await app.page.check(`.agent-settings label:has-text("${model}") input[type=radio]`);
+    if (remember) await app.page.check('.agent-settings label.remember input[type=checkbox]');
     await app.page.click('.agent-settings button:text("save")');
     await app.page.waitForSelector('.agent textarea');
   };
@@ -45,7 +46,7 @@ describe('the chat', () => {
   const storage = () => app.page.evaluate(() => ({
     key: localStorage.getItem('contraqctor-qc.agent.key'),
     model: localStorage.getItem('contraqctor-qc.agent.model'),
-    session: Object.keys(sessionStorage),
+    sessionKey: sessionStorage.getItem('contraqctor-qc.agent.key'),
   }));
 
   // ---- settings ------------------------------------------------------------------------------------------------
@@ -63,16 +64,20 @@ describe('the chat', () => {
     assert.match(await app.page.textContent('.agent-settings'), /only to api\.anthropic\.com/);
   });
 
-  it('keeps the key and model in localStorage, and forgets the key', async () => {
+  it('keeps the key in sessionStorage by default, the model in localStorage, and forgets the key', async () => {
     await openPanel();
+    const remember = app.page.locator('.agent-settings label.remember');
+    assert.equal(await remember.locator('input[type=checkbox]').isChecked(), false, 'remembering is opt-in');
+    assert.match(await remember.textContent(), /Remember on this device/);
+    assert.match(await remember.textContent(), /Other sites on allenneuraldynamics\.github\.io can read/);
     await saveKey({ model: 'haiku' });
     let s = await storage();
-    assert.equal(s.key, KEY);
+    assert.equal(s.sessionKey, KEY);
+    assert.equal(s.key, null, 'not in localStorage unless remembered');
     assert.equal(s.model, 'claude-haiku-5-5');
-    assert.deepEqual(s.session, []);
     assert.match(await app.page.textContent('.agent > header .model'), /haiku 5\.5/);
 
-    // a reload keeps it
+    // a reload in the same tab keeps it
     await app.page.reload();
     await app.page.waitForSelector('table.matrix');
     await openPanel();
@@ -81,8 +86,34 @@ describe('the chat', () => {
     await app.page.click('.agent .ibtn[aria-label="chat settings"]');
     await app.page.click('.agent-settings button:text("forget key")');
     s = await storage();
+    assert.equal(s.sessionKey, null);
     assert.equal(s.key, null);
     await app.page.waitForFunction(() => !document.querySelector('.agent textarea'));
+  });
+
+  it('keeps the key in localStorage only when asked to remember it, and forgetting clears both stores', async () => {
+    await openPanel();
+    await saveKey({ remember: true });
+    let s = await storage();
+    assert.equal(s.key, KEY);
+    assert.equal(s.sessionKey, null);
+
+    // a new tab (no sessionStorage) still has it, and the box stays ticked
+    const other = await app.context.newPage();
+    await other.goto(app.page.url());
+    await other.waitForSelector('table.matrix');
+    await other.click('.agent-btn');
+    await other.waitForSelector('.agent textarea');
+    await other.click('.agent .ibtn[aria-label="chat settings"]');
+    assert.equal(await other.locator('.agent-settings label.remember input[type=checkbox]').isChecked(), true);
+    await other.close();
+
+    await app.page.click('.agent .ibtn[aria-label="chat settings"]');
+    await app.page.evaluate(() => sessionStorage.setItem('contraqctor-qc.agent.key', 'stale'));
+    await app.page.click('.agent-settings button:text("forget key")');
+    s = await storage();
+    assert.equal(s.key, null);
+    assert.equal(s.sessionKey, null);
   });
 
   // ---- a conversation ------------------------------------------------------------------------------------------

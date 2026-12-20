@@ -4,8 +4,8 @@
 <div class="agent-settings">
     <h2>chat settings</h2>
     <p class="hint">
-        The chat runs in this browser with <b>your own</b> Anthropic API key. The key is kept in this browser's
-        localStorage and sent only to <code>api.anthropic.com</code>, never to this site or anywhere else.
+        The chat runs in this browser with <b>your own</b> Anthropic API key. The key is kept for this tab only,
+        unless you ask to remember it, and sent only to <code>api.anthropic.com</code>, never to this site or anywhere else.
         Every run uses low effort and at most 15 steps.
     </p>
 
@@ -14,6 +14,12 @@
         <input type="password" autocomplete="off" spellcheck="false"
                placeholder="@(Agent.ApiKey is null ? "sk-ant-…" : "a key is saved: type to replace it")"
                @bind="key" @bind:event="oninput" />
+    </label>
+
+    <label class="check remember">
+        <input type="checkbox" @bind="remember" />
+        Remember on this device
+        <span class="dim">Other sites on allenneuraldynamics.github.io can read a remembered key.</span>
     </label>
 
     <fieldset class="models">
@@ -48,9 +54,10 @@
 
     private string key = "";
     private string model = AgentOptions.Sonnet;
+    private bool remember;
     private bool saved;
 
-    protected override void OnInitialized() => model = Agent.Model;
+    protected override void OnInitialized() => (model, remember) = (Agent.Model, Agent.RememberKey);
 
     private static string Note(string id) => id switch
     {
@@ -62,7 +69,7 @@
     private async Task SaveAsync()
     {
         // an empty box keeps the saved key; typing replaces it
-        await Agent.SaveSettingsAsync(key.Length == 0 ? null : key, model);
+        await Agent.SaveSettingsAsync(key.Length == 0 ? null : key, model, remember);
         key = "";
         saved = true;
         if (OnClose.HasDelegate && Agent.CanRun) await OnClose.InvokeAsync();
@@ -72,6 +79,7 @@
     {
         await Agent.ForgetKeyAsync();
         key = "";
+        remember = false;
         saved = false;
     }
 }
