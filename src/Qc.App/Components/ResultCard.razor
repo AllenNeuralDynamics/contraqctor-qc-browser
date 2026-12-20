@@ -125,7 +125,7 @@
                     <div class="artifacts">
                         @foreach (var artifact in entry.Artifacts)
                         {
-                            <ArtifactView AssetName="@AssetName" Artifact="artifact" />
+                            <ArtifactView AssetName="@AssetName" Location="@Location" Artifact="artifact" />
                         }
                     </div>
                 }
@@ -150,8 +150,11 @@
     /// <summary>The row: one result, or several of one check that differ only in instance.</summary>
     [Parameter, EditorRequired] public ResultRow Row { get; set; } = default!;
 
-    /// <summary>Asset (results folder) of the session, for the artifacts.</summary>
+    /// <summary>Asset of the session, for the artifacts (their folder when there is no location).</summary>
     [Parameter, EditorRequired] public string AssetName { get; set; } = "";
+
+    /// <summary>The session's results folder relative to the data root (the cache's <c>location</c>); null when unknown.</summary>
+    [Parameter] public string? Location { get; set; }
 
     /// <summary>Highlight the row (the result asked for with ?key= on the session page).</summary>
     [Parameter] public bool Highlight { get; set; }

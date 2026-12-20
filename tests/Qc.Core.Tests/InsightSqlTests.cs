@@ -145,7 +145,7 @@ public class InsightSqlTests
     public void ComparisonReadsTheTwoSessions()
     {
         Assert.Equal(
-            "SELECT session_id, run_id, asset_name, session_date AS \"date\", rig_name, subject_id, experimenter,"
+            "SELECT session_id, run_id, asset_name, session_date AS \"date\", rig_name, subject_id, experimenter, location,"
             + " contract_name, contract_version, contraqctor_version FROM sessions WHERE session_id IN ('a', 'b') ORDER BY session_id",
             InsightSql.CompareSessions(["a", "b"]));
         Assert.Equal(

@@ -4,7 +4,7 @@ Browse [contraqctor](https://github.com/AllenNeuralDynamics/contraqctor) QC resu
 often, and on which rigs and days.
 
 - **Browser** (`src/`): a static Blazor WebAssembly app published to GitHub Pages. It reads the QC cache and each
-  session's `contraqctor_qc/` folder straight from S3.
+  session's results folder (`<asset name>/results.json` and `<asset name>/assets/`) straight from S3.
 - **Runner** (`runner/`): a Docker image that finds raw sessions without QC, runs their pipeline's QC, writes the
   results to `s3://aind-scratch-data/vr-foraging/contraqctor-qc/` and appends them to the cache.
 
@@ -15,6 +15,9 @@ The two never talk to each other; S3 is the only interface.
 A .NET 10 Blazor WebAssembly app (`QcBrowser.slnx`): `src/Qc.Core` (models and logic, no IO), `src/Qc.Data` (reading
 the cache and results), `src/Qc.App` (the UI), with xUnit tests in `tests/`. It reads from the `DataRoot` set in
 `src/Qc.App/wwwroot/appsettings.json` (`https://aind-scratch-data.s3.amazonaws.com/vr-foraging/contraqctor-qc/`).
+A session's results folder is the `location` column of the cache's `sessions` table, relative to that root: `<asset
+name>` (so `<root><asset name>/results.json`), or `<asset name>/contraqctor_qc` for results written before the folder
+was flattened, which still read. A session without a location is read from `<root><asset name>/`.
 
 ```
 dotnet build QcBrowser.slnx
@@ -49,7 +52,7 @@ Every push to `main` publishes the app to GitHub Pages
 
 The runner produces the QC results the browser reads. Each pass reads the session table, leaves out the sessions
 already in the cache at `<output>/cache`, runs a contraqctor QC pipeline on each remaining raw session (read through a
-mount of its raw bucket), writes `<output>/<asset name>/contraqctor_qc/`, and appends the results to the cache every
+mount of its raw bucket), writes `<output>/<asset name>/` (`results.json` and `assets/`), and appends the results to the cache every
 `--batch-size` sessions. A session that fails QC is still a processed session; a session the runner could not process
 stays out of the cache and is tried again on the next pass. After each append the cache is compacted once a table has
 more than `--compact-parts` parts. The exit code is non-zero only for a runner failure (an output it cannot write,

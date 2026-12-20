@@ -8,8 +8,10 @@
 
 Three sessions on two rigs, made from contraqctor's example results folder
 (tests/test_qc/fixtures/contraqctor_qc_example at the pinned commit), each written to
-``results/<asset>/contraqctor_qc/``, then one cache built from the three into ``results/cache/``,
-so ``results/`` is a data root laid out as the browser reads it.
+``results/<asset>/`` (``results.json`` and ``assets/``), then one cache built from the three into
+``results/cache/`` with ``location`` set to the asset name, so ``results/`` is a data root laid out as the
+browser reads it. Every cache here uses that flat layout; the browser also reads the older
+``<asset>/contraqctor_qc`` locations, which the unit tests cover.
 
 ``many/cache/`` is a second data root, a cache only (no results folders): 42 sessions on 36 rigs, so
 the filters are tried at scale. Its first part was written without the ``experimenter`` column, as
@@ -46,7 +48,7 @@ import urllib.request
 from pathlib import Path
 
 import pyarrow.parquet as pq
-from contraqctor.qc.results import ResultsFile, append_to_cache, build_cache, read_manifest, read_results
+from contraqctor.qc.results import ResultsFile, append_to_cache, read_manifest, read_results
 
 COMMIT = "c798a60dad8251cbadf059f90f641df64b08909b"
 EXAMPLE_URL = (
@@ -173,7 +175,7 @@ def many_sessions(template: dict) -> list[tuple[ResultsFile, str, str, str]]:
             spec["asset"] = "unlabelled-session"
             results["session"] = None
             results["rig"] = None
-        entries.append((ResultsFile.model_validate(results), spec["asset"], spec["asset"], f"{spec['asset']}/contraqctor_qc"))
+        entries.append((ResultsFile.model_validate(results), spec["asset"], spec["asset"], spec["asset"]))
     return entries
 
 
@@ -269,14 +271,14 @@ def make_insights(template: dict) -> None:
         for k in range(3):
             i = d * 3 + k
             results, asset = insight_session(template, i, start + dt.timedelta(days=d), rng)
-            entries.append((results, asset, asset, f"{asset}/contraqctor_qc"))
+            entries.append((results, asset, asset, asset))
     append_to_cache(INSIGHTS, entries[:105])
     append_to_cache(INSIGHTS, entries[105:])
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--example", type=Path, help="a local copy of contraqctor's example contraqctor_qc folder")
+    parser.add_argument("--example", type=Path, help="a local copy of contraqctor's example results folder")
     parser.add_argument("--only", choices=["insights"], help="write only this cache, leaving the others as they are")
     args = parser.parse_args()
 
@@ -288,19 +290,20 @@ def main() -> None:
     plot = fetch(args.example, PLOT)
 
     shutil.rmtree(CACHE, ignore_errors=True)
-    folders = []
+    entries = []
     for spec in SESSIONS:
-        folder = RESULTS / spec["asset"] / "contraqctor_qc"
-        shutil.rmtree(folder.parent, ignore_errors=True)
+        asset = spec["asset"]
+        folder = RESULTS / asset
+        shutil.rmtree(folder, ignore_errors=True)
         (folder / "assets").mkdir(parents=True)
         results = make_session(template, spec)
         (folder / "results.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8", newline="\n")
         (folder / PLOT).write_bytes(plot)
-        read_results(folder)  # the file must still be valid
-        folders.append(folder)
+        # read back, so the file must still be valid; the results folder is the asset folder itself
+        entries.append((read_results(folder), asset, asset, asset))
 
-    build_cache(folders, CACHE)
-    print(f"wrote {len(folders)} sessions to {RESULTS} and their cache to {CACHE}")
+    append_to_cache(CACHE, entries)
+    print(f"wrote {len(entries)} sessions to {RESULTS} and their cache to {CACHE}")
     make_many(template)
     print(f"wrote the 42-session cache to {MANY}")
     make_insights(template)

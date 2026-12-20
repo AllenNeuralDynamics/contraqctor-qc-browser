@@ -6,6 +6,10 @@ namespace Qc.Core.Matrix;
 /// They are never derived from the session id, asset name or session name.
 /// </remarks>
 /// <param name="Experimenters">The session's experimenters, joined by <c>", "</c>; null when unknown.</param>
+/// <param name="Location">
+/// The session's results folder relative to the data root (the cache's <c>location</c>); null when unknown,
+/// in which case the folder is <paramref name="AssetName"/>.
+/// </param>
 public sealed record SessionColumn(
     string SessionId,
     string RunId,
@@ -13,7 +17,8 @@ public sealed record SessionColumn(
     DateTimeOffset? Date,
     string? RigName,
     string? SubjectId,
-    string? Experimenters = null);
+    string? Experimenters = null,
+    string? Location = null);
 
 /// <summary>One result of one session, as input to the matrix.</summary>
 /// <param name="Instance">Dynamic collection instance name; empty when the stream has no instance.</param>

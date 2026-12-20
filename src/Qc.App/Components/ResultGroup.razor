@@ -20,7 +20,7 @@
             @foreach (var row in Block.Rows)
             {
                 var highlighted = Key is not null && row.Entries.Any(e => e.Key == Key);
-                <ResultCard Row="row" AssetName="@AssetName" Group="@Group" Highlight="highlighted" Open="highlighted" InBlock="true" />
+                <ResultCard Row="row" AssetName="@AssetName" Location="@Location" Group="@Group" Highlight="highlighted" Open="highlighted" InBlock="true" />
             }
         </div>
     </div>
@@ -32,6 +32,9 @@
 
     /// <summary>The session's asset name, for the rows' links.</summary>
     [Parameter, EditorRequired] public string AssetName { get; set; } = "";
+
+    /// <summary>The session's results folder relative to the data root (the cache's <c>location</c>); null when unknown.</summary>
+    [Parameter] public string? Location { get; set; }
 
     /// <summary>The group the block sits in.</summary>
     [Parameter] public string Group { get; set; } = "";

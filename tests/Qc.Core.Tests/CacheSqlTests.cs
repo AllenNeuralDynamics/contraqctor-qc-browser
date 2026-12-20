@@ -108,10 +108,18 @@ public class CacheSqlTests
     }
 
     [Fact]
+    public void LocationOfFindsTheLatestSessionOfAnAssetAndEscapesIt()
+    {
+        Assert.Equal(
+            "SELECT location FROM sessions WHERE asset_name = 'x'' OR ''1''=''1' ORDER BY created DESC, run_id DESC LIMIT 1",
+            CacheSql.LocationOf("x' OR '1'='1"));
+    }
+
+    [Fact]
     public void SessionsWithoutFiltersPagesTheNewestFirst()
     {
         Assert.Equal(
-            "SELECT session_id, run_id, asset_name, session_date AS \"date\", rig_name, subject_id, experimenter"
+            "SELECT session_id, run_id, asset_name, session_date AS \"date\", rig_name, subject_id, experimenter, location"
             + " FROM sessions WHERE true ORDER BY \"date\" DESC NULLS LAST, session_id LIMIT 60 OFFSET 120",
             CacheSql.Sessions(NoFilter(60, 120)));
     }
@@ -131,7 +139,7 @@ public class CacheSqlTests
             0);
 
         Assert.Equal(
-            "SELECT session_id, run_id, asset_name, session_date AS \"date\", rig_name, subject_id, experimenter"
+            "SELECT session_id, run_id, asset_name, session_date AS \"date\", rig_name, subject_id, experimenter, location"
             + " FROM sessions"
             + " WHERE session_date >= TIMESTAMPTZ '2026-01-02 11:04:05.000000+00'"
             + " AND session_date <= TIMESTAMPTZ '2026-02-01 00:00:00.000000+00'"
@@ -161,7 +169,7 @@ public class CacheSqlTests
     public void SessionSelectsOneSessionById()
     {
         Assert.Equal(
-            "SELECT session_id, run_id, asset_name, session_date AS \"date\", rig_name, subject_id, experimenter"
+            "SELECT session_id, run_id, asset_name, session_date AS \"date\", rig_name, subject_id, experimenter, location"
             + " FROM sessions WHERE session_id = 'O''Brien_1'",
             CacheSql.Session("O'Brien_1"));
     }

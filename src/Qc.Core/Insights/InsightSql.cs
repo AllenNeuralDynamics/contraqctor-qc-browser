@@ -241,7 +241,7 @@ public static class InsightSql
     /// and <c>contract_name</c>, <c>contract_version</c> and <c>contraqctor_version</c>.
     /// </summary>
     public static string CompareSessions(IReadOnlyList<string> sessionIds) =>
-        "SELECT session_id, run_id, asset_name, session_date AS \"date\", rig_name, subject_id, experimenter,"
+        "SELECT session_id, run_id, asset_name, session_date AS \"date\", rig_name, subject_id, experimenter, location,"
         + $" contract_name, contract_version, contraqctor_version FROM sessions WHERE {InSessions(sessionIds)} ORDER BY session_id";
 
     /// <summary>Every metric of the sessions, with the columns <c>session_id</c>, <c>key</c>, <c>instance</c>, <c>name</c>, <c>value</c>, <c>unit</c>, <c>min</c> and <c>max</c>.</summary>

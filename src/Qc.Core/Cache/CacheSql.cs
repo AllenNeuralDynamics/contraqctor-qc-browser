@@ -45,7 +45,7 @@ public static class CacheSql
     // were written (created) is not its date, so it stays null and sorts after every dated session.
     private const string SessionDate = "session_date";
 
-    private const string SessionColumns = $"session_id, run_id, asset_name, {SessionDate} AS \"date\", rig_name, subject_id, experimenter";
+    private const string SessionColumns = $"session_id, run_id, asset_name, {SessionDate} AS \"date\", rig_name, subject_id, experimenter, location";
 
     /// <summary>
     /// Statements (separated by <c>;</c>) that (re)define the <c>sessions</c>, <c>results</c> and
@@ -97,8 +97,8 @@ public static class CacheSql
 
     /// <summary>
     /// A page of sessions matching <paramref name="filter"/>, newest first, with the columns
-    /// <c>session_id</c>, <c>run_id</c>, <c>asset_name</c>, <c>date</c>, <c>rig_name</c>, <c>subject_id</c> and
-    /// <c>experimenter</c>. Experimenters match when the session's list holds any of them; sessions match their
+    /// <c>session_id</c>, <c>run_id</c>, <c>asset_name</c>, <c>date</c>, <c>rig_name</c>, <c>subject_id</c>,
+    /// <c>experimenter</c> and <c>location</c>. Experimenters match when the session's list holds any of them; sessions match their
     /// <c>session_id</c>, <c>asset_name</c> or <c>session_name</c> exactly.
     /// <c>date</c> is the session date, null when the results have none; such sessions come last and a
     /// date bound leaves them out.
@@ -139,6 +139,13 @@ public static class CacheSql
     /// <summary>The session <paramref name="sessionId"/>, with the columns of <see cref="Sessions"/>; no row when it is not in the cache.</summary>
     public static string Session(string sessionId) =>
         $"SELECT {SessionColumns} FROM sessions WHERE session_id = {Literal(sessionId)}";
+
+    /// <summary>
+    /// The <c>location</c> (results folder relative to the data root) of the latest session whose <c>asset_name</c> is
+    /// <paramref name="assetName"/>; no row when it is not in the cache.
+    /// </summary>
+    public static string LocationOf(string assetName) =>
+        $"SELECT location FROM sessions WHERE asset_name = {Literal(assetName)} ORDER BY created DESC, run_id DESC LIMIT 1";
 
     /// <summary>
     /// The results of the sessions, with the columns <c>session_id</c>, <c>key</c>, <c>stream_path</c>,

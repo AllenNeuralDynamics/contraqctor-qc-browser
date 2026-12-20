@@ -191,11 +191,17 @@ public sealed class AgentToolbox
         JsonNode? json;
         try
         {
-            json = await results.GetJsonAsync(assetName, ct);
+            // the folder is the cache's location of the session; without one, the asset name
+            var location = await cache.LocationAsync(assetName, ct);
+            json = await results.GetJsonAsync(assetName, location, ct);
         }
         catch (JsonException ex)
         {
             throw new AgentToolException($"The results of {assetName} are not valid JSON: {ex.Message}");
+        }
+        catch (InvalidDataException ex)
+        {
+            throw new AgentToolException($"The results folder of {assetName} is not valid: {ex.Message}");
         }
         if (json is not JsonObject file) throw new AgentToolException($"The results of {assetName} are not a JSON object.");
 

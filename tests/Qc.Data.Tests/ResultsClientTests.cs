@@ -25,10 +25,10 @@ public class ResultsClientTests
     [Fact]
     public async Task GetReadsTheResultsOfAnAsset()
     {
-        var http = new FakeHandler().Respond(Root + "asset_1/contraqctor_qc/results.json", ResultsWithKeys("Qc.test_0", "Qc.test_1"));
+        var http = new FakeHandler().Respond(Root + "asset_1/results.json", ResultsWithKeys("Qc.test_0", "Qc.test_1"));
         var client = new ResultsClient(new HttpClient(http), new Uri(Root));
 
-        var file = await client.GetAsync("asset_1");
+        var file = await client.GetAsync("asset_1", "asset_1");
 
         Assert.Equal("0.6.1", file.ContraqctorVersion);
         Assert.Equal(["Qc.test_0", "Qc.test_1"], file.Results.Select(r => r.Key));
@@ -37,22 +37,22 @@ public class ResultsClientTests
     [Fact]
     public async Task GetUsesAbsoluteUrisFromTheRootNotTheBaseAddress()
     {
-        var http = new FakeHandler().Respond(Root + "asset_1/contraqctor_qc/results.json", ResultsWithKeys("k"));
+        var http = new FakeHandler().Respond(Root + "asset_1/results.json", ResultsWithKeys("k"));
         var client = new ResultsClient(new HttpClient(http) { BaseAddress = new Uri("https://app.example.org/browser/") }, new Uri(Root));
 
-        await client.GetAsync("asset_1");
+        await client.GetAsync("asset_1", "asset_1");
 
-        Assert.Equal(Root + "asset_1/contraqctor_qc/results.json", Assert.Single(http.Requests).AbsoluteUri);
+        Assert.Equal(Root + "asset_1/results.json", Assert.Single(http.Requests).AbsoluteUri);
     }
 
     [Fact]
     public async Task GetDropsEntriesWithoutAKeyAndWarns()
     {
-        var http = new FakeHandler().Respond(Root + "asset_1/contraqctor_qc/results.json", ResultsWithKeys("Qc.test_0", null, "", "Qc.test_3"));
+        var http = new FakeHandler().Respond(Root + "asset_1/results.json", ResultsWithKeys("Qc.test_0", null, "", "Qc.test_3"));
         var logger = new ListLogger<ResultsClient>();
         var client = new ResultsClient(new HttpClient(http), new Uri(Root), logger);
 
-        var file = await client.GetAsync("asset_1");
+        var file = await client.GetAsync("asset_1", "asset_1");
 
         Assert.Equal(["Qc.test_0", "Qc.test_3"], file.Results.Select(r => r.Key));
         var warning = Assert.Single(logger.Warnings);
@@ -64,10 +64,10 @@ public class ResultsClientTests
     [Fact]
     public async Task GetDoesNotWarnWhenEveryEntryHasAKey()
     {
-        var http = new FakeHandler().Respond(Root + "asset_1/contraqctor_qc/results.json", ResultsWithKeys("a", "b"));
+        var http = new FakeHandler().Respond(Root + "asset_1/results.json", ResultsWithKeys("a", "b"));
         var logger = new ListLogger<ResultsClient>();
 
-        await new ResultsClient(new HttpClient(http), new Uri(Root), logger).GetAsync("asset_1");
+        await new ResultsClient(new HttpClient(http), new Uri(Root), logger).GetAsync("asset_1", "asset_1");
 
         Assert.Empty(logger.Warnings);
     }
@@ -77,21 +77,21 @@ public class ResultsClientTests
     {
         var client = new ResultsClient(new HttpClient(new FakeHandler()), new Uri(Root));
 
-        var error = await Assert.ThrowsAsync<HttpRequestException>(() => client.GetAsync("asset_1"));
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() => client.GetAsync("asset_1", "asset_1"));
 
         Assert.Equal(HttpStatusCode.NotFound, error.StatusCode);
-        Assert.Contains(Root + "asset_1/contraqctor_qc/results.json", error.Message);
+        Assert.Contains(Root + "asset_1/results.json", error.Message);
     }
 
     [Fact]
-    public void ArtifactUriJoinsRootAssetFolderAndPath()
+    public void ArtifactUriJoinsRootLocationAndPath()
     {
         var client = new ResultsClient(new HttpClient(), new Uri(Root));
         var artifact = new Artifact { Name = "asset", Path = "assets/Behavior.test_event_plot.asset.png" };
 
         Assert.Equal(
-            new Uri("https://data.example.org/qc/asset_1/contraqctor_qc/assets/Behavior.test_event_plot.asset.png"),
-            client.ArtifactUri("asset_1", artifact));
+            new Uri("https://data.example.org/qc/asset_1/assets/Behavior.test_event_plot.asset.png"),
+            client.ArtifactUri("asset_1", "asset_1", artifact));
     }
 
     [Fact]
@@ -101,8 +101,56 @@ public class ResultsClientTests
         var artifact = new Artifact { Path = "assets/a plot#1.png" };
 
         Assert.Equal(
-            "http://localhost:8000/my%20asset/contraqctor_qc/assets/a%20plot%231.png",
-            client.ArtifactUri("my asset", artifact).AbsoluteUri);
+            "http://localhost:8000/my%20asset/assets/a%20plot%231.png",
+            client.ArtifactUri("my asset", null, artifact).AbsoluteUri);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("  ")]
+    public void FolderFallsBackToTheAssetNameWithoutALocation(string? location)
+    {
+        var client = new ResultsClient(new HttpClient(), new Uri(Root));
+
+        Assert.Equal(Root + "asset_1/", client.FolderUri("asset_1", location).AbsoluteUri);
+    }
+
+    [Fact]
+    public async Task GetReadsAnOldStyleLocationInsideTheAsset()
+    {
+        var http = new FakeHandler().Respond(Root + "asset_1/contraqctor_qc/results.json", ResultsWithKeys("k"));
+        var client = new ResultsClient(new HttpClient(http), new Uri(Root));
+
+        var file = await client.GetAsync("asset_1", "asset_1/contraqctor_qc");
+
+        Assert.Equal(["k"], file.Results.Select(r => r.Key));
+        Assert.Equal(Root + "asset_1/contraqctor_qc/results.json", Assert.Single(http.Requests).AbsoluteUri);
+        Assert.Equal(
+            Root + "asset_1/contraqctor_qc/assets/a.png",
+            client.ArtifactUri("asset_1", "asset_1/contraqctor_qc", new Artifact { Path = "assets/a.png" }).AbsoluteUri);
+    }
+
+    [Fact]
+    public void FolderEscapesEachSegmentOfTheLocationButNotTheSlashes()
+    {
+        var client = new ResultsClient(new HttpClient(), new Uri(Root));
+
+        Assert.Equal(Root + "my%20asset%231/qc%3Fout/", client.FolderUri("ignored", "my asset#1/qc?out").AbsoluteUri);
+        Assert.Equal(
+            Root + "my%20asset%231/qc%3Fout/assets/a%20b.png",
+            client.ArtifactUri("ignored", "my asset#1/qc?out", new Artifact { Path = "assets/a b.png" }).AbsoluteUri);
+    }
+
+    [Theory]
+    [InlineData("../elsewhere")]
+    [InlineData("asset_1/../../x")]
+    [InlineData("a//b")]
+    public void FolderRejectsALocationLeavingTheRoot(string location)
+    {
+        var client = new ResultsClient(new HttpClient(), new Uri(Root));
+
+        Assert.Throws<InvalidDataException>(() => client.FolderUri("asset_1", location));
     }
 
     [Theory]
@@ -113,19 +161,19 @@ public class ResultsClientTests
     {
         var client = new ResultsClient(new HttpClient(), new Uri(Root));
 
-        Assert.Throws<InvalidDataException>(() => client.ArtifactUri("asset_1", new Artifact { Path = path }));
+        Assert.Throws<InvalidDataException>(() => client.ArtifactUri("asset_1", "asset_1", new Artifact { Path = path }));
     }
 
     [Fact]
     public async Task ReadArtifactReturnsAtMostOneByteMoreThanTheLimit()
     {
-        var url = Root + "asset_1/contraqctor_qc/assets/log.txt";
+        var url = Root + "asset_1/assets/log.txt";
         var http = new FakeHandler().Respond(url, new string('x', 50));
         var client = new ResultsClient(new HttpClient(http), new Uri(Root));
         var artifact = new Artifact { Path = "assets/log.txt", MediaType = "text/plain" };
 
-        Assert.Equal(11, (await client.ReadArtifactAsync("asset_1", artifact, limit: 10)).Length);
-        Assert.Equal(50, (await client.ReadArtifactAsync("asset_1", artifact, limit: 100)).Length);
+        Assert.Equal(11, (await client.ReadArtifactAsync("asset_1", "asset_1", artifact, limit: 10)).Length);
+        Assert.Equal(50, (await client.ReadArtifactAsync("asset_1", "asset_1", artifact, limit: 100)).Length);
     }
 
     [Fact]
@@ -134,9 +182,9 @@ public class ResultsClientTests
         var client = new ResultsClient(new HttpClient(new FakeHandler()), new Uri(Root));
 
         var error = await Assert.ThrowsAsync<HttpRequestException>(
-            () => client.ReadArtifactAsync("asset_1", new Artifact { Path = "assets/gone.csv" }, limit: 10));
+            () => client.ReadArtifactAsync("asset_1", null, new Artifact { Path = "assets/gone.csv" }, limit: 10));
 
-        Assert.Contains(Root + "asset_1/contraqctor_qc/assets/gone.csv", error.Message);
+        Assert.Contains(Root + "asset_1/assets/gone.csv", error.Message);
         Assert.Contains("404", error.Message);
     }
 }

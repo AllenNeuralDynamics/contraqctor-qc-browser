@@ -33,6 +33,7 @@ public class AgentToolboxTests
     private int rowsToReturn = 3;
     private string? engineError;
     private readonly List<string> wrapped = [];
+    private readonly Dictionary<string, string?> locations = new() { ["rig-a_1"] = "rig-a_1" };
 
     private IReadOnlyList<Dictionary<string, object?>> Answer(string sql)
     {
@@ -42,6 +43,12 @@ public class AgentToolboxTests
             if (engineError is not null) throw new QueryEngineException(engineError);
             return Enumerable.Range(0, rowsToReturn)
                 .Select(i => new Dictionary<string, object?> { ["session_id"] = $"s{i}", ["n"] = (long)i, ["v"] = i == 0 ? double.NaN : 0.5 })
+                .ToList();
+        }
+        if (sql.StartsWith("SELECT location FROM sessions", StringComparison.Ordinal))
+        {
+            return locations.Where(l => sql.Contains($"asset_name = '{l.Key}'", StringComparison.Ordinal))
+                .Select(l => new Dictionary<string, object?> { ["location"] = l.Value })
                 .ToList();
         }
         if (sql.Contains("'rig' AS facet", StringComparison.Ordinal))
@@ -59,7 +66,7 @@ public class AgentToolboxTests
     private AgentToolbox Create(bool manifest = true, IPythonSandbox? sandbox = null, AgentOutputs? outputs = null)
     {
         if (manifest) http.Respond(Root + "cache/manifest.json", ManifestText);
-        http.Respond(Root + "rig-a_1/contraqctor_qc/results.json", ResultsText);
+        http.Respond(Root + "rig-a_1/results.json", ResultsText);
         var client = new HttpClient(http);
         var cache = new CacheClient(client, new FakeEngine(Answer), new Uri(Root));
         var results = new ResultsClient(client, new Uri(Root));
@@ -181,6 +188,29 @@ public class AgentToolboxTests
         var full = await toolbox.ExecuteAsync("get_session_results", Args("""{"asset_name": "rig-a_1", "include_tracebacks": true}"""), default);
         Assert.StartsWith("Traceback", (string)full["results"]![1]!["error"]!["traceback"]!);
         Assert.Equal("r2", (string)full["saved_as"]!);
+    }
+
+    [Fact]
+    public async Task SessionResultsReadTheFolderAtTheCachedLocation()
+    {
+        locations["rig-a_2"] = "rig-a_2/contraqctor_qc";
+        http.Respond(Root + "rig-a_2/contraqctor_qc/results.json", ResultsText);
+
+        var file = await Create().ExecuteAsync("get_session_results", Args("""{"asset_name": "rig-a_2", "include_tracebacks": false}"""), default);
+
+        Assert.Equal(2, file["results"]!.AsArray().Count);
+        Assert.Contains(http.Requests, r => r.AbsoluteUri == Root + "rig-a_2/contraqctor_qc/results.json");
+    }
+
+    [Fact]
+    public async Task SessionResultsFallBackToTheAssetFolderWithoutALocation()
+    {
+        locations["rig-a_3"] = null;
+        http.Respond(Root + "rig-a_3/results.json", ResultsText);
+
+        var file = await Create().ExecuteAsync("get_session_results", Args("""{"asset_name": "rig-a_3", "include_tracebacks": false}"""), default);
+
+        Assert.Equal(2, file["results"]!.AsArray().Count);
     }
 
     [Theory]

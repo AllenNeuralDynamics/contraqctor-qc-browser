@@ -8,7 +8,7 @@ const RATE = 'EventsQc.test_event_rate @ events';
 const PLOT = 'EventsQc.test_event_plot @ events';
 const REGISTER = 'EventsQc.test_register_errors @ events';
 const CAMERA = 'CameraQc.test_frame_rate @ cameras[*]';
-const RESULTS_JSON = `**/fixtures/results/${SESSION}/contraqctor_qc/results.json`;
+const RESULTS_JSON = `**/fixtures/results/${SESSION}/results.json`;
 const SESSION_READY = '.session-page .result, .session-page .all-passed, .session-page .msg.error';
 const ALL = 'passed=show&';
 const TEST_READY = '.test-page .charts, .test-page .failing-panel, .test-page .empty:not(.loading), .test-page .msg.error';
@@ -53,7 +53,7 @@ describe('session page', () => {
     assert.deepEqual(await page.$$eval('.group > h2 .name', els => els.map(e => e.textContent)), ['Behavior', 'Cameras', 'Session']);
 
     const img = page.locator(`.result[data-key="${PLOT}"] img`);
-    assert.match(await img.getAttribute('src'), /\/fixtures\/results\/rig-a_100002_2026-01-06\/contraqctor_qc\/assets\/Behavior\.test_event_plot\.asset\.png$/);
+    assert.match(await img.getAttribute('src'), /\/fixtures\/results\/rig-a_100002_2026-01-06\/assets\/Behavior\.test_event_plot\.asset\.png$/);
     assert.equal(await img.getAttribute('loading'), 'lazy');
 
     // with more than one problem every row starts collapsed, and opens on a click
@@ -128,7 +128,7 @@ describe('session page', () => {
       'pic.svg': ['image/svg+xml', '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>'],
     };
     for (const [name, [type, body]] of Object.entries(files)) {
-      await page.route(`**/${SESSION}/contraqctor_qc/assets/${name}`, r => r.fulfill({ status: 200, contentType: type, body }));
+      await page.route(`**/${SESSION}/assets/${name}`, r => r.fulfill({ status: 200, contentType: type, body }));
     }
     const { appUrl } = await import('../helpers.mjs');
     await page.goto(appUrl() + sessionUrl(SESSION, `key=${encodeURIComponent(PLOT)}&`));

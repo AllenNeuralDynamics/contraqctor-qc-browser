@@ -5,14 +5,13 @@ using Qc.Core.Results;
 namespace Qc.Data.Results;
 
 /// <summary>
-/// Reads a session's results folder over HTTP: <c>&lt;root&gt;&lt;asset name&gt;/contraqctor_qc/results.json</c>
-/// and the artifacts next to it.
+/// Reads a session's results folder over HTTP: <c>&lt;root&gt;&lt;location&gt;/results.json</c> and the artifacts
+/// next to it. The location is the cache's <c>location</c> column (the folder relative to the root, such as
+/// <c>&lt;asset name&gt;</c>, or <c>&lt;asset name&gt;/contraqctor_qc</c> for results written before the folder was
+/// flattened); without one, the folder is the asset name.
 /// </summary>
 public sealed class ResultsClient
 {
-    /// <summary>Name of the results folder inside an asset.</summary>
-    public const string ResultsFolder = "contraqctor_qc";
-
     private readonly HttpClient http;
     private readonly ILogger<ResultsClient>? logger;
     private readonly Uri root;
@@ -27,9 +26,22 @@ public sealed class ResultsClient
         this.root = RelativePath.AsFolder(root);
     }
 
-    /// <summary>Address of the results folder of an asset, ending in <c>/</c>.</summary>
-    public Uri FolderUri(string assetName) =>
-        new(root, Uri.EscapeDataString(assetName) + "/" + ResultsFolder + "/");
+    /// <summary>
+    /// The results folder of a session relative to the root: <paramref name="location"/>, or
+    /// <paramref name="assetName"/> when the location is null or empty. Leading and trailing <c>/</c> are dropped.
+    /// </summary>
+    public static string Folder(string assetName, string? location) =>
+        (string.IsNullOrWhiteSpace(location) ? assetName : location).Trim('/');
+
+    /// <summary>
+    /// Address of the results folder of a session, ending in <c>/</c>. Each segment of the folder is escaped;
+    /// the <c>/</c> between them are kept.
+    /// </summary>
+    /// <param name="assetName">The session's asset name, the folder when there is no location.</param>
+    /// <param name="location">The cache's <c>location</c> of the session; null or empty when unknown.</param>
+    /// <exception cref="InvalidDataException">The folder is empty or has an empty, <c>.</c> or <c>..</c> segment.</exception>
+    public Uri FolderUri(string assetName, string? location) =>
+        RelativePath.AsFolder(RelativePath.Resolve(root, Folder(assetName, location)));
 
     /// <summary>
     /// Reads the results of an asset. Entries without a <c>key</c> (missing or empty) cannot be told
@@ -37,9 +49,9 @@ public sealed class ResultsClient
     /// </summary>
     /// <exception cref="HttpRequestException">The file could not be read; the message has its address.</exception>
     /// <exception cref="System.Text.Json.JsonException">The file is not a valid results file.</exception>
-    public async Task<ResultsFile> GetAsync(string assetName, CancellationToken ct = default)
+    public async Task<ResultsFile> GetAsync(string assetName, string? location, CancellationToken ct = default)
     {
-        var uri = new Uri(FolderUri(assetName), "results.json");
+        var uri = new Uri(FolderUri(assetName, location), "results.json");
         using var response = await http.GetAsync(uri, ct);
         if (!response.IsSuccessStatusCode)
         {
@@ -62,9 +74,9 @@ public sealed class ResultsClient
     /// <summary>The results of an asset as JSON, exactly as stored (for the agent, which reads every field).</summary>
     /// <exception cref="HttpRequestException">The file could not be read; the message has its address.</exception>
     /// <exception cref="System.Text.Json.JsonException">The file is not JSON.</exception>
-    public async Task<System.Text.Json.Nodes.JsonNode?> GetJsonAsync(string assetName, CancellationToken ct = default)
+    public async Task<System.Text.Json.Nodes.JsonNode?> GetJsonAsync(string assetName, string? location, CancellationToken ct = default)
     {
-        var uri = new Uri(FolderUri(assetName), "results.json");
+        var uri = new Uri(FolderUri(assetName, location), "results.json");
         using var response = await http.GetAsync(uri, ct);
         if (!response.IsSuccessStatusCode)
         {
@@ -77,8 +89,8 @@ public sealed class ResultsClient
 
     /// <summary>Address of an artifact of an asset's results.</summary>
     /// <exception cref="InvalidDataException">The artifact path leaves the results folder.</exception>
-    public Uri ArtifactUri(string assetName, Artifact artifact) =>
-        RelativePath.Resolve(FolderUri(assetName), artifact.Path);
+    public Uri ArtifactUri(string assetName, string? location, Artifact artifact) =>
+        RelativePath.Resolve(FolderUri(assetName, location), artifact.Path);
 
     /// <summary>
     /// Reads an artifact of an asset's results, at most <paramref name="limit"/> + 1 bytes, so the caller can
@@ -86,10 +98,10 @@ public sealed class ResultsClient
     /// </summary>
     /// <exception cref="HttpRequestException">The file could not be read; the message has its address.</exception>
     /// <exception cref="InvalidDataException">The artifact path leaves the results folder.</exception>
-    public async Task<byte[]> ReadArtifactAsync(string assetName, Artifact artifact, int limit, CancellationToken ct = default)
+    public async Task<byte[]> ReadArtifactAsync(string assetName, string? location, Artifact artifact, int limit, CancellationToken ct = default)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(limit);
-        var uri = ArtifactUri(assetName, artifact);
+        var uri = ArtifactUri(assetName, location, artifact);
         using var response = await http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct);
         if (!response.IsSuccessStatusCode)
         {

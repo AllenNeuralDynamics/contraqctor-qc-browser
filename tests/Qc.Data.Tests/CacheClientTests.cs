@@ -146,14 +146,25 @@ public class CacheClientTests
                 new()
                 {
                     ["session_id"] = "s1", ["run_id"] = "r1", ["asset_name"] = "behavior_s1",
-                    ["date"] = null, ["rig_name"] = null, ["subject_id"] = "000001",
+                    ["date"] = null, ["rig_name"] = null, ["subject_id"] = "000001", ["location"] = "behavior_s1",
                 },
             ]
             : []);
 
-        Assert.Equal(new SessionColumn("s1", "r1", "behavior_s1", null, null, "000001"), await client.SessionAsync("s1"));
+        Assert.Equal(new SessionColumn("s1", "r1", "behavior_s1", null, null, "000001", Location: "behavior_s1"), await client.SessionAsync("s1"));
         Assert.Null(await client.SessionAsync("other"));
         Assert.Equal(CacheSql.Session("s1"), engine.Queries[1]);
+    }
+
+    [Fact]
+    public async Task LocationReadsTheCachedFolderOfAnAsset()
+    {
+        var (client, _, _) = Create(sql => sql == CacheSql.LocationOf("behavior_s1")
+            ? [new() { ["location"] = "behavior_s1/contraqctor_qc" }]
+            : []);
+
+        Assert.Equal("behavior_s1/contraqctor_qc", await client.LocationAsync("behavior_s1"));
+        Assert.Null(await client.LocationAsync("other"));
     }
 
     [Fact]

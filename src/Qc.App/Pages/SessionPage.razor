@@ -142,14 +142,14 @@
                     if (block.Merged)
                     {
                         var inside = Key is not null && block.Rows.Any(r => r.Entries.Any(e => e.Key == Key));
-                        <ResultGroup Block="block" AssetName="@column.AssetName" Group="@section.Group" Key="@Key"
+                        <ResultGroup Block="block" AssetName="@column.AssetName" Location="@column.Location" Group="@section.Group" Key="@Key"
                                      Open="@ResultDisplay.OpenByDefault(block.First.First.Status, inside, problemRows)" />
                     }
                     else
                     {
                         var row = block.First;
                         var highlighted = Key is not null && row.Entries.Any(e => e.Key == Key);
-                        <ResultCard Row="row" AssetName="@column.AssetName" Group="@section.Group" Highlight="highlighted"
+                        <ResultCard Row="row" AssetName="@column.AssetName" Location="@column.Location" Group="@section.Group" Highlight="highlighted"
                                     Open="@ResultDisplay.OpenByDefault(row.First.Status, highlighted, problemRows)" />
                     }
                 }
@@ -229,7 +229,7 @@
                 error = $"Session {id} is not in the QC cache at {Cache.ManifestUri}.";
                 return;
             }
-            var results = await Results.GetAsync(found.AssetName);
+            var results = await Results.GetAsync(found.AssetName, found.Location);
             if (loaded != id) return;
             (column, file, sections) = (found, results, ResultDisplay.Sections(results.Results));
             ShowSections();

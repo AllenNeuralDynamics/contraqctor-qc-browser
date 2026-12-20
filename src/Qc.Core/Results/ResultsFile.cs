@@ -9,7 +9,7 @@ namespace Qc.Core.Results;
 // Non-nullable members normalize null to their default: the source-generated deserializer
 // assigns every init-only property, so a missing member would otherwise arrive as null.
 
-/// <summary>Contents of a <c>contraqctor_qc/results.json</c> file.</summary>
+/// <summary>Contents of a session's <c>results.json</c> file.</summary>
 public sealed record ResultsFile
 {
     /// <summary>Version of the results format. Kept as written, so readers can warn about unknown versions.</summary>

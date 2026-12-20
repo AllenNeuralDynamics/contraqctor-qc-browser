@@ -10,7 +10,7 @@ public class ResultsJsonTests
         Path.Combine([AppContext.BaseDirectory, "fixtures", "results", .. parts]);
 
     private static ResultsFile ParseExample() =>
-        ResultsJson.Parse(File.ReadAllText(FixturePath("example", "contraqctor_qc", "results.json")));
+        ResultsJson.Parse(File.ReadAllText(FixturePath("example", "results.json")));
 
     [Fact]
     public void ParsesExampleHeader()
@@ -91,7 +91,7 @@ public class ResultsJsonTests
         Assert.Equal("matplotlib-png", artifact.Codec);
         Assert.Equal("image/png", artifact.MediaType);
         Assert.Equal("assets/Behavior.test_event_plot.asset.png", artifact.Path);
-        Assert.True(File.Exists(FixturePath("example", "contraqctor_qc", artifact.Path)));
+        Assert.True(File.Exists(FixturePath("example", artifact.Path)));
     }
 
     private const string Minimal = """

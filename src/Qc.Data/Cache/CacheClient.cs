@@ -116,6 +116,16 @@ public sealed class CacheClient
         return rows?.Select(Column).FirstOrDefault(c => c.SessionId == sessionId);
     }
 
+    /// <summary>
+    /// The results folder (relative to the data root) of the latest session with the asset <paramref name="assetName"/>,
+    /// as the cache's <c>location</c>; null when it is not known (no cache, no such session, or no location).
+    /// </summary>
+    public async Task<string?> LocationAsync(string assetName, CancellationToken ct = default)
+    {
+        var rows = await RunAsync(CacheSql.LocationOf(assetName), ct);
+        return rows is { Count: > 0 } ? Text(rows[0], "location") : null;
+    }
+
     internal static SessionColumn Column(Dictionary<string, object?> r) => new(
         Text(r, "session_id") ?? "",
         Text(r, "run_id") ?? "",
@@ -123,7 +133,8 @@ public sealed class CacheClient
         Time(r, "date"),
         Text(r, "rig_name"),
         Text(r, "subject_id"),
-        Names(r, "experimenter"));
+        Names(r, "experimenter"),
+        Text(r, "location"));
 
     /// <summary>
     /// The values the filters can take (rigs, subjects, experimenters, session ids and names, contract versions) with
