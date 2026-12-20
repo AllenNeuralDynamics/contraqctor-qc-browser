@@ -5,6 +5,8 @@ import pytest
 from qc_runner import pipelines
 from qc_runner.cli import main
 
+REQUIRED = ["--session-table", "table.parquet", "--output", "out"]
+
 
 def fake_run_qc(session, output):
     return None
@@ -67,7 +69,7 @@ def test_cli_pipelines_none_installed_exits_nonzero(fake_registry, capsys):
 def test_cli_unknown_pipeline_exits_nonzero(fake_registry, capsys):
     fake_registry({"fake": fake_run_qc})
 
-    code = main(["run", "--pipeline", "nope"])
+    code = main(["run", "--pipeline", "nope", *REQUIRED])
 
     assert code != 0
     err = capsys.readouterr().err
@@ -78,7 +80,7 @@ def test_cli_unknown_pipeline_exits_nonzero(fake_registry, capsys):
 def test_cli_run_no_pipelines_installed_returns_2(fake_registry, capsys):
     fake_registry({})
 
-    assert main(["run", "--pipeline", "nope"]) == 2
+    assert main(["run", "--pipeline", "nope", *REQUIRED]) == 2
 
     assert "no pipelines" in capsys.readouterr().err.lower()
 
@@ -90,3 +92,34 @@ def test_cli_run_requires_pipeline(fake_registry):
         main(["run"])
 
     assert exc.value.code != 0
+
+
+class BrokenEntryPoint(FakeEntryPoint):
+    def load(self):
+        raise ImportError("no module named 'missing_dependency'")
+
+
+def test_broken_entry_point_is_left_out_and_logged(monkeypatch, caplog):
+    def entry_points(*, group=None, **kwargs):
+        return [FakeEntryPoint("fake", fake_run_qc), BrokenEntryPoint("broken", None)]
+
+    monkeypatch.setattr(importlib.metadata, "entry_points", entry_points)
+
+    found = pipelines.load_pipelines()
+
+    assert found == {"fake": fake_run_qc}
+    assert "broken" in caplog.text and "missing_dependency" in caplog.text
+    assert pipelines.broken_pipelines() == {"broken": "ImportError: no module named 'missing_dependency'"}
+
+
+def test_cli_pipelines_lists_broken_entry_points(monkeypatch, capsys):
+    def entry_points(*, group=None, **kwargs):
+        return [FakeEntryPoint("fake", fake_run_qc), BrokenEntryPoint("broken", None)]
+
+    monkeypatch.setattr(importlib.metadata, "entry_points", entry_points)
+
+    assert main(["pipelines"]) == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "fake"
+    assert lines[1].startswith("broken") and "broken:" in lines[1] and "missing_dependency" in lines[1]

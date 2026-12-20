@@ -31,6 +31,8 @@ TRACEBACK_LIMIT = 20 * 1024
 """Most bytes of the subprocess's stderr kept in an error result's traceback (the tail is kept)."""
 TRUNCATED = "[... earlier output truncated]\n"
 _LAST_LINE_LIMIT = 500
+FRESHNESS_TOLERANCE = datetime.timedelta(seconds=2)
+"""Slack in telling fresh results from an earlier run's, for ``created`` timestamps stored truncated or rounded."""
 
 
 class QCProcessError(Exception):
@@ -95,12 +97,13 @@ def _run_child(pipeline: str, session_path: Path, output: str, timeout_s: float)
 
 
 def _fresh_results(folder: Any, since: datetime.datetime) -> tuple[ResultsFile | None, str]:
-    """Returns the results in ``folder`` if written at or after ``since``, else None and why."""
+    """Returns the results in ``folder`` if written at or after ``since`` (less ``FRESHNESS_TOLERANCE``), else None
+    and why."""
     try:
         results = read_results(folder)
     except Exception as error:
         return None, f"{type(error).__name__}: {error}"
-    if results.created < since:
+    if results.created < since - FRESHNESS_TOLERANCE:
         return None, f"the results in {folder} are from an earlier run ({results.created.isoformat()})"
     return results, ""
 
@@ -125,7 +128,8 @@ def process_session(
     """Runs a pipeline's QC on one session in a subprocess and returns the results it leaves.
 
     Runs ``python -m qc_runner.child <pipeline> <session_path> <output_root>/<asset_name>``, killing it (and, on POSIX,
-    the processes it started) after ``timeout_s`` seconds. If it times out, exits non-zero, or exits without writing
+    the processes it started) after ``timeout_s`` seconds. On Windows a timeout kills only the direct child: processes
+    the pipeline started itself may outlive it. If it times out, exits non-zero, or exits without writing
     fresh results, a results folder with one ``error`` result is written in their place.
 
     Args:

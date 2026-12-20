@@ -53,7 +53,10 @@ def _cause(error: BaseException) -> str:
 
 
 def _date(value: Any) -> datetime.datetime | None:
-    """Returns a session date as a UTC-aware datetime; a naive one is taken as UTC, an unparsable one gives None."""
+    """Returns a session date as a UTC-aware datetime; a naive one is taken as UTC, a ``date`` as midnight UTC, and an
+    unparsable one gives None."""
+    if isinstance(value, datetime.date) and not isinstance(value, datetime.datetime):
+        return datetime.datetime(value.year, value.month, value.day, tzinfo=datetime.UTC)
     if isinstance(value, str):
         try:
             value = datetime.datetime.fromisoformat(value)
@@ -78,15 +81,15 @@ def _row(record: dict[str, Any]) -> SessionRow | None:
     session_id = record.get("session_id")
     location = record.get("raw_s3_location")
     if not session_id or not str(session_id).strip():
-        logger.warning("Skipping a session table row with an empty session_id (raw_s3_location %r).", location)
+        logger.info("Skipping a session table row with an empty session_id (raw_s3_location %r).", location)
         return None
     if not location or not str(location).strip():
-        logger.warning("Skipping session %r: its raw_s3_location is empty.", session_id)
+        logger.info("Skipping session %r: its raw_s3_location is empty.", session_id)
         return None
     location = str(location).strip()
     asset_name = _asset_name(location)
     if not asset_name:
-        logger.warning("Skipping session %r: raw_s3_location %r names no asset.", session_id, location)
+        logger.info("Skipping session %r: raw_s3_location %r names no asset.", session_id, location)
         return None
     version = record.get("data_contract_version")
     return SessionRow(
@@ -101,7 +104,8 @@ def _row(record: dict[str, Any]) -> SessionRow | None:
 def read_session_table(url: str) -> list[SessionRow]:
     """Reads the session table from an ``https://`` or ``s3://`` URL or a local path.
 
-    Rows without a ``session_id`` or a ``raw_s3_location`` are dropped with a logged reason.
+    Rows without a ``session_id`` or a ``raw_s3_location`` are dropped, each logged at INFO with its reason and their
+    count in one WARNING. Of rows sharing a ``session_id``, only the one with the newest ``date`` is kept.
 
     Raises:
         RuntimeError: If the table cannot be read or lacks a required column; the message names the URL and the cause.
@@ -119,7 +123,19 @@ def read_session_table(url: str) -> list[SessionRow]:
     dropped = len(records) - len(rows)
     if dropped:
         logger.warning("Dropped %d of %d session table rows that cannot be processed.", dropped, len(records))
-    return rows
+    return _newest_per_session(rows)
+
+
+def _newest_per_session(rows: list[SessionRow]) -> list[SessionRow]:
+    """Keeps, of rows sharing a ``session_id``, the one with the newest ``date`` (a dated row over an undated one)."""
+    newest: dict[str, SessionRow] = {}
+    for row in rows:
+        kept = newest.get(row.session_id)
+        if kept is None or _newest_first(row) > _newest_first(kept):
+            newest[row.session_id] = row
+    if len(newest) < len(rows):
+        logger.info("Dropped %d session table rows whose session_id has a newer row.", len(rows) - len(newest))
+    return list(newest.values())
 
 
 def processed_session_ids(cache_root: Any) -> set[str]:
@@ -192,12 +208,17 @@ def local_session_path(raw_s3_location: str, mounts: Mapping[str, str]) -> Path 
 
 
 def mounted_sessions(rows: Iterable[SessionRow], mounts: Mapping[str, str]) -> list[tuple[SessionRow, Path]]:
-    """Pairs each session with its local folder, dropping (with a logged reason) those not under a mount."""
+    """Pairs each session with its local folder, dropping those not under a mount.
+
+    Each dropped session is logged at INFO with its reason, and their count in one WARNING.
+    """
     mounted = []
+    total = 0
     for row in rows:
+        total += 1
         path = local_session_path(row.raw_s3_location, mounts)
         if path is None:
-            logger.warning(
+            logger.info(
                 "Skipping session %r: raw_s3_location %r is not under any mount (%s).",
                 row.session_id,
                 row.raw_s3_location,
@@ -205,4 +226,6 @@ def mounted_sessions(rows: Iterable[SessionRow], mounts: Mapping[str, str]) -> l
             )
             continue
         mounted.append((row, path))
+    if len(mounted) < total:
+        logger.warning("Skipped %d of %d sessions that are not under any mount.", total - len(mounted), total)
     return mounted

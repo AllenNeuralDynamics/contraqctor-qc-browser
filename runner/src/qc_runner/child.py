@@ -36,9 +36,14 @@ def _extra_pipelines(spec: str) -> dict[str, Pipeline]:
     return found
 
 
+def extra_pipelines() -> dict[str, Pipeline]:
+    """Returns the pipelines registered through ``QC_RUNNER_EXTRA_PIPELINES``."""
+    return _extra_pipelines(os.environ.get(EXTRA_PIPELINES_ENV, ""))
+
+
 def pipelines() -> dict[str, Pipeline]:
     """Returns the installed pipelines with those of ``QC_RUNNER_EXTRA_PIPELINES`` merged over them."""
-    return {**load_pipelines(), **_extra_pipelines(os.environ.get(EXTRA_PIPELINES_ENV, ""))}
+    return {**load_pipelines(), **extra_pipelines()}
 
 
 def _output(location: str) -> Any:

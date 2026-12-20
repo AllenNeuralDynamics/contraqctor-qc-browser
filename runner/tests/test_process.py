@@ -1,3 +1,4 @@
+import datetime
 import os
 import sys
 import time
@@ -122,7 +123,10 @@ def test_pipeline_that_writes_nothing_gives_an_error(row, session, tmp_path):
 
 def test_stale_results_are_not_taken_for_new_ones(row, session, tmp_path):
     out = tmp_path / "out"
-    run(row, session, out, "writes")
+    folder = Path(run(row, session, out, "writes").location)
+    stale = read_results(folder)
+    stale.created -= datetime.timedelta(minutes=1)  # an earlier run, beyond the freshness tolerance
+    (folder / "results.json").write_text(stale.model_dump_json(), encoding="utf-8")
 
     entry = only_error(run(row, session, out, "nothing"))
 
@@ -186,3 +190,20 @@ def test_child_rejects_a_malformed_hook(monkeypatch):
 
     with pytest.raises(ValueError, match=child.EXTRA_PIPELINES_ENV):
         child.pipelines()
+
+
+def test_freshness_allows_for_truncated_timestamps(tmp_path):
+    from contraqctor.qc.base import Result, Status
+    from contraqctor.qc.results import write_results
+
+    from qc_runner.process import FRESHNESS_TOLERANCE, _fresh_results
+
+    folder = write_results({"g": [Result(status=Status.PASSED, result=None, test_name="t", suite_name="S")]}, tmp_path)
+    created = read_results(folder).created
+
+    fresh, _ = _fresh_results(folder, created + datetime.timedelta(seconds=1))
+    stale, reason = _fresh_results(folder, created + FRESHNESS_TOLERANCE + datetime.timedelta(seconds=1))
+
+    assert FRESHNESS_TOLERANCE == datetime.timedelta(seconds=2)
+    assert fresh is not None
+    assert stale is None and "earlier run" in reason

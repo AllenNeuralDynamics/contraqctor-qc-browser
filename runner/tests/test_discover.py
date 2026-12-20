@@ -102,9 +102,11 @@ def test_rows_without_location_or_id_are_dropped_with_reason(tmp_path, caplog):
         {"session_id": None, "raw_s3_location": "s3://aind-open-data/a_6", "date": _day(6)},
         {"session_id": "bucket_only", "raw_s3_location": "s3://aind-open-data/", "date": _day(7)},
     ]
-    with caplog.at_level(logging.WARNING, logger="qc_runner.discover"):
+    with caplog.at_level(logging.INFO, logger="qc_runner.discover"):
         table = read_session_table(str(_write_table(tmp_path / "session.parquet", rows)))
     assert [row.session_id for row in table] == ["s1", "s2", "s3"]
+    warnings = [record.getMessage() for record in caplog.records if record.levelno >= logging.WARNING]
+    assert len(warnings) == 1 and "4" in warnings[0]
     assert "no_location" in caplog.text and "raw_s3_location" in caplog.text
     assert "a_5" in caplog.text and "a_6" in caplog.text and "session_id" in caplog.text
     assert "bucket_only" in caplog.text
@@ -237,7 +239,42 @@ def test_mounted_sessions_drops_unmounted_with_reason(caplog):
         SessionRow("s1", "s3://aind-open-data/a_1", "a_1", None, _day(1)),
         SessionRow("s2", "s3://other-bucket/a_2", "a_2", None, _day(2)),
     ]
-    with caplog.at_level(logging.WARNING, logger="qc_runner.discover"):
+    with caplog.at_level(logging.INFO, logger="qc_runner.discover"):
         mounted = mounted_sessions(rows, MOUNTS)
     assert mounted == [(rows[0], Path("/mnt/aod/a_1"))]
+    infos = [record.getMessage() for record in caplog.records if record.levelno == logging.INFO]
+    warnings = [record.getMessage() for record in caplog.records if record.levelno >= logging.WARNING]
+    assert any("s2" in line for line in infos)
+    assert len(warnings) == 1 and "1 of 2" in warnings[0]
     assert "s2" in caplog.text and "s3://other-bucket/a_2" in caplog.text and "mount" in caplog.text
+
+
+def test_duplicate_session_ids_keep_the_newest_date(tmp_path):
+    rows = [
+        {"session_id": "s1", "raw_s3_location": "s3://aind-open-data/old", "date": _day(1)},
+        {"session_id": "s1", "raw_s3_location": "s3://aind-open-data/new", "date": _day(4)},
+        {"session_id": "s1", "raw_s3_location": "s3://aind-open-data/undated", "date": None},
+        {"session_id": "s2", "raw_s3_location": "s3://aind-open-data/a_2", "date": _day(2)},
+    ]
+
+    table = read_session_table(str(_write_table(tmp_path / "session.parquet", rows)))
+
+    assert sorted((row.session_id, row.asset_name) for row in table) == [("s1", "new"), ("s2", "a_2")]
+
+
+def test_date_values_become_midnight_utc(tmp_path):
+    schema = pa.schema(
+        [
+            pa.field("session_id", pa.string()),
+            pa.field("date", pa.date32()),
+            pa.field("data_contract_version", pa.string()),
+            pa.field("raw_s3_location", pa.string()),
+        ]
+    )
+    rows = [{"session_id": "s1", "date": datetime.date(2026, 1, 2), "raw_s3_location": "s3://aind-open-data/a_1"}]
+    path = tmp_path / "session.parquet"
+    pq.write_table(pa.Table.from_pylist(rows, schema=schema), path)
+
+    (row,) = read_session_table(str(path))
+
+    assert row.date == datetime.datetime(2026, 1, 2, tzinfo=UTC)

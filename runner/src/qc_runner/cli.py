@@ -1,19 +1,75 @@
-"""Command line entry point: ``qc-runner``."""
+"""Command line entry point: ``qc-runner``.
+
+``qc-runner run`` reads the session table, leaves out the sessions already in the cache at ``<output>/cache``, runs
+the pipeline on each remaining one (writing ``<output>/<asset name>/contraqctor_qc/``), and appends the results to
+the cache every ``--batch-size`` sessions and at the end, so an interrupted pass loses at most one batch of cache rows.
+The cache is compacted when a table has more than ``--compact-parts`` parts.
+
+Exit codes: 0 when the pass ran, even if sessions failed QC; 1 for a runner failure (unknown pipeline, unreadable
+session table or cache, a cache write that fails, or a batch in which no session could be processed at all);
+2 when no pipelines are installed.
+"""
 
 import argparse
+import logging
 import sys
+from collections import Counter
+from collections.abc import Sequence
 
-from qc_runner.pipelines import ENTRY_POINT_GROUP, Pipeline, load_pipelines
+from contraqctor.qc.results import RESULTS_FOLDER, append_to_cache, compact_cache, read_manifest
+
+from qc_runner.child import extra_pipelines
+from qc_runner.discover import mounted_sessions, pending_sessions, processed_session_ids, read_session_table
+from qc_runner.pipelines import ENTRY_POINT_GROUP, Pipeline, find_pipelines
+from qc_runner.process import Processed, process_session
+
+logger = logging.getLogger(__name__)
 
 NO_PIPELINES = 2
+RUNNER_FAILED = 1
+
+
+def _mount(value: str) -> tuple[str, str]:
+    """Parses ``s3://bucket/=/local/folder``."""
+    prefix, sep, folder = value.partition("=")
+    if not sep or not prefix.startswith("s3://") or not folder:
+        raise argparse.ArgumentTypeError(f"expected 's3://bucket/=/local/folder', got {value!r}")
+    return prefix, folder
+
+
+def _positive(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"expected a positive integer, got {value!r}")
+    return number
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="qc-runner", description=__doc__)
+    parser = argparse.ArgumentParser(
+        prog="qc-runner", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("pipelines", help="list the installed QC pipelines")
     run = commands.add_parser("run", help="run a pipeline's QC on the sessions that have none yet")
     run.add_argument("--pipeline", required=True, help="entry point name of the pipeline to run")
+    run.add_argument("--session-table", required=True, help="URL or path of the session table (Parquet)")
+    run.add_argument("--output", required=True, help="output root (s3:// URL or path); the cache is <output>/cache")
+    run.add_argument(
+        "--mount",
+        type=_mount,
+        action="append",
+        default=[],
+        metavar="s3://BUCKET/=FOLDER",
+        help="local folder a raw bucket is mounted at; repeatable",
+    )
+    run.add_argument("--limit", type=int, help="process at most this many sessions (newest first)")
+    run.add_argument("--retry", nargs="+", action="extend", default=[], metavar="ID", help="session_id to re-run")
+    run.add_argument("--batch-size", type=_positive, default=10, help="sessions per cache append (default 10)")
+    run.add_argument("--session-timeout", type=float, default=1800.0, help="seconds one session may run (default 1800)")
+    run.add_argument(
+        "--compact-parts", type=int, default=50, help="compact the cache when a table has more parts (default 50)"
+    )
+    run.add_argument("--dry-run", action="store_true", help="print the pending sessions and exit")
     return parser
 
 
@@ -23,37 +79,132 @@ def _no_pipelines() -> int:
 
 
 def _pipelines() -> int:
-    installed = load_pipelines()
-    if not installed:
-        return _no_pipelines()
+    installed, broken = find_pipelines()
     for name in sorted(installed):
         print(name)
-    return 0
+    for name in sorted(broken):
+        print(f"{name} (broken: {broken[name]})")
+    return 0 if installed else _no_pipelines()
 
 
 def _select(name: str) -> Pipeline | int:
     """Returns the named pipeline, or an exit code after reporting why it cannot be used."""
-    installed = load_pipelines()
+    installed, broken = find_pipelines()
+    installed.update(extra_pipelines())
+    if name in installed:
+        return installed[name]
+    if name in broken:
+        print(f"Pipeline '{name}' failed to load: {broken[name]}", file=sys.stderr)
+        return RUNNER_FAILED
     if not installed:
         return _no_pipelines()
-    if name not in installed:
-        print(
-            f"Unknown pipeline '{name}'. Installed pipelines: {', '.join(sorted(installed))}.",
-            file=sys.stderr,
-        )
-        return 1
-    return installed[name]
+    print(f"Unknown pipeline '{name}'. Installed pipelines: {', '.join(sorted(installed))}.", file=sys.stderr)
+    return RUNNER_FAILED
+
+
+def _status(processed: Processed) -> str:
+    """The worst status among a session's results."""
+    summary = processed.results.summary
+    for status in ("error", "failed", "warning"):
+        if getattr(summary, status):
+            return status
+    return "passed"
+
+
+def _summary(processed: Processed) -> str:
+    summary = processed.results.summary
+    return " ".join(f"{name}={getattr(summary, name)}" for name in ("passed", "failed", "warning", "skipped", "error"))
+
+
+def _append(cache: str, batch: Sequence[Processed]) -> None:
+    entries = [
+        (item.results, item.row.session_id, item.row.asset_name, f"{item.row.asset_name}/{RESULTS_FOLDER}")
+        for item in batch
+    ]
+    stem = append_to_cache(cache, entries)
+    logger.info("Appended %d sessions to the cache (part %s).", len(entries), stem)
+
+
+def _compact_if_needed(cache: str, limit: int) -> None:
+    parts = max(len(parts) for parts in read_manifest(cache)["tables"].values())
+    if parts > limit:
+        logger.info("Compacting the cache: a table has %d parts (more than %d).", parts, limit)
+        compact_cache(cache)
 
 
 def _run(args: argparse.Namespace) -> int:
     pipeline = _select(args.pipeline)
     if isinstance(pipeline, int):
         return pipeline
-    print(f"Pipeline '{args.pipeline}' found; running sessions is not implemented yet.", file=sys.stderr)
-    return 1
+    mounts = dict(args.mount)
+    cache = args.output.rstrip("/\\") + "/cache"
+    try:
+        table = read_session_table(args.session_table)
+        done = processed_session_ids(cache)
+    except RuntimeError as error:
+        print(error, file=sys.stderr)
+        return RUNNER_FAILED
+    pending = mounted_sessions(pending_sessions(table, done, retry=args.retry), mounts)
+    selected = pending if args.limit is None else pending[: max(args.limit, 0)]
+    logger.info(
+        "%d sessions pending (%d in the table, %d already processed); processing %d.",
+        len(pending),
+        len(table),
+        len(done),
+        len(selected),
+    )
+    if args.dry_run:
+        print(f"{len(pending)} sessions pending; listing {len(selected)}.")
+        for row, path in selected:
+            date = row.date.date().isoformat() if row.date else "-"
+            print(f"{row.session_id}\t{date}\t{row.asset_name}\t{path}")
+        return 0
+
+    statuses: Counter[str] = Counter()
+    runner_errors = 0
+    failing_batch = False
+    for start in range(0, len(selected), args.batch_size):
+        batch: list[Processed] = []
+        for row, path in selected[start : start + args.batch_size]:
+            try:
+                processed = process_session(
+                    row,
+                    pipeline=args.pipeline,
+                    session_path=path,
+                    output_root=args.output,
+                    timeout_s=args.session_timeout,
+                )
+            except Exception:
+                logger.exception(
+                    "%s runner-error: could not process the session; left out of the cache.", row.session_id
+                )
+                runner_errors += 1
+                continue
+            status = _status(processed)
+            statuses[status] += 1
+            logger.info("%s %s %s", row.session_id, status, _summary(processed))
+            batch.append(processed)
+        if not batch:
+            failing_batch = True
+            logger.error("No session of a batch could be processed; the runner itself is failing.")
+            continue
+        try:
+            _append(cache, batch)
+        except Exception:
+            logger.exception("Could not append %d sessions to the cache %s; stopping.", len(batch), cache)
+            return RUNNER_FAILED
+    try:
+        _compact_if_needed(cache, args.compact_parts)
+    except Exception:
+        logger.exception("Could not compact the cache %s.", cache)
+        return RUNNER_FAILED
+    counts = ", ".join(f"{count} {status}" for status, count in sorted(statuses.items())) or "none"
+    logger.info("%d sessions processed (%s); %d runner errors.", statuses.total(), counts, runner_errors)
+    return RUNNER_FAILED if failing_batch else 0
 
 
 def main(argv: list[str] | None = None) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     args = _parser().parse_args(argv)
     if args.command == "pipelines":
         return _pipelines()
