@@ -36,6 +36,7 @@ describe('session page', () => {
     const header = await page.innerText('.session-head');
     assert.match(header, /100002/);
     assert.match(header, /rig-a/);
+    assert.match(header, /experimenter\s*Bo Sample/);
     assert.match(header, /ExampleDataset 1\.0\.0/);
     assert.match(header, /6 passed/);
     assert.match(header, /1 failed/);

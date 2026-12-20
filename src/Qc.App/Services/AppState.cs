@@ -31,6 +31,36 @@ public sealed class AppState : IDisposable
     /// <summary>The browser's time zone: session days and times are shown and filtered in it.</summary>
     public static TimeZoneInfo Zone => TimeZoneInfo.Local;
 
+    /// <summary>Today in the browser's time zone: date presets count back from it.</summary>
+    public static DateOnly Today => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTime.UtcNow, Zone));
+
+    /// <summary>
+    /// Set by the header's "find session" (ctrl k): the filter bar focuses its search box with <c>session:</c> typed
+    /// and clears it. It stays set until a filter bar is shown, so it also works from another page.
+    /// </summary>
+    public bool FindSessionRequested { get; set; }
+
+    /// <summary>Raised when the header asks for the session search.</summary>
+    public event Action? FindSession;
+
+    /// <summary>Raised when the user asks to read the cache again (settings, data source).</summary>
+    public event Action? ReloadRequested;
+
+    /// <summary>Asks the matrix page to read the cache again (manifest, views and facets).</summary>
+    public void RequestReload()
+    {
+        if (!AtHome) navigation.NavigateTo(HomeLink());
+        ReloadRequested?.Invoke();
+    }
+
+    /// <summary>Asks the filter bar for the session search, going to the matrix first when elsewhere.</summary>
+    public void RequestFindSession()
+    {
+        FindSessionRequested = true;
+        if (!AtHome) navigation.NavigateTo(HomeLink());
+        FindSession?.Invoke();
+    }
+
     /// <summary>Shows <paramref name="query"/> on the cross-session page.</summary>
     /// <param name="replace">Replace the current history entry instead of adding one.</param>
     public void Show(MatrixQuery query, bool replace = false) =>

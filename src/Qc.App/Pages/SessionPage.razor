@@ -31,9 +31,10 @@
         <section class="session-head panel">
             <h1>@SessionId</h1>
             <dl class="facts">
-                <div><dt>subject</dt><dd>@(header.Subject ?? column.SubjectId ?? "–")</dd></div>
+                <div><dt>subject</dt><dd>@(header.Subject ?? MatrixDisplay.Subject(column))</dd></div>
                 <div><dt>session</dt><dd>@(header.SessionName ?? "–")</dd></div>
                 <div><dt>rig</dt><dd>@(header.Rig ?? MatrixDisplay.Rig(column))</dd></div>
+                <div><dt>experimenter</dt><dd>@MatrixDisplay.Experimenters(column)</dd></div>
                 <div><dt>date</dt><dd>@When(header.Date ?? column.Date)</dd></div>
                 <div><dt>contract</dt><dd>@(header.Contract ?? "–")</dd></div>
                 <div><dt>contraqctor</dt><dd>@(file.ContraqctorVersion.Length > 0 ? file.ContraqctorVersion : "–")</dd></div>

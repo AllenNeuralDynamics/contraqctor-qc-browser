@@ -119,20 +119,29 @@ public sealed class CacheClient
         Text(r, "asset_name") ?? "",
         Time(r, "date"),
         Text(r, "rig_name"),
-        Text(r, "subject_id"));
+        Text(r, "subject_id"),
+        Names(r, "experimenter"));
 
-    /// <summary>The rigs, subjects and contract versions of the latest sessions; empty without a cache.</summary>
+    /// <summary>
+    /// The values the filters can take (rigs, subjects, experimenters, session ids and names, contract versions) with
+    /// their session counts, from the latest sessions; empty without a cache.
+    /// </summary>
     public async Task<SessionFacets> FacetsAsync(CancellationToken ct = default)
     {
         if (await RunAsync(CacheSql.Facets(), ct) is not { } rows) return SessionFacets.Empty;
-        List<string> Values(string facet) => rows
-            .Where(r => Text(r, "facet") == facet)
-            .Select(r => Text(r, "value"))
-            .OfType<string>()
-            .Distinct(StringComparer.Ordinal)
-            .Order(StringComparer.Ordinal)
+        List<FacetValue> Values(string facet, bool withSession = false) => rows
+            .Where(r => Text(r, "facet") == facet && Text(r, "value") is not null)
+            .GroupBy(r => Text(r, "value")!, StringComparer.Ordinal)
+            .Select(g =>
+            {
+                var count = (int)g.Sum(r => Number(r, "n") ?? 0);
+                return new FacetValue(g.Key, count, withSession && count == 1 ? Text(g.First(), "session_id") : null);
+            })
+            .OrderBy(v => v.Value, StringComparer.Ordinal)
             .ToList();
-        return new SessionFacets(Values("rig"), Values("subject"), Values("contract"));
+        return new SessionFacets(
+            Values("rig"), Values("subject"), Values("experimenter"), Values("session", withSession: true),
+            Values("contract").Select(v => v.Value).ToList());
     }
 
     /// <summary>
@@ -266,6 +275,15 @@ public sealed class CacheClient
             string s => s,
             IFormattable f => f.ToString(null, CultureInfo.InvariantCulture),
             var other => other.ToString(),
+        };
+
+    /// <summary>A list column as <c>", "</c>-joined text; null when it is null or empty.</summary>
+    private static string? Names(Dictionary<string, object?> row, string column) =>
+        row.GetValueOrDefault(column) switch
+        {
+            IEnumerable<object?> list when list.OfType<string>().Where(s => s.Length > 0).ToList() is { Count: > 0 } names => string.Join(", ", names),
+            string s when s.Length > 0 => s,
+            _ => null,
         };
 
     private static double? Number(Dictionary<string, object?> row, string column) =>

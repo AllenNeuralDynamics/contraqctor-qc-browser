@@ -10,9 +10,7 @@
     "aind_behavior_services_pkg_version": "0.13.9",
     "version": "0.13.9",
     "experiment": "Example",
-    "experimenter": [
-      "Synthetic Operator"
-    ],
+    "experimenter": "Bo Sample",
     "date": "2026-01-06T10:15:00Z",
     "session_name": "100002_20260106T101500Z",
     "subject": "100002",

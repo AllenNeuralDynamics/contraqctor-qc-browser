@@ -24,7 +24,7 @@ public class CacheClientTests
         }
         """;
 
-    private static readonly SessionFilter AnyFilter = new(null, null, [], [], null, 60, 0);
+    private static readonly SessionFilter AnyFilter = new(null, null, [], [], [], [], null, 60, 0);
 
     private static (CacheClient Client, FakeHandler Http, FakeEngine Engine) Create(
         Func<string, IReadOnlyList<Dictionary<string, object?>>>? answer = null,
@@ -183,9 +183,48 @@ public class CacheClientTests
 
         var facets = await client.FacetsAsync();
 
-        Assert.Equal(["rig-a", "rig-b"], facets.Rigs);
-        Assert.Equal(["100001", "100002"], facets.Subjects);
+        Assert.Equal(["rig-a", "rig-b"], facets.Rigs.Select(v => v.Value));
+        Assert.Equal(["100001", "100002"], facets.Subjects.Select(v => v.Value));
         Assert.Equal(["1.0.0", "1.1.0"], facets.ContractVersions);
+    }
+
+    [Fact]
+    public async Task ASessionsExperimentersAreJoinedAndUnknownWhenNullOrEmpty()
+    {
+        var (client, _, _) = Create(sql => sql == CacheSql.Sessions(AnyFilter)
+            ?
+            [
+                new() { ["session_id"] = "s1", ["run_id"] = "r1", ["asset_name"] = "a1", ["experimenter"] = new List<object?> { "Ada Example", "Bo Sample" } },
+                new() { ["session_id"] = "s2", ["run_id"] = "r2", ["asset_name"] = "a2", ["experimenter"] = new List<object?>() },
+                new() { ["session_id"] = "s3", ["run_id"] = "r3", ["asset_name"] = "a3", ["experimenter"] = null },
+                new() { ["session_id"] = "s4", ["run_id"] = "r4", ["asset_name"] = "a4" },
+            ]
+            : []);
+
+        var sessions = await client.SessionsAsync(AnyFilter);
+
+        Assert.Equal(["Ada Example, Bo Sample", null, null, null], sessions.Select(s => s.Experimenters));
+    }
+
+    [Fact]
+    public async Task FacetsCarryTheirSessionCountsAndASessionValueItsSessionId()
+    {
+        var (client, _, _) = Create(sql => sql == CacheSql.Facets()
+            ?
+            [
+                new() { ["facet"] = "rig", ["value"] = "rig-a", ["n"] = 2L, ["session_id"] = "s1" },
+                new() { ["facet"] = "experimenter", ["value"] = "Bo Sample", ["n"] = 1L, ["session_id"] = "s2" },
+                new() { ["facet"] = "experimenter", ["value"] = "Ada Example", ["n"] = 2L, ["session_id"] = "s1" },
+                new() { ["facet"] = "session", ["value"] = "s1", ["n"] = 1L, ["session_id"] = "s1" },
+                new() { ["facet"] = "session", ["value"] = "shared_name", ["n"] = 2L, ["session_id"] = "s1" },
+            ]
+            : []);
+
+        var facets = await client.FacetsAsync();
+
+        Assert.Equal(new FacetValue("rig-a", 2), Assert.Single(facets.Rigs));
+        Assert.Equal([new FacetValue("Ada Example", 2), new FacetValue("Bo Sample", 1)], facets.Experimenters);
+        Assert.Equal([new FacetValue("s1", 1, "s1"), new FacetValue("shared_name", 2)], facets.Sessions);
     }
 
     [Fact]

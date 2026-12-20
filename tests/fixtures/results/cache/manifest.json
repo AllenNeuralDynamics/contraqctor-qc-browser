@@ -2,15 +2,15 @@
   "format_version": 1,
   "tables": {
     "sessions": [
-      "sessions/part-20261220T014012911488Z-954abee6.parquet"
+      "sessions/part-20261220T101712340792Z-7036879e.parquet"
     ],
     "results": [
-      "results/part-20261220T014012911488Z-954abee6.parquet"
+      "results/part-20261220T101712340792Z-7036879e.parquet"
     ],
     "metrics": [
-      "metrics/part-20261220T014012911488Z-954abee6.parquet"
+      "metrics/part-20261220T101712340792Z-7036879e.parquet"
     ]
   },
-  "updated": "2026-12-20T01:40:12.972938+00:00",
+  "updated": "2026-12-20T10:17:12.369284+00:00",
   "retired": []
 }

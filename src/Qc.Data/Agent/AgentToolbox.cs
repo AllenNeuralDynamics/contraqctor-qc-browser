@@ -66,10 +66,13 @@ public sealed class AgentToolbox
     }
 
     private static readonly JsonObject Filters = Schema(
-        ("from", S, "first session day, YYYY-MM-DD, or empty"),
-        ("to", S, "last session day, YYYY-MM-DD, or empty"),
+        ("range", S, "a date range relative to today: today, 3d (last 3 days), 7d (last week), 30d (last month), or empty for from/to"),
+        ("from", S, "first session day, YYYY-MM-DD, or empty (ignored when range is set)"),
+        ("to", S, "last session day, YYYY-MM-DD, or empty (ignored when range is set)"),
         ("rigs", L, "rig names (rig_name) to keep; empty for all"),
         ("subjects", L, "subject ids (subject_id) to keep; empty for all"),
+        ("experimenters", L, "experimenters to keep (a session matches when its experimenter list holds any); empty for all"),
+        ("sessions", L, "sessions to keep, each an exact session_id, asset_name or session_name; empty for all"),
         ("contract", S, "contract_version to keep, or empty"),
         ("only_failing", B, "show only rows with a failed or error cell"));
 
@@ -154,21 +157,21 @@ public sealed class AgentToolbox
     private static JsonObject Row(Dictionary<string, object?> row)
     {
         var obj = new JsonObject();
-        foreach (var (key, value) in row)
-        {
-            obj[key] = value switch
-            {
-                null => null,
-                double d when !double.IsFinite(d) => d.ToString(CultureInfo.InvariantCulture),
-                double d => d,
-                long l => l,
-                bool b => b,
-                string s => s,
-                _ => Convert.ToString(value, CultureInfo.InvariantCulture),
-            };
-        }
+        foreach (var (key, value) in row) obj[key] = Node(value);
         return obj;
     }
+
+    private static JsonNode? Node(object? value) => value switch
+    {
+        null => null,
+        double d when !double.IsFinite(d) => d.ToString(CultureInfo.InvariantCulture),
+        double d => d,
+        long l => l,
+        bool b => b,
+        string s => s,
+        IEnumerable<object?> list => new JsonArray(list.Select(Node).ToArray()),
+        _ => Convert.ToString(value, CultureInfo.InvariantCulture),
+    };
 
     // ---- get_session_results -------------------------------------------------------------------------------------
 
@@ -204,8 +207,15 @@ public sealed class AgentToolbox
     {
         var from = Day(filters, "from");
         var to = Day(filters, "to");
-        var rigs = StrList(filters, "rigs").Select(s => s.Trim()).Where(s => s.Length > 0).Distinct().ToList();
-        var subjects = StrList(filters, "subjects").Select(s => s.Trim()).Where(s => s.Length > 0).Distinct().ToList();
+        var rigs = Values(filters, "rigs");
+        var subjects = Values(filters, "subjects");
+        // added later than the others: a call without them means no such filter
+        var experimenters = filters.ContainsKey("experimenters") ? Values(filters, "experimenters") : [];
+        var sessions = filters.ContainsKey("sessions") ? Values(filters, "sessions") : [];
+        var rangeText = filters.ContainsKey("range") ? Str(filters, "range", allowEmpty: true).Trim() : "";
+        var range = rangeText.Length == 0
+            ? DateRange.All
+            : DateRanges.Parse(rangeText) ?? throw new AgentToolException($"`range` must be today, 3d, 7d, 30d or empty (it was `{rangeText}`).");
         var contract = Str(filters, "contract", allowEmpty: true).Trim();
         var failing = Bool(filters, "only_failing");
         if (from is { } f && to is { } t && f > t) throw new AgentToolException("`from` is after `to`.");
@@ -213,10 +223,13 @@ public sealed class AgentToolbox
         var current = view.Current;
         var query = current with
         {
-            From = from,
-            To = to,
+            Range = range,
+            From = range == DateRange.All ? from : null,
+            To = range == DateRange.All ? to : null,
             Rigs = rigs,
             Subjects = subjects,
+            Experimenters = experimenters,
+            Sessions = sessions,
             Contract = contract.Length == 0 ? null : contract,
             OnlyFailing = failing,
             Page = 0,
@@ -229,8 +242,10 @@ public sealed class AgentToolbox
             foreach (var v in values.Where(v => !known.Contains(v, StringComparer.Ordinal)))
                 warnings.Add($"No session in the cache has {what} `{v}`.");
         }
-        Check(rigs, facets.Rigs, "rig_name");
-        Check(subjects, facets.Subjects, "subject_id");
+        Check(rigs, facets.Rigs.Select(v => v.Value).ToList(), "rig_name");
+        Check(subjects, facets.Subjects.Select(v => v.Value).ToList(), "subject_id");
+        Check(experimenters, facets.Experimenters.Select(v => v.Value).ToList(), "experimenter");
+        Check(sessions, facets.Sessions.Select(v => v.Value).ToList(), "session_id, asset_name or session_name");
         Check(query.Contract is { } c ? [c] : [], facets.ContractVersions, "contract_version");
 
         view.Show(query);
@@ -238,6 +253,9 @@ public sealed class AgentToolbox
         if (warnings.Count > 0) result["warnings"] = new JsonArray(warnings.Select(w => (JsonNode?)JsonValue.Create(w)).ToArray());
         return result;
     }
+
+    private static List<string> Values(JsonObject args, string key) =>
+        StrList(args, key).Select(s => s.Trim()).Where(s => s.Length > 0).Distinct().ToList();
 
     private static DateOnly? Day(JsonObject args, string key)
     {

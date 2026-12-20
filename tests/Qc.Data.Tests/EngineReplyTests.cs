@@ -24,6 +24,15 @@ public class EngineReplyTests
     }
 
     [Fact]
+    public void AListColumnBecomesAList()
+    {
+        var rows = EngineReply.Parse("""{"ok": true, "columns": ["e"], "rows": [[["Ada Example", "Bo Sample"]], [null]]}""");
+
+        Assert.Equal(new List<object?> { "Ada Example", "Bo Sample" }, rows[0]["e"]);
+        Assert.Null(rows[1]["e"]);
+    }
+
+    [Fact]
     public void AnEmptyResultHasNoRows()
     {
         Assert.Empty(EngineReply.Parse("""{"ok": true, "columns": [], "rows": []}"""));

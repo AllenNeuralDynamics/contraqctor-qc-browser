@@ -133,7 +133,7 @@ public class MatrixDisplayTests
     {
         var tip = MatrixDisplay.Tip(Columns[1], new MatrixCell(null, 0, 0), [], TimeZoneInfo.Utc);
 
-        Assert.Equal("not in this session\nasset_2 · – · unknown date", tip);
+        Assert.Equal("not in this session\nasset_2 · unknown · unknown date", tip);
     }
 
     [Fact]
@@ -147,11 +147,14 @@ public class MatrixDisplayTests
     }
 
     [Fact]
-    public void AnUndatedSessionShowsUnknownForItsDayAndADashForItsRig()
+    public void ASessionWithoutMetadataShowsUnknownForItsDayRigSubjectAndExperimenter()
     {
-        // Columns[1] has no session date and no rig: its metadata could not be read
+        // Columns[1] has no session date, rig, subject or experimenter: its metadata could not be read
         Assert.Equal("unknown", MatrixDisplay.Day(Columns[1], TimeZoneInfo.Utc));
-        Assert.Equal("–", MatrixDisplay.Rig(Columns[1]));
+        Assert.Equal("unknown", MatrixDisplay.Rig(Columns[1]));
+        Assert.Equal("unknown", MatrixDisplay.Subject(Columns[1] with { SubjectId = null }));
+        Assert.Equal("unknown", MatrixDisplay.Experimenters(Columns[1]));
+        Assert.Equal("Ada Example", MatrixDisplay.Experimenters(Columns[1] with { Experimenters = "Ada Example" }));
         Assert.Equal("01-05", MatrixDisplay.Day(Columns[0], TimeZoneInfo.Utc));
         Assert.Equal("rig-a", MatrixDisplay.Rig(Columns[0]));
     }

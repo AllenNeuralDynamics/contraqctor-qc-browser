@@ -1,13 +1,19 @@
 namespace Qc.Core.Matrix;
 
 /// <summary>A session shown as a matrix column.</summary>
+/// <remarks>
+/// Rig, subject, date and experimenters come only from the session's metadata columns; null means unknown.
+/// They are never derived from the session id, asset name or session name.
+/// </remarks>
+/// <param name="Experimenters">The session's experimenters, joined by <c>", "</c>; null when unknown.</param>
 public sealed record SessionColumn(
     string SessionId,
     string RunId,
     string AssetName,
     DateTimeOffset? Date,
     string? RigName,
-    string? SubjectId);
+    string? SubjectId,
+    string? Experimenters = null);
 
 /// <summary>One result of one session, as input to the matrix.</summary>
 /// <param name="Instance">Dynamic collection instance name; empty when the stream has no instance.</param>

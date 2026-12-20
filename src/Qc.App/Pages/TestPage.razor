@@ -119,7 +119,7 @@
         try
         {
             // the sessions the matrix shows with these filters (its page)
-            var page = (await Cache.SessionsAsync(query.ToFilter(Qc.App.Services.AppState.Zone))).Take(MatrixQuery.PageSize).ToList();
+            var page = (await Cache.SessionsAsync(query.ToFilter(Qc.App.Services.AppState.Zone, Qc.App.Services.AppState.Today))).Take(MatrixQuery.PageSize).ToList();
             var ids = page.Select(s => s.SessionId).ToList();
             var metrics = ids.Count == 0 ? [] : await Cache.MetricsAsync(Key, ids);
             var ofKey = ids.Count == 0 ? [] : await Cache.ResultsAsync(ids, Key);

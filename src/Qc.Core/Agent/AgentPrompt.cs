@@ -46,10 +46,14 @@ public static class AgentPrompt
     public static string ViewContext(MatrixQuery view, DateOnly today)
     {
         var parts = new List<string>();
-        if (view.From is { } from) parts.Add("from " + Day(from));
-        if (view.To is { } to) parts.Add("to " + Day(to));
+        if (DateRanges.Days(view.Range, today) is { } days)
+            parts.Add($"date range {DateRanges.Label(view.Range)} (range {DateRanges.Token(view.Range)}: {Day(days.From)} to {Day(days.To)})");
+        if (view.From is { } from && view.Range == DateRange.All) parts.Add("from " + Day(from));
+        if (view.To is { } to && view.Range == DateRange.All) parts.Add("to " + Day(to));
         if (view.Rigs.Count > 0) parts.Add("rigs " + string.Join(", ", view.Rigs));
         if (view.Subjects.Count > 0) parts.Add("subjects " + string.Join(", ", view.Subjects));
+        if (view.Experimenters.Count > 0) parts.Add("experimenters " + string.Join(", ", view.Experimenters));
+        if (view.Sessions.Count > 0) parts.Add("sessions " + string.Join(", ", view.Sessions));
         if (view.Contract is { } contract) parts.Add("contract version " + contract);
         if (view.OnlyFailing) parts.Add("only failing rows");
         if (view.Page > 0) parts.Add(string.Create(CultureInfo.InvariantCulture, $"page {view.Page + 1} of {MatrixQuery.PageSize} sessions"));

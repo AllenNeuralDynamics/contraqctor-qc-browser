@@ -131,6 +131,15 @@ public static class MatrixDisplay
     public static string Day(SessionColumn column, TimeZoneInfo zone) =>
         column.Date is { } date ? TimeZoneInfo.ConvertTime(date, zone).ToString("MM-dd", CultureInfo.InvariantCulture) : "unknown";
 
-    /// <summary>The session's rig, or a dash when it is not known.</summary>
-    public static string Rig(SessionColumn column) => string.IsNullOrEmpty(column.RigName) ? "–" : column.RigName;
+    /// <summary>Shown for metadata a session does not have (it is never guessed from the session's names).</summary>
+    public const string Unknown = "unknown";
+
+    /// <summary>The session's rig, or <see cref="Unknown"/>.</summary>
+    public static string Rig(SessionColumn column) => string.IsNullOrEmpty(column.RigName) ? Unknown : column.RigName;
+
+    /// <summary>The session's subject, or <see cref="Unknown"/>.</summary>
+    public static string Subject(SessionColumn column) => string.IsNullOrEmpty(column.SubjectId) ? Unknown : column.SubjectId;
+
+    /// <summary>The session's experimenters (<c>, </c>-joined), or <see cref="Unknown"/>.</summary>
+    public static string Experimenters(SessionColumn column) => string.IsNullOrEmpty(column.Experimenters) ? Unknown : column.Experimenters;
 }

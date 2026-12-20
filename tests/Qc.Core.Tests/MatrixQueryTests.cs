@@ -6,6 +6,80 @@ public class MatrixQueryTests
 {
     private static readonly TimeZoneInfo Pacific = TimeZoneInfo.CreateCustomTimeZone("test-8", TimeSpan.FromHours(-8), "test-8", "test-8");
 
+    private static readonly DateOnly Today = new(2026, 3, 15);
+
+    [Fact]
+    public void ExperimentersSessionsAndThePresetMakeTheRoundTrip()
+    {
+        var query = MatrixQuery.Default with
+        {
+            Rigs = ["rig-a"],
+            Experimenters = ["Ada Example", "Bo O'Sample"],
+            Sessions = ["rig-a_100001_2026-01-05"],
+            Range = DateRange.LastWeek,
+        };
+
+        var text = query.ToQueryString();
+
+        Assert.Equal("?range=7d&rig=rig-a&experimenter=Ada%20Example&experimenter=Bo%20O%27Sample&session=rig-a_100001_2026-01-05", text);
+        var back = MatrixQuery.Parse(text);
+        Assert.Equal(DateRange.LastWeek, back.Range);
+        Assert.Equal(["Ada Example", "Bo O'Sample"], back.Experimenters);
+        Assert.Equal(["rig-a_100001_2026-01-05"], back.Sessions);
+        Assert.True(back.SameSessions(query));
+        Assert.False(back.SameSessions(query with { Sessions = [] }));
+        Assert.False(back.SameSessions(query with { Range = DateRange.All }));
+        Assert.False(back.SameSessions(query with { Experimenters = ["Ada Example"] }));
+    }
+
+    [Theory]
+    [InlineData("today", DateRange.Today)]
+    [InlineData("3d", DateRange.Last3Days)]
+    [InlineData("7d", DateRange.LastWeek)]
+    [InlineData("30d", DateRange.LastMonth)]
+    public void EachPresetIsKeptAsThePresetNotAsDates(string token, DateRange range)
+    {
+        var query = MatrixQuery.Parse("range=" + token);
+
+        Assert.Equal(range, query.Range);
+        Assert.Null(query.From);
+        Assert.Null(query.To);
+        Assert.Equal("?range=" + token, query.ToQueryString());
+    }
+
+    [Fact]
+    public void APresetWinsOverDatesGivenWithItAndAnUnknownPresetIsIgnored()
+    {
+        Assert.Equal("?range=today", MatrixQuery.Parse("from=2026-01-01&to=2026-01-02&range=today").ToQueryString());
+        Assert.Equal("?from=2026-01-01", MatrixQuery.Parse("from=2026-01-01&range=2w").ToQueryString());
+    }
+
+    [Fact]
+    public void OlderAddressesStillWork()
+    {
+        var query = MatrixQuery.Parse("from=2026-01-05&to=2026-01-07&rig=rig-a&subject=100001");
+
+        Assert.Equal(DateRange.All, query.Range);
+        Assert.Equal(new DateOnly(2026, 1, 5), query.From);
+        Assert.Equal(["rig-a"], query.Rigs);
+        Assert.Equal(["100001"], query.Subjects);
+        Assert.Empty(query.Experimenters);
+        Assert.Empty(query.Sessions);
+        Assert.Equal("?from=2026-01-05&to=2026-01-07&rig=rig-a&subject=100001", query.ToQueryString());
+    }
+
+    [Fact]
+    public void APresetCountsBackFromTodayInTheFilter()
+    {
+        var filter = (MatrixQuery.Default with { Range = DateRange.LastWeek, Experimenters = ["Ada"], Sessions = ["s1"] })
+            .ToFilter(TimeZoneInfo.Utc, Today);
+
+        Assert.Equal(new DateTimeOffset(2026, 3, 9, 0, 0, 0, TimeSpan.Zero), filter.From);
+        Assert.Equal(new DateTimeOffset(2026, 3, 16, 0, 0, 0, TimeSpan.Zero).AddTicks(-1), filter.To);
+        Assert.Equal(["Ada"], filter.Experimenters);
+        Assert.Equal(["s1"], filter.Sessions);
+    }
+
     [Fact]
     public void AnEmptyAddressIsTheDefaultView()
     {
@@ -102,7 +176,7 @@ public class MatrixQueryTests
     [Fact]
     public void TheFilterAsksForOneSessionMoreThanAPageToKnowIfThereAreOlderOnes()
     {
-        var filter = (MatrixQuery.Default with { Page = 2 }).ToFilter(TimeZoneInfo.Utc);
+        var filter = (MatrixQuery.Default with { Page = 2 }).ToFilter(TimeZoneInfo.Utc, Today);
 
         Assert.Equal(MatrixQuery.PageSize + 1, filter.Limit);
         Assert.Equal(2 * MatrixQuery.PageSize, filter.Offset);
@@ -116,7 +190,7 @@ public class MatrixQueryTests
     public void CapsThePageSoTheOffsetCannotOverflow(string text)
     {
         var query = MatrixQuery.Parse(text);
-        var filter = query.ToFilter(TimeZoneInfo.Utc);
+        var filter = query.ToFilter(TimeZoneInfo.Utc, Today);
 
         Assert.Equal(MatrixQuery.MaxPage - 1, query.Page);
         Assert.Equal((MatrixQuery.MaxPage - 1) * MatrixQuery.PageSize, filter.Offset);
@@ -135,7 +209,7 @@ public class MatrixQueryTests
             Contract = "1.0.0",
         };
 
-        var filter = query.ToFilter(Pacific);
+        var filter = query.ToFilter(Pacific, Today);
 
         Assert.Equal(new DateTimeOffset(2026, 1, 5, 8, 0, 0, TimeSpan.Zero), filter.From);
         Assert.Equal(new DateTimeOffset(2026, 1, 8, 8, 0, 0, TimeSpan.Zero).AddTicks(-1), filter.To);

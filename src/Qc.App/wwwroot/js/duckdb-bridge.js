@@ -3,8 +3,8 @@
 // The SQL (from Qc.Core's CacheSql) names the Parquet parts by absolute http(s) address; DuckDB reads them with HTTP
 // requests, using range requests where the host allows them (the host must allow CORS, as S3 does when configured).
 // Everything crosses to .NET as JSON text: { ok: true, columns, rows } or { ok: false, error }.
-// Values are JSON null, numbers, strings or booleans; timestamps are ISO 8601 strings in UTC, and integers too large
-// for a double are strings.
+// Values are JSON null, numbers, strings, booleans or arrays of these (list columns); timestamps are ISO 8601 strings
+// in UTC, and integers too large for a double are strings.
 (function () {
     const base = new URL('.', document.baseURI);
     let loading = null;
@@ -31,11 +31,17 @@
     const fail = e => JSON.stringify({ ok: false, error: String((e && e.message) || e) });
 
     // Arrow type ids (apache-arrow's Type enum)
-    const TIMESTAMP = 10, DATE = 8;
+    const TIMESTAMP = 10, DATE = 8, LIST = 12;
 
     /** A cell as a JSON value. */
-    function plain(value, typeId) {
+    function plain(value, type) {
+        const typeId = type && type.typeId;
         if (value === null || value === undefined) return null;
+        // a list column's cell is an Arrow vector of its items
+        if (typeId === LIST && typeof value[Symbol.iterator] === 'function') {
+            const item = type.children && type.children[0] && type.children[0].type;
+            return Array.from(value, v => plain(v, item));
+        }
         if (typeof value === 'bigint') {
             return value >= BigInt(Number.MIN_SAFE_INTEGER) && value <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : value.toString();
         }
@@ -54,7 +60,7 @@
             const table = await conn.query(sql);
             const fields = table.schema.fields;
             const columns = fields.map(f => f.name);
-            const rows = table.toArray().map(row => fields.map(f => plain(row[f.name], f.type.typeId)));
+            const rows = table.toArray().map(row => fields.map(f => plain(row[f.name], f.type)));
             return JSON.stringify({ ok: true, columns, rows });
         } catch (e) {
             return fail(e);

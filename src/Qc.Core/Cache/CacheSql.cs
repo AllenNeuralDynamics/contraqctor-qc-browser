@@ -26,6 +26,7 @@ public static class CacheSql
                 ("contraqctor_version", "VARCHAR"), ("passed", "INTEGER"), ("failed", "INTEGER"), ("warning", "INTEGER"),
                 ("skipped", "INTEGER"), ("error", "INTEGER"), ("subject_id", "VARCHAR"), ("session_name", "VARCHAR"),
                 ("session_date", "TIMESTAMPTZ"), ("rig_name", "VARCHAR"), ("computer_name", "VARCHAR"),
+                ("experimenter", "VARCHAR[]"),
             ],
             ["results"] =
             [
@@ -44,7 +45,7 @@ public static class CacheSql
     // were written (created) is not its date, so it stays null and sorts after every dated session.
     private const string SessionDate = "session_date";
 
-    private const string SessionColumns = $"session_id, run_id, asset_name, {SessionDate} AS \"date\", rig_name, subject_id";
+    private const string SessionColumns = $"session_id, run_id, asset_name, {SessionDate} AS \"date\", rig_name, subject_id, experimenter";
 
     /// <summary>
     /// Statements (separated by <c>;</c>) that (re)define the <c>sessions</c>, <c>results</c> and
@@ -52,7 +53,9 @@ public static class CacheSql
     /// </summary>
     /// <remarks>
     /// <c>sessions</c> keeps, per <c>session_id</c>, the row with the greatest <c>created</c> (ties go to
-    /// the greatest <c>run_id</c>, so the choice is the same every time).
+    /// the greatest <c>run_id</c>, so the choice is the same every time). Its parts are read by column name and
+    /// joined by name to an empty row of every column, so parts written before a column was added (such as
+    /// <c>experimenter</c>) read it as null, even when no part has it.
     /// <c>results</c> and <c>metrics</c> keep the rows whose <c>run_id</c> is in <c>sessions</c>, and
     /// of a run listed in several parts (the same folder appended twice) only the rows of the first
     /// part by name, so nothing is counted twice. A table without parts is an empty view with the
@@ -75,7 +78,8 @@ public static class CacheSql
         sql.Append("CREATE OR REPLACE VIEW sessions AS ");
         sql.Append(Empty("sessions")
             ? EmptyTable("sessions")
-            : $"SELECT * FROM read_parquet([{Parts("sessions")}]) QUALIFY row_number() OVER (PARTITION BY session_id ORDER BY created DESC, run_id DESC) = 1");
+            : $"SELECT * FROM (SELECT * FROM read_parquet([{Parts("sessions")}], union_by_name = true)"
+              + $" UNION ALL BY NAME ({EmptyTable("sessions")})) QUALIFY row_number() OVER (PARTITION BY session_id ORDER BY created DESC, run_id DESC) = 1");
         sql.Append(";\n");
         foreach (var table in new[] { "results", "metrics" })
         {
@@ -93,7 +97,9 @@ public static class CacheSql
 
     /// <summary>
     /// A page of sessions matching <paramref name="filter"/>, newest first, with the columns
-    /// <c>session_id</c>, <c>run_id</c>, <c>asset_name</c>, <c>date</c>, <c>rig_name</c> and <c>subject_id</c>.
+    /// <c>session_id</c>, <c>run_id</c>, <c>asset_name</c>, <c>date</c>, <c>rig_name</c>, <c>subject_id</c> and
+    /// <c>experimenter</c>. Experimenters match when the session's list holds any of them; sessions match their
+    /// <c>session_id</c>, <c>asset_name</c> or <c>session_name</c> exactly.
     /// <c>date</c> is the session date, null when the results have none; such sessions come last and a
     /// date bound leaves them out.
     /// </summary>
@@ -108,6 +114,12 @@ public static class CacheSql
         if (filter.To is { } to) conditions.Add($"{SessionDate} <= {Timestamp(to)}");
         if (filter.Rigs.Count > 0) conditions.Add($"rig_name IN ({List(filter.Rigs)})");
         if (filter.Subjects.Count > 0) conditions.Add($"subject_id IN ({List(filter.Subjects)})");
+        if (filter.Experimenters.Count > 0) conditions.Add($"list_has_any(experimenter, [{List(filter.Experimenters)}])");
+        if (filter.Sessions.Count > 0)
+        {
+            var sessions = List(filter.Sessions);
+            conditions.Add($"(session_id IN ({sessions}) OR asset_name IN ({sessions}) OR session_name IN ({sessions}))");
+        }
         if (filter.ContractVersion is { } version) conditions.Add($"contract_version = {Literal(version)}");
 
         var where = conditions.Count > 0 ? string.Join(" AND ", conditions) : "true";
@@ -138,13 +150,20 @@ public static class CacheSql
         + $" WHERE \"key\" = {Literal(key)} AND {InSessions(sessionIds)} ORDER BY session_id, instance, name";
 
     /// <summary>
-    /// The distinct rig names, subject ids and contract versions of the latest sessions, one per row,
-    /// with the columns <c>facet</c> (<c>rig</c>, <c>subject</c> or <c>contract</c>) and <c>value</c>.
+    /// The distinct values of the latest sessions that the filters use, one per row, with the columns <c>facet</c>
+    /// (<c>rig</c>, <c>subject</c>, <c>experimenter</c>, <c>session</c> or <c>contract</c>), <c>value</c>, <c>n</c>
+    /// (the number of sessions with the value) and <c>session_id</c> (the least session id among them).
+    /// A session's values are its <c>session_id</c>, <c>asset_name</c> and <c>session_name</c>; each experimenter of a
+    /// session's list is a value.
     /// </summary>
     public static string Facets() =>
-        "SELECT 'rig' AS facet, rig_name AS \"value\" FROM sessions WHERE rig_name IS NOT NULL"
-        + " UNION SELECT 'subject', subject_id FROM sessions WHERE subject_id IS NOT NULL"
-        + " UNION SELECT 'contract', contract_version FROM sessions WHERE contract_version IS NOT NULL";
+        "SELECT 'rig' AS facet, rig_name AS \"value\", count(*) AS n, min(session_id) AS session_id FROM sessions WHERE rig_name IS NOT NULL GROUP BY rig_name"
+        + " UNION ALL SELECT 'subject', subject_id, count(*), min(session_id) FROM sessions WHERE subject_id IS NOT NULL GROUP BY subject_id"
+        + " UNION ALL SELECT 'experimenter', e, count(DISTINCT session_id), min(session_id)"
+        + " FROM (SELECT session_id, unnest(experimenter) AS e FROM sessions) WHERE e IS NOT NULL AND e <> '' GROUP BY e"
+        + " UNION ALL SELECT 'session', v, count(DISTINCT session_id), min(session_id)"
+        + " FROM (SELECT session_id, unnest([session_id, asset_name, session_name]) AS v FROM sessions) WHERE v IS NOT NULL AND v <> '' GROUP BY v"
+        + " UNION ALL SELECT 'contract', contract_version, count(*), min(session_id) FROM sessions WHERE contract_version IS NOT NULL GROUP BY contract_version";
 
     /// <summary>A SQL string literal: the text in single quotes, with single quotes doubled.</summary>
     public static string Literal(string value) => "'" + value.Replace("'", "''", StringComparison.Ordinal) + "'";

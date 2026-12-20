@@ -148,7 +148,7 @@
         column.Date is { } date ? TimeZoneInfo.ConvertTime(date, Qc.App.Services.AppState.Zone) : null;
 
     private static string ColumnTitle(SessionColumn column) =>
-        $"{column.AssetName}\nrig {MatrixDisplay.Rig(column)} · subject {column.SubjectId ?? "–"}\n"
+        $"{column.AssetName}\nrig {MatrixDisplay.Rig(column)} · subject {MatrixDisplay.Subject(column)} · experimenter {MatrixDisplay.Experimenters(column)}\n"
         + (Local(column)?.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) ?? "unknown date");
 
     private IEnumerable<(string Year, int Span)> Years()

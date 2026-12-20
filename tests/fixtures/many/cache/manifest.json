@@ -1,0 +1,19 @@
+{
+  "format_version": 1,
+  "tables": {
+    "sessions": [
+      "sessions/part-20261220T101712378362Z-6e9a40b9.parquet",
+      "sessions/part-20261220T101712533577Z-89767388.parquet"
+    ],
+    "results": [
+      "results/part-20261220T101712378362Z-6e9a40b9.parquet",
+      "results/part-20261220T101712533577Z-89767388.parquet"
+    ],
+    "metrics": [
+      "metrics/part-20261220T101712378362Z-6e9a40b9.parquet",
+      "metrics/part-20261220T101712533577Z-89767388.parquet"
+    ]
+  },
+  "updated": "2026-12-20T10:17:12.537832+00:00",
+  "retired": []
+}

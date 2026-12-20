@@ -239,6 +239,39 @@ public class AgentToolboxTests
     }
 
     [Fact]
+    public async Task ShowViewSetsExperimentersSessionsAndAPreset()
+    {
+        view.Current = MatrixQuery.Default with { From = new DateOnly(2026, 1, 1) };
+        var result = await Create().ExecuteAsync("show_view", Args("""
+            {"filters": {"range": "7d", "from": "2026-01-01", "to": "", "rigs": [], "subjects": [], "experimenters": ["Ada Example"],
+             "sessions": ["rig-a_1"], "contract": "", "only_failing": false}}
+            """), default);
+
+        var shown = Assert.Single(view.Shown);
+        Assert.Equal(DateRange.LastWeek, shown.Range);
+        Assert.Null(shown.From);
+        Assert.Equal(["Ada Example"], shown.Experimenters);
+        Assert.Equal(["rig-a_1"], shown.Sessions);
+        Assert.Equal("?range=7d&experimenter=Ada%20Example&session=rig-a_1", (string)result["view"]!);
+    }
+
+    [Fact]
+    public async Task ShowViewRejectsAnUnknownPreset()
+    {
+        var message = await FailsAsync(Create(), "show_view", """
+            {"filters": {"range": "2w", "from": "", "to": "", "rigs": [], "subjects": [], "experimenters": [], "sessions": [], "contract": "", "only_failing": false}}
+            """);
+        Assert.Contains("today, 3d, 7d, 30d", message);
+    }
+
+    [Fact]
+    public void ShowViewOffersTheNewFilters()
+    {
+        var filters = Create().Tools.Single(t => t.Name == "show_view").InputSchema["properties"]!["filters"]!["properties"]!.AsObject();
+        Assert.Equal(["range", "from", "to", "rigs", "subjects", "experimenters", "sessions", "contract", "only_failing"], filters.Select(p => p.Key));
+    }
+
+    [Fact]
     public async Task ShowViewRejectsABadDate()
     {
         var message = await FailsAsync(Create(), "show_view", """

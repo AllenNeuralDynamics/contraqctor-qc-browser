@@ -65,7 +65,8 @@ describe('cross-session matrix', () => {
 
   it('filtering one rig keeps only its sessions, and the address keeps the filter after a reload', async () => {
     const { page, context } = await openApp(browser, ROOT);
-    await page.click('.filters .rigs button:has-text("rig-a")');
+    await page.fill('#session-search', 'rig:rig-a');
+    await page.click('.suggest-opt[data-field="rig"]:has-text("rig-a")');
     await waitForColumns(page, 2);
     assert.deepEqual(await columns(page), ['rig-a 01-06', 'rig-a 01-05']);
     assert.match(page.url(), /[?&]rig=rig-a(&|$)/);
@@ -74,8 +75,7 @@ describe('cross-session matrix', () => {
     await page.reload();
     await page.waitForSelector('table.matrix', { timeout: 90000 });
     await waitForColumns(page, 2);
-    assert.equal(await page.getAttribute('.filters .rigs button:has-text("rig-a")', 'aria-pressed'), 'true');
-    assert.equal(await page.getAttribute('.filters .rigs button:has-text("rig-b")', 'aria-pressed'), 'false');
+    assert.deepEqual(await page.$$eval('.chips .chip-label', els => els.map(e => e.textContent)), ['rig: rig-a']);
     await context.close();
   });
 
@@ -88,6 +88,7 @@ describe('cross-session matrix', () => {
 
   it('filters by date range', async () => {
     const { page, context } = await openApp(browser, ROOT);
+    await page.click('.filters .custom-toggle');
     await page.fill('.filters input.from', '2026-01-06');
     await waitForColumns(page, 2);
     await page.fill('.filters input.to', '2026-01-06');

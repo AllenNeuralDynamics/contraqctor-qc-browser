@@ -1,48 +1,70 @@
+@implements IDisposable
 @using System.Globalization
 @using Qc.Core.Cache
 @using Qc.Core.View
+@inject Qc.App.Services.AppState State
 
 @* The session filters of the cross-session page. Every change goes to OnChange as a new query, back on the first page. *@
 <div class="filters" role="search" aria-label="filter sessions">
-    <label class="f">
-        <span class="f-name">from</span>
-        <input type="date" class="from" value="@Day(Query.From)" @onchange="e => Set(Query with { From = ParseDay(e.Value) })" />
-    </label>
-    <label class="f">
-        <span class="f-name">to</span>
-        <input type="date" class="to" value="@Day(Query.To)" @onchange="e => Set(Query with { To = ParseDay(e.Value) })" />
-    </label>
-
-    <div class="f rigs" role="group" aria-label="rigs">
-        <span class="f-name">rig</span>
-        @foreach (var rig in Facets.Rigs.Union(Query.Rigs, StringComparer.Ordinal))
+    <div class="search">
+        <input @ref="box" id="session-search" class="search-box" type="text" autocomplete="off" spellcheck="false"
+               placeholder="search sessions: rig, subject, experimenter, session…"
+               role="combobox" aria-autocomplete="list" aria-haspopup="listbox"
+               aria-expanded="@(ListShown ? "true" : "false")" aria-controls="search-list"
+               aria-activedescendant="@(ListShown && active >= 0 ? OptionId(active) : null)"
+               aria-describedby="search-hint"
+               value="@text" @oninput="OnInput" @onkeydown="OnKeyDown" @onfocus="() => open = true" @onblur="OnBlur" />
+        @if (ListShown)
         {
-            var on = Query.Rigs.Contains(rig, StringComparer.Ordinal);
-            <button type="button" class="opt" aria-pressed="@(on ? "true" : "false")"
-                    @onclick="() => Set(Query with { Rigs = MatrixQuery.Toggle(Query.Rigs, rig) })">@rig</button>
+            var index = 0;
+            <div id="search-list" class="suggest" role="listbox" aria-label="suggestions">
+                @foreach (var group in suggestions)
+                {
+                    var headId = "search-group-" + SessionSearch.Name(group.Field);
+                    <div role="group" aria-labelledby="@headId">
+                        <div id="@headId" class="suggest-head" role="presentation">@SessionSearch.Heading(group.Field)</div>
+                        @foreach (var value in group.Values)
+                        {
+                            var i = index++;
+                            var field = group.Field;
+                            var v = value.Value;
+                            <div id="@OptionId(i)" role="option" aria-selected="@(i == active ? "true" : "false")"
+                                 class="suggest-opt @(i == active ? "on" : null)" data-field="@SessionSearch.Name(field)"
+                                 @onmousedown:preventDefault @onmousedown="() => Pick(field, v)">
+                                <span class="v">@v</span>
+                                <span class="n" aria-label="@Count(value.Count)">@value.Count</span>
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
         }
-        @if (Facets.Rigs.Count == 0 && Query.Rigs.Count == 0)
-        {
-            <span class="none">none</span>
-        }
+        <span id="search-hint" class="search-hint" aria-live="polite">@hint</span>
     </div>
 
-    <div class="f subjects">
-        <span class="f-name">subject</span>
-        @foreach (var subject in Query.Subjects)
+    <div class="f presets" role="group" aria-label="date range">
+        @foreach (var range in DateRanges.Shown)
         {
-            <button type="button" class="opt" aria-pressed="true" title="remove @subject"
-                    @onclick="() => Set(Query with { Subjects = MatrixQuery.Toggle(Query.Subjects, subject) })">@subject ×</button>
+            var r = range;
+            <button type="button" class="opt" data-range="@(DateRanges.Token(r) ?? "all")" aria-pressed="@(ShownRange == r ? "true" : "false")"
+                    @onclick="() => SetRange(r)">@DateRanges.Label(r)</button>
         }
-        <input class="subject" list="subject-list" placeholder="@(Query.Subjects.Count == 0 ? "any" : "add")" size="8"
-               aria-label="add a subject" @bind="newSubject" @bind:after="AddSubject" />
-        <datalist id="subject-list">
-            @foreach (var subject in Facets.Subjects.Except(Query.Subjects, StringComparer.Ordinal))
-            {
-                <option value="@subject"></option>
-            }
-        </datalist>
+        <button type="button" class="linkish custom-toggle" aria-expanded="@(CustomShown ? "true" : "false")" aria-controls="custom-range"
+                @onclick="() => customOpen = !CustomShown">custom range</button>
     </div>
+    @if (CustomShown)
+    {
+        <div id="custom-range" class="f custom">
+            <label class="f">
+                <span class="f-name">from</span>
+                <input type="date" class="from" value="@Day(Query.From)" @onchange="e => SetCustom(Query with { From = ParseDay(e.Value) })" />
+            </label>
+            <label class="f">
+                <span class="f-name">to</span>
+                <input type="date" class="to" value="@Day(Query.To)" @onchange="e => SetCustom(Query with { To = ParseDay(e.Value) })" />
+            </label>
+        </div>
+    }
 
     <label class="f">
         <span class="f-name">contract</span>
@@ -68,6 +90,24 @@
     }
 </div>
 
+@if (SessionSearch.Chips(Query) is { Count: > 0 } chips)
+{
+    <div class="chips" aria-label="search filters">
+        @foreach (var chip in chips)
+        {
+            var c = chip;
+            <span class="chip" data-field="@SessionSearch.Name(c.Field)">
+                <span class="chip-label">@c.Label</span>
+                @if (c.Field == SearchField.Session && SessionIdOf(c.Value) is { } id)
+                {
+                    <a class="chip-open" href="@State.ViewLink("session/" + Uri.EscapeDataString(id))" title="open the session @id">open session</a>
+                }
+                <button type="button" title="remove @c.Label" aria-label="remove @c.Label" @onclick="() => Set(SessionSearch.Remove(Query, c.Field, c.Value))">×</button>
+            </span>
+        }
+    </div>
+}
+
 @code {
     /// <summary>The view shown.</summary>
     [Parameter, EditorRequired] public MatrixQuery Query { get; set; } = MatrixQuery.Default;
@@ -78,27 +118,172 @@
     /// <summary>Receives the changed view.</summary>
     [Parameter] public EventCallback<MatrixQuery> OnChange { get; set; }
 
-    private bool Filtered =>
-        Query.From is not null || Query.To is not null || Query.Rigs.Count > 0 || Query.Subjects.Count > 0
-        || Query.Contract is not null || Query.OnlyFailing;
+    private ElementReference box;
+    private string text = "";
+    private bool open;
+    private int active = -1;
+    private string? hint;
+    private bool customOpen;
+    private IReadOnlyList<SuggestionGroup> suggestions = [];
+    private List<(SearchField Field, string Value)> options = [];
+
+    private bool ListShown => open && options.Count > 0;
+
+    private bool Filtered => Query.HasSessionFilters || Query.OnlyFailing;
+
+    private DateOnly Today => Qc.App.Services.AppState.Today;
+
+    // the preset shown as pressed: the address's preset, or the one whose days the address's from and to are
+    private DateRange? ShownRange => Query.Range != DateRange.All ? Query.Range : DateRanges.Match(Query.From, Query.To, Today);
+
+    // the from/to inputs are hidden until asked for, or when the address has dates that are no preset
+    private bool CustomShown => customOpen || ShownRange is null;
+
+    protected override void OnInitialized() => State.FindSession += OnFindSession;
+
+    protected override void OnParametersSet() => Refresh();
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (State.FindSessionRequested) await StartFindAsync();
+    }
+
+    private void OnFindSession() => InvokeAsync(async () =>
+    {
+        if (State.FindSessionRequested) await StartFindAsync();
+    });
+
+    private async Task StartFindAsync()
+    {
+        State.FindSessionRequested = false;
+        text = "session:";
+        hint = null;
+        open = true;
+        Refresh();
+        StateHasChanged();
+        try
+        {
+            await box.FocusAsync();
+        }
+        catch (InvalidOperationException)
+        {
+            // not rendered yet
+        }
+    }
+
+    private void Refresh()
+    {
+        suggestions = SessionSearch.Suggest(Facets, text, Query);
+        options = suggestions.SelectMany(g => g.Values.Select(v => (g.Field, v.Value))).ToList();
+        if (active >= options.Count) active = options.Count - 1;
+    }
+
+    private void OnInput(ChangeEventArgs e)
+    {
+        text = e.Value as string ?? "";
+        hint = null;
+        open = true;
+        active = -1;
+        Refresh();
+    }
+
+    private void OnBlur() => open = false;
+
+    private async Task OnKeyDown(KeyboardEventArgs e)
+    {
+        switch (e.Key)
+        {
+            case "ArrowDown":
+                open = true;
+                if (options.Count > 0) active = (active + 1) % options.Count;
+                break;
+            case "ArrowUp":
+                open = true;
+                if (options.Count > 0) active = active <= 0 ? options.Count - 1 : active - 1;
+                break;
+            case "Escape":
+                open = false;
+                active = -1;
+                break;
+            case "Enter":
+                await EnterAsync();
+                break;
+            case "Backspace" when text.Length == 0:
+                if (SessionSearch.Chips(Query).Count > 0) await Set(SessionSearch.RemoveLast(Query));
+                break;
+        }
+    }
+
+    private async Task EnterAsync()
+    {
+        if (ListShown && active >= 0 && active < options.Count)
+        {
+            var (field, value) = options[active];
+            await Pick(field, value);
+            return;
+        }
+
+        var input = SessionSearch.Parse(text);
+        if (input.Term.Length == 0) return;
+        // plain text: a session id, asset name or session name typed in full
+        if (input.Field is null or SearchField.Session && SessionSearch.ExactSession(Facets, input.Term) is { } session)
+        {
+            await Pick(SearchField.Session, session.Value);
+            return;
+        }
+        // with a prefix, an exact value of that field
+        if (input.Field is { } f && SessionSearch.Values(Facets, f).FirstOrDefault(v => v.Value == input.Term) is { } exact)
+        {
+            await Pick(f, exact.Value);
+            return;
+        }
+        hint = $"no match for “{input.Term}”";
+        open = false;
+    }
+
+    private async Task Pick(SearchField field, string value)
+    {
+        text = "";
+        hint = null;
+        active = -1;
+        open = false;
+        await Set(SessionSearch.Add(Query, field, value));
+    }
+
+    private string? SessionIdOf(string value) => SessionSearch.ExactSession(Facets, value)?.SessionId;
+
+    private static string OptionId(int i) => "search-opt-" + i.ToString(CultureInfo.InvariantCulture);
+
+    private static string Count(int n) => n == 1 ? "1 session" : $"{n} sessions";
 
     private Task Set(MatrixQuery query) => OnChange.InvokeAsync(query with { Page = 0 });
 
-    private Task Clear() => Set(Query with { From = null, To = null, Rigs = [], Subjects = [], Contract = null, OnlyFailing = false });
-
-    private string newSubject = "";
-
-    private Task AddSubject()
+    private Task SetRange(DateRange range)
     {
-        var subject = newSubject.Trim();
-        newSubject = "";
-        return subject.Length > 0 && !Query.Subjects.Contains(subject, StringComparer.Ordinal)
-            ? Set(Query with { Subjects = [.. Query.Subjects, subject] })
-            : Task.CompletedTask;
+        customOpen = false;
+        return Set(Query with { Range = range, From = null, To = null });
+    }
+
+    private Task SetCustom(MatrixQuery query)
+    {
+        customOpen = true;
+        return Set(query with { Range = DateRange.All });
+    }
+
+    private Task Clear()
+    {
+        customOpen = false;
+        return Set(Query with
+        {
+            From = null, To = null, Range = DateRange.All, Rigs = [], Subjects = [], Experimenters = [], Sessions = [],
+            Contract = null, OnlyFailing = false,
+        });
     }
 
     private static string Day(DateOnly? day) => day?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "";
 
     private static DateOnly? ParseDay(object? value) =>
         DateOnly.TryParseExact(value as string, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day) ? day : null;
+
+    public void Dispose() => State.FindSession -= OnFindSession;
 }

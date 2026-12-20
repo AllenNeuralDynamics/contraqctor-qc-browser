@@ -11,7 +11,8 @@ public static class EngineReply
     /// <summary>The rows of a reply, each keyed by column name.</summary>
     /// <remarks>
     /// Integral numbers become <see cref="long"/>, other numbers <see cref="double"/>, strings
-    /// <see cref="string"/>, booleans <see cref="bool"/>; anything else is kept as its JSON text.
+    /// <see cref="string"/>, booleans <see cref="bool"/>, arrays (list columns) a <see cref="List{T}"/> of such values;
+    /// anything else is kept as its JSON text.
     /// </remarks>
     /// <exception cref="QueryEngineException">The reply reports an error.</exception>
     public static IReadOnlyList<Dictionary<string, object?>> Parse(string reply)
@@ -49,6 +50,7 @@ public static class EngineReply
         JsonValueKind.True => true,
         JsonValueKind.False => false,
         JsonValueKind.Number => value.TryGetInt64(out var l) ? (object)l : value.GetDouble(),
+        JsonValueKind.Array => value.EnumerateArray().Select(Value).ToList(),
         _ => value.GetRawText(),
     };
 

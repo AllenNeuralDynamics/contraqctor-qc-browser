@@ -8,10 +8,13 @@ namespace Qc.Core.View;
 /// What the cross-session page shows: the session filters, the page, and which rows are expanded or
 /// collapsed. It lives in the page address, so a link reproduces the view.
 /// </summary>
-/// <param name="From">First session day (inclusive); null for no bound.</param>
-/// <param name="To">Last session day (inclusive); null for no bound.</param>
+/// <param name="From">First session day (inclusive); null for no bound. Ignored when <paramref name="Range"/> is a preset.</param>
+/// <param name="To">Last session day (inclusive); null for no bound. Ignored when <paramref name="Range"/> is a preset.</param>
 /// <param name="Rigs">Rig names to keep; empty keeps every rig.</param>
 /// <param name="Subjects">Subject ids to keep; empty keeps every subject.</param>
+/// <param name="Experimenters">Experimenters to keep (a session matches when it names any of them); empty keeps every session.</param>
+/// <param name="Sessions">Sessions to keep, each a session id, asset name or session name; empty keeps every session.</param>
+/// <param name="Range">A date range relative to today; <see cref="DateRange.All"/> uses <paramref name="From"/> and <paramref name="To"/>.</param>
 /// <param name="Contract">Contract version to keep; null keeps every version.</param>
 /// <param name="OnlyFailing">Show only rows with a failed or error cell.</param>
 /// <param name="Page">Page of sessions, 0 for the newest <see cref="PageSize"/>.</param>
@@ -22,6 +25,9 @@ public sealed record MatrixQuery(
     DateOnly? To,
     IReadOnlyList<string> Rigs,
     IReadOnlyList<string> Subjects,
+    IReadOnlyList<string> Experimenters,
+    IReadOnlyList<string> Sessions,
+    DateRange Range,
     string? Contract,
     bool OnlyFailing,
     int Page,
@@ -34,16 +40,16 @@ public sealed record MatrixQuery(
     /// <summary>Highest page number read from an address (1-based); a greater one is read as this one, so the offset cannot overflow.</summary>
     public const int MaxPage = 100_000;
 
-    private static readonly string[] Names = ["from", "to", "rig", "subject", "contract", "failing", "page", "expand", "collapse"];
+    private static readonly string[] Names = ["range", "from", "to", "rig", "subject", "experimenter", "session", "contract", "failing", "page", "expand", "collapse"];
 
     /// <summary>Every session, no filter, nothing expanded or collapsed.</summary>
-    public static MatrixQuery Default { get; } = new(null, null, [], [], null, false, 0, [], []);
+    public static MatrixQuery Default { get; } = new(null, null, [], [], [], [], DateRange.All, null, false, 0, [], []);
 
     /// <summary>Reads the view from an address query (with or without the leading <c>?</c>); values it cannot read are ignored.</summary>
     public static MatrixQuery Parse(string query)
     {
         var q = Default;
-        List<string> rigs = [], subjects = [], expanded = [], collapsed = [];
+        List<string> rigs = [], subjects = [], experimenters = [], sessions = [], expanded = [], collapsed = [];
         foreach (var (name, value) in Pairs(query))
         {
             switch (name)
@@ -52,6 +58,9 @@ public sealed record MatrixQuery(
                 case "to" when Day(value) is { } day: q = q with { To = day }; break;
                 case "rig" when value.Length > 0: rigs.Add(value); break;
                 case "subject" when value.Length > 0: subjects.Add(value); break;
+                case "experimenter" when value.Length > 0: experimenters.Add(value); break;
+                case "session" when value.Length > 0: sessions.Add(value); break;
+                case "range" when DateRanges.Parse(value) is { } range: q = q with { Range = range }; break;
                 case "contract" when value.Length > 0: q = q with { Contract = value }; break;
                 case "failing" when value == "1": q = q with { OnlyFailing = true }; break;
                 case "page" when int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var page) && page >= 1:
@@ -61,7 +70,12 @@ public sealed record MatrixQuery(
                 case "collapse" when value.Length > 0: collapsed.Add(value); break;
             }
         }
-        return q with { Rigs = rigs, Subjects = subjects, Expanded = expanded, Collapsed = collapsed };
+        // a preset wins over dates given with it
+        if (q.Range != DateRange.All) q = q with { From = null, To = null };
+        return q with
+        {
+            Rigs = rigs, Subjects = subjects, Experimenters = experimenters, Sessions = sessions, Expanded = expanded, Collapsed = collapsed,
+        };
     }
 
     /// <summary>The parameters of an address query that are not part of the view (for example <c>root</c>), in order.</summary>
@@ -76,10 +90,13 @@ public sealed record MatrixQuery(
     {
         var pairs = new List<KeyValuePair<string, string>>(keep ?? []);
         void Add(string name, string value) => pairs.Add(new(name, value));
-        if (From is { } from) Add("from", from.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-        if (To is { } to) Add("to", to.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        if (DateRanges.Token(Range) is { } range) Add("range", range);
+        if (From is { } from && Range == DateRange.All) Add("from", from.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        if (To is { } to && Range == DateRange.All) Add("to", to.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
         foreach (var rig in Rigs) Add("rig", rig);
         foreach (var subject in Subjects) Add("subject", subject);
+        foreach (var experimenter in Experimenters) Add("experimenter", experimenter);
+        foreach (var session in Sessions) Add("session", session);
         if (Contract is { } contract) Add("contract", contract);
         if (OnlyFailing) Add("failing", "1");
         if (Page > 0) Add("page", (Page + 1).ToString(CultureInfo.InvariantCulture));
@@ -95,23 +112,40 @@ public sealed record MatrixQuery(
         return text.ToString();
     }
 
+    /// <summary>The first and last day shown (inclusive, null for no bound): the preset's days, else <see cref="From"/> and <see cref="To"/>.</summary>
+    public (DateOnly? From, DateOnly? To) Days(DateOnly today) =>
+        DateRanges.Days(Range, today) is { } days ? (days.From, days.To) : (From, To);
+
     /// <summary>
     /// The session filter of this view. It asks for one session more than a page, so the caller knows
-    /// whether there are older sessions. Days are whole days in <paramref name="zone"/>.
+    /// whether there are older sessions. Days are whole days in <paramref name="zone"/>, and a preset counts back
+    /// from <paramref name="today"/> (the user's local date).
     /// </summary>
-    public SessionFilter ToFilter(TimeZoneInfo zone) => new(
-        From is { } from ? StartOf(from, zone) : null,
-        To is { } to ? StartOf(to.AddDays(1), zone).AddTicks(-1) : null,
-        Rigs,
-        Subjects,
-        Contract,
-        PageSize + 1,
-        Page * PageSize);
+    public SessionFilter ToFilter(TimeZoneInfo zone, DateOnly today)
+    {
+        var (from, to) = Days(today);
+        return new(
+            from is { } f ? StartOf(f, zone) : null,
+            to is { } t ? StartOf(t.AddDays(1), zone).AddTicks(-1) : null,
+            Rigs,
+            Subjects,
+            Experimenters,
+            Sessions,
+            Contract,
+            PageSize + 1,
+            Page * PageSize);
+    }
 
     /// <summary>True when both views show the same sessions (they differ at most in which rows are shown).</summary>
     public bool SameSessions(MatrixQuery other) =>
-        From == other.From && To == other.To && Contract == other.Contract && Page == other.Page
-        && Rigs.SequenceEqual(other.Rigs, StringComparer.Ordinal) && Subjects.SequenceEqual(other.Subjects, StringComparer.Ordinal);
+        From == other.From && To == other.To && Range == other.Range && Contract == other.Contract && Page == other.Page
+        && Rigs.SequenceEqual(other.Rigs, StringComparer.Ordinal) && Subjects.SequenceEqual(other.Subjects, StringComparer.Ordinal)
+        && Experimenters.SequenceEqual(other.Experimenters, StringComparer.Ordinal) && Sessions.SequenceEqual(other.Sessions, StringComparer.Ordinal);
+
+    /// <summary>True when any session filter is set (dates, a preset, chips or the contract version).</summary>
+    public bool HasSessionFilters =>
+        From is not null || To is not null || Range != DateRange.All || Rigs.Count > 0 || Subjects.Count > 0
+        || Experimenters.Count > 0 || Sessions.Count > 0 || Contract is not null;
 
     /// <summary>The list with <paramref name="value"/> removed when it holds it, else added at the end.</summary>
     public static IReadOnlyList<string> Toggle(IReadOnlyList<string> values, string value) =>

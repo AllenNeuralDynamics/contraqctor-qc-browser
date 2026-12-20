@@ -145,7 +145,7 @@
             }
 
             loadingText = "reading sessions…";
-            var page = await Cache.SessionsAsync(query.ToFilter(Qc.App.Services.AppState.Zone));
+            var page = await Cache.SessionsAsync(query.ToFilter(Qc.App.Services.AppState.Zone, Qc.App.Services.AppState.Today));
             var columns = page.Take(MatrixQuery.PageSize).ToList();
             var cells = columns.Count == 0 ? [] : await Cache.ResultsAsync(columns.Select(c => c.SessionId).ToList());
             if (id != loadId) return;

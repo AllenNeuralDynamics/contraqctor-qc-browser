@@ -5,6 +5,8 @@ namespace Qc.Core.Cache;
 /// <param name="To">Latest session date (inclusive); null for no bound.</param>
 /// <param name="Rigs">Rig names to keep; empty keeps every rig.</param>
 /// <param name="Subjects">Subject ids to keep; empty keeps every subject.</param>
+/// <param name="Experimenters">Experimenters to keep: a session matches when its <c>experimenter</c> list holds any of them; empty keeps every session.</param>
+/// <param name="Sessions">Sessions to keep, each matched exactly against <c>session_id</c>, <c>asset_name</c> or <c>session_name</c>; empty keeps every session.</param>
 /// <param name="ContractVersion">Contract version to keep; null keeps every version.</param>
 /// <param name="Limit">Number of sessions in the page (at least 1).</param>
 /// <param name="Offset">Number of sessions skipped before the page.</param>
@@ -17,6 +19,8 @@ public sealed record SessionFilter(
     DateTimeOffset? To,
     IReadOnlyList<string> Rigs,
     IReadOnlyList<string> Subjects,
+    IReadOnlyList<string> Experimenters,
+    IReadOnlyList<string> Sessions,
     string? ContractVersion,
     int Limit,
     int Offset);
@@ -33,12 +37,21 @@ public sealed record MetricPoint(
     double? Min,
     double? Max);
 
-/// <summary>The values the session filters can take, each sorted (ordinal).</summary>
+/// <summary>A value a session filter can take, with the number of (latest) sessions that have it.</summary>
+/// <param name="SessionId">For a session value held by exactly one session, that session's id; else null.</param>
+public sealed record FacetValue(string Value, int Count, string? SessionId = null);
+
+/// <summary>
+/// The values the session filters can take, read once per cache load from the <c>sessions</c> view, each sorted
+/// (ordinal). <see cref="Sessions"/> holds every distinct session id, asset name and session name.
+/// </summary>
 public sealed record SessionFacets(
-    IReadOnlyList<string> Rigs,
-    IReadOnlyList<string> Subjects,
+    IReadOnlyList<FacetValue> Rigs,
+    IReadOnlyList<FacetValue> Subjects,
+    IReadOnlyList<FacetValue> Experimenters,
+    IReadOnlyList<FacetValue> Sessions,
     IReadOnlyList<string> ContractVersions)
 {
     /// <summary>No values (no cache).</summary>
-    public static SessionFacets Empty { get; } = new([], [], []);
+    public static SessionFacets Empty { get; } = new([], [], [], [], []);
 }

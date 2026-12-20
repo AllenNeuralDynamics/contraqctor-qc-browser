@@ -190,7 +190,7 @@ describe('the chat', () => {
 
   it('sets the matrix filters with show_view', async () => {
     await installFakeAnthropic(app.page, [
-      message('tool_use', [toolUse('a', 'show_view', { filters: { from: '', to: '', rigs: ['rig-a'], subjects: [], contract: '', only_failing: false } })]),
+      message('tool_use', [toolUse('a', 'show_view', { filters: { range: '', from: '', to: '', rigs: ['rig-a'], subjects: [], experimenters: [], sessions: [], contract: '', only_failing: false } })]),
       message('end_turn', [text('Showing rig-a.')]),
     ]);
     await openPanel();
