@@ -127,6 +127,21 @@ public class ReadOnlySqlTests
     public void AllowsOnlyTheCacheViewsAsTables(string sql) => Assert.Contains("table", Rejected(sql));
 
     [Theory]
+    [InlineData("SELECT 1FROM 'x.csv'")]
+    [InlineData("SELECT * FROM sessions CROSS 1JOIN 'x.csv'")]
+    [InlineData("SELECT 1.5FROM 'x.csv'")]
+    [InlineData("SELECT 1e5FROM 'x.csv'")]
+    [InlineData("SELECT 1_000FROM 'x.csv'")]
+    [InlineData("SELECT * FROM sessions WHERE 1=1UNION ALL SELECT * FROM 'x.csv'")]
+    public void KeywordsRightAfterANumberStillCount(string sql) => Assert.Contains("table", Rejected(sql));
+
+    [Theory]
+    [InlineData("SELECT 1e5, 2.5E-3, 1_000 FROM results")]
+    [InlineData("SELECT 1E+2, .5, 3. FROM results")]
+    [InlineData("SELECT 1AS one FROM sessions")]
+    public void NumbersStillRead(string sql) => Accepted(sql);
+
+    [Theory]
     [InlineData("SELECT current_setting('x')")]
     [InlineData("SELECT * FROM duckdb_settings()")]
     [InlineData("SELECT * FROM sessions WHERE 1 IN (SELECT 1 FROM duckdb_secrets())")]

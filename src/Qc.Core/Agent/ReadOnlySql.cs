@@ -306,10 +306,27 @@ public static class ReadOnlySql
                 i = j;
                 continue;
             }
-            if (char.IsDigit(c))
+            if (char.IsAsciiDigit(c))
             {
+                // only what continues a numeric literal: digits and `_`, one `.`, then an exponent with digits.
+                // Letters after it start a new word, as DuckDB reads `1FROM` as `1 FROM`.
                 var j = i;
-                while (j < n && (char.IsLetterOrDigit(sql[j]) || sql[j] is '_' or '.')) j++;
+                while (j < n && (char.IsAsciiDigit(sql[j]) || sql[j] == '_')) j++;
+                if (j < n && sql[j] == '.')
+                {
+                    j++;
+                    while (j < n && (char.IsAsciiDigit(sql[j]) || sql[j] == '_')) j++;
+                }
+                if (j < n && sql[j] is 'e' or 'E')
+                {
+                    var k = j + 1;
+                    if (k < n && sql[k] is '+' or '-') k++;
+                    if (k < n && char.IsAsciiDigit(sql[k]))
+                    {
+                        j = k;
+                        while (j < n && char.IsAsciiDigit(sql[j])) j++;
+                    }
+                }
                 clean.Append(sql, i, j - i);
                 i = j;
                 continue;
