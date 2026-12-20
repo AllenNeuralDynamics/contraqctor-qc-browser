@@ -35,6 +35,10 @@ builder.Services.AddSingleton(sp => new ResultsClient(
     sp.GetRequiredService<DataRootOptions>().Root,
     sp.GetRequiredService<ILogger<ResultsClient>>()));
 
+// the chat: the user's own Anthropic key, Python in Monty
+builder.Services.AddSingleton<MontySandbox>();
+builder.Services.AddSingleton<AgentService>();
+
 var host = builder.Build();
 // read ?root= from the address the app was opened with, before any navigation can drop it
 host.Services.GetRequiredService<DataRootOptions>();

@@ -59,6 +59,22 @@ public sealed class ResultsClient
         return file with { Results = file.Results.Where(r => !string.IsNullOrWhiteSpace(r.Key)).ToList() };
     }
 
+    /// <summary>The results of an asset as JSON, exactly as stored (for the agent, which reads every field).</summary>
+    /// <exception cref="HttpRequestException">The file could not be read; the message has its address.</exception>
+    /// <exception cref="System.Text.Json.JsonException">The file is not JSON.</exception>
+    public async Task<System.Text.Json.Nodes.JsonNode?> GetJsonAsync(string assetName, CancellationToken ct = default)
+    {
+        var uri = new Uri(FolderUri(assetName), "results.json");
+        using var response = await http.GetAsync(uri, ct);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new HttpRequestException(
+                $"Could not read {uri}: {(int)response.StatusCode} {response.ReasonPhrase}.", null, response.StatusCode);
+        }
+
+        return System.Text.Json.Nodes.JsonNode.Parse(await response.Content.ReadAsStringAsync(ct));
+    }
+
     /// <summary>Address of an artifact of an asset's results.</summary>
     /// <exception cref="InvalidDataException">The artifact path leaves the results folder.</exception>
     public Uri ArtifactUri(string assetName, Artifact artifact) =>

@@ -20,11 +20,17 @@ the cache and results), `src/Qc.App` (the UI), with xUnit tests in `tests/`. It 
 dotnet build QcBrowser.slnx
 dotnet test QcBrowser.slnx
 node scripts/vendor-duckdb.mjs          # DuckDB-WASM into src/Qc.App/wwwroot/lib/duckdb (not committed)
+node scripts/vendor-monty.mjs           # Monty (the chat's Python sandbox) into src/Qc.App/wwwroot/lib/monty (not committed)
 dotnet run --project src/Qc.App          # http://localhost:5113
 ```
 
 Add `?root=<address>` to the page address to read another data root, for example a local folder served with
 `node scripts/serve-published.mjs <folder> 8081 --data --cors` and opened with `?root=http://127.0.0.1:8081/`.
+
+The **chat** panel (top right) answers questions about the results with Claude, called from the browser with the
+user's own Anthropic API key. The key is kept in the browser's localStorage and sent only to `api.anthropic.com`. The
+model can run read-only SQL over the cache, read one session's `results.json`, run Python over what it fetched (in
+Monty, without network or files), and set the matrix filters.
 
 The browser tests (`tests/e2e`, Playwright, Node 22) publish the app and run it against the synthetic fixtures in
 `tests/fixtures/results` (three sessions on two rigs and their cache, made by `tests/fixtures/make-fixtures.py`; never commit real session

@@ -1,0 +1,12 @@
+{
+  "name": "contraqctor-qc-browser-monty-vendor",
+  "private": true,
+  "description": "Build-time only: fetches @pydantic/monty and bundles its browser build into src/Qc.App/wwwroot/lib/monty (see scripts/vendor-monty.mjs).",
+  "type": "module",
+  "dependencies": {
+    "@pydantic/monty": "1.6.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}

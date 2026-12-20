@@ -15,3 +15,7 @@ __pycache__/
 # vendored by scripts/vendor-duckdb.mjs (large, not committed)
 tools/duckdb/node_modules/
 tools/duckdb/package-lock.json
+
+# vendored by scripts/vendor-monty.mjs (large, not committed)
+tools/monty/node_modules/
+tools/monty/package-lock.json

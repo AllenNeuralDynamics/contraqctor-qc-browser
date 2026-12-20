@@ -1,5 +1,7 @@
 @inherits LayoutComponentBase
+@implements IDisposable
 @inject Qc.Data.DataRootOptions Data
+@inject Qc.App.Services.AgentService Agent
 
 <header class="top">
     <a class="wordmark" href="@State.Link("")" title="contraqctor QC">contraqctor QC<span class="slash">/</span></a>
@@ -8,14 +10,23 @@
     </nav>
     <span class="spacer"></span>
     <span class="loadstate" title="where the QC results are read from (?root= in the address to change it)">@Data.Root</span>
+    <button class="agent-btn" aria-pressed="@(Agent.PanelOpen ? "true" : "false")" title="ask about the QC results" @onclick="() => Agent.TogglePanel()">chat</button>
 </header>
 
-<main>
+<main class="@(Agent.PanelOpen ? "with-agent" : null)">
     @Body
 </main>
+
+<Qc.App.Components.ChatPanel />
 
 <div id="cell-tip" class="tip" role="tooltip" hidden></div>
 
 @code {
     [Inject] private Qc.App.Services.AppState State { get; set; } = default!;
+
+    protected override void OnInitialized() => Agent.Changed += OnChanged;
+
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+
+    public void Dispose() => Agent.Changed -= OnChanged;
 }

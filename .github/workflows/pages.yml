@@ -27,8 +27,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Vendor DuckDB-WASM (reads the QC cache)
-        run: node scripts/vendor-duckdb.mjs
+      - name: Vendor Monty (the chat's Python) and DuckDB-WASM (reads the QC cache)
+        run: |
+          node scripts/vendor-monty.mjs
+          node scripts/vendor-duckdb.mjs
       - run: dotnet publish src/Qc.App -c Release -o publish
       - id: pages
         uses: actions/configure-pages@v5

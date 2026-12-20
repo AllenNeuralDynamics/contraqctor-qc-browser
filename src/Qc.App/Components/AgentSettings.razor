@@ -1,0 +1,77 @@
+@using Qc.Data.Agent
+@inject Qc.App.Services.AgentService Agent
+
+<div class="agent-settings">
+    <h2>chat settings</h2>
+    <p class="hint">
+        The chat runs in this browser with <b>your own</b> Anthropic API key. The key is kept in this browser's
+        localStorage and sent only to <code>api.anthropic.com</code>, never to this site or anywhere else.
+        Every run uses low effort and at most 15 steps.
+    </p>
+
+    <label class="field">
+        <span>Anthropic API key</span>
+        <input type="password" autocomplete="off" spellcheck="false"
+               placeholder="@(Agent.ApiKey is null ? "sk-ant-…" : "a key is saved: type to replace it")"
+               @bind="key" @bind:event="oninput" />
+    </label>
+
+    <fieldset class="models">
+        <legend>model</legend>
+        @foreach (var m in AgentOptions.AllowedModels)
+        {
+            var id = m;
+            <label class="check">
+                <input type="radio" name="agent-model" checked="@(model == id)" @onchange="() => model = id" />
+                @Qc.App.Services.AgentService.ModelLabel(id)
+                <span class="dim">@Note(id)</span>
+            </label>
+        }
+    </fieldset>
+
+    <div class="actions">
+        <button class="btn primary" @onclick="SaveAsync">save</button>
+        @if (Agent.ApiKey is not null)
+        {
+            <button class="btn" @onclick="ForgetAsync">forget key</button>
+        }
+        @if (OnClose.HasDelegate && Agent.CanRun)
+        {
+            <button class="btn" @onclick="OnClose">close</button>
+        }
+    </div>
+    @if (saved) { <p class="hint ok">saved</p> }
+</div>
+
+@code {
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private string key = "";
+    private string model = AgentOptions.Sonnet;
+    private bool saved;
+
+    protected override void OnInitialized() => model = Agent.Model;
+
+    private static string Note(string id) => id switch
+    {
+        AgentOptions.Sonnet => "default: capable and quick",
+        AgentOptions.Haiku => "fastest and cheapest",
+        _ => "most capable, slower and dearer",
+    };
+
+    private async Task SaveAsync()
+    {
+        // an empty box keeps the saved key; typing replaces it
+        await Agent.SaveSettingsAsync(key.Length == 0 ? null : key, model);
+        key = "";
+        saved = true;
+        if (OnClose.HasDelegate && Agent.CanRun) await OnClose.InvokeAsync();
+    }
+
+    private async Task ForgetAsync()
+    {
+        await Agent.ForgetKeyAsync();
+        key = "";
+        saved = false;
+    }
+}

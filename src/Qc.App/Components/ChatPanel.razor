@@ -1,0 +1,180 @@
+@using Qc.Core.Agent
+@using Qc.App.Services
+@inject AgentService Agent
+@inject IJSRuntime JS
+@implements IDisposable
+
+@if (Agent.PanelOpen)
+{
+    <aside class="agent" aria-label="chat">
+        <header>
+            <span class="dot"></span>
+            <b>chat</b>
+            <span class="model" title="change in settings">@AgentService.ModelLabel(Agent.Model)</span>
+            <span class="grow"></span>
+            <button class="ibtn" title="settings" aria-label="chat settings" @onclick="() => showSettings = !showSettings">⚙</button>
+            @if (Agent.Turns.Count > 0)
+            {
+                <button class="ibtn" title="clear the conversation" disabled="@Agent.Running" @onclick="Agent.Clear">clear</button>
+            }
+            <button class="ibtn" title="close" aria-label="close the chat" @onclick="() => Agent.TogglePanel(false)">×</button>
+        </header>
+
+        @if (showSettings || !Agent.CanRun)
+        {
+            <AgentSettings OnClose="() => showSettings = false" />
+        }
+
+        <div class="turns" id="agent-log">
+            @if (Agent.Turns.Count == 0 && Agent.CanRun)
+            {
+                <div class="intro">
+                    <p>Ask about the QC results across sessions. I query the cache, read a session's results, run Python on what I fetched, and can set the matrix filters.</p>
+                    @foreach (var example in Examples)
+                    {
+                        var text = example;
+                        <button class="example" @onclick="() => SendAsync(text)">@text</button>
+                    }
+                </div>
+            }
+
+            @foreach (var turn in Agent.Turns)
+            {
+                <div class="msg user">@turn.Question</div>
+                @foreach (var item in turn.Transcript.Timeline)
+                {
+                    if (item is AgentMessage message)
+                    {
+                        if (message.Text.Length > 0)
+                        {
+                            <div class="msg assistant">@((MarkupString)MiniMarkdown.ToHtml(message.Text))</div>
+                        }
+                    }
+                    else if (item is AgentToolCall call)
+                    {
+                        <details class="tool @(call.Result is null ? "pending" : null) @(call.IsError ? "failed" : null)">
+                            <summary>
+                                <span class="tname">@call.Name</span>
+                                <span class="targs">@Brief(call.Arguments)</span>
+                                <span class="tstate">@(call.Result is null ? "running…" : call.IsError ? "failed" : "done")</span>
+                            </summary>
+                            <div class="tdetail">
+                                <div class="label">arguments</div>
+                                <pre>@call.Arguments</pre>
+                                @if (call.Result is not null)
+                                {
+                                    <div class="label">result</div>
+                                    <pre>@Truncate(call.Result, 1500)</pre>
+                                }
+                            </div>
+                        </details>
+                    }
+                }
+
+                @if (turn.Running && turn.Transcript.Timeline.Count == 0)
+                {
+                    <div class="msg assistant working">thinking…</div>
+                }
+                @if (turn.Stopped)
+                {
+                    <div class="note">stopped</div>
+                }
+                @if (turn.Transcript.Error is { } error)
+                {
+                    <div class="error" role="alert">
+                        @error
+                        @if (turn.Transcript.ErrorCode == "invalid_api_key")
+                        {
+                            <button class="linkish" @onclick="() => showSettings = true">open settings</button>
+                        }
+                    </div>
+                }
+                @if (turn.Transcript.Usage.Steps > 0)
+                {
+                    var u = turn.Transcript.Usage;
+                    <div class="usage" title="tokens used by this run">
+                        @u.Steps step@(u.Steps == 1 ? "" : "s") · @u.InputTokens.ToString("N0") in · @u.OutputTokens.ToString("N0") out@(u.CacheReadTokens > 0 ? $" · {u.CacheReadTokens:N0} cached" : "")
+                    </div>
+                }
+            }
+        </div>
+
+        <footer>
+            @if (!Agent.CanRun)
+            {
+                <p class="hint">Add your Anthropic API key in the settings above to start.</p>
+            }
+            else
+            {
+                <textarea rows="2" placeholder="ask about the QC results…" disabled="@Agent.Running"
+                          value="@draft" @oninput="e => draft = e.Value?.ToString() ?? string.Empty" @onkeydown="OnKeyDown"></textarea>
+                @if (Agent.Running)
+                {
+                    <button class="btn stop" @onclick="Agent.Stop">stop</button>
+                }
+                else
+                {
+                    <button class="btn send" disabled="@(draft.Trim().Length == 0)" @onclick="() => SendAsync(draft)">send</button>
+                }
+            }
+        </footer>
+    </aside>
+}
+
+@code {
+    private static readonly string[] Examples =
+    [
+        "which checks failed most often in the last 30 days?",
+        "show only the failing rows of the newest rig's sessions",
+        "why did the latest session have errors?",
+    ];
+
+    private string draft = "";
+    private bool showSettings;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Agent.Changed += OnChanged;
+        await Agent.InitializeAsync();
+    }
+
+    public void Dispose() => Agent.Changed -= OnChanged;
+
+    private void OnChanged() => InvokeAsync(() =>
+    {
+        if (Agent.SettingsRequested) { Agent.SettingsRequested = false; showSettings = true; }
+        StateHasChanged();
+    });
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (Agent.PanelOpen) await JS.InvokeVoidAsync("qcAgent.scrollBottom", "agent-log");
+    }
+
+    private async Task OnKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && !e.ShiftKey && draft.Trim().Length > 0) await SendAsync(draft);
+    }
+
+    private async Task SendAsync(string text)
+    {
+        draft = "";
+        await Agent.SendAsync(text);
+    }
+
+    /// <summary>The first value of the arguments, as a hint of what the tool was asked.</summary>
+    private static string Brief(string arguments)
+    {
+        try
+        {
+            if (System.Text.Json.Nodes.JsonNode.Parse(arguments) is System.Text.Json.Nodes.JsonObject o && o.FirstOrDefault().Value is { } first)
+                return Truncate(first.ToString().Replace('\n', ' '), 60);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+        }
+        return "";
+    }
+
+    private static string Truncate(string text, int max) => text.Length <= max ? text : text[..(max - 1)] + "…";
+}

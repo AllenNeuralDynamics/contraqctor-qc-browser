@@ -33,6 +33,7 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: tests/e2e/package-lock.json
+      - run: node scripts/vendor-monty.mjs
       - run: node scripts/vendor-duckdb.mjs
       - run: dotnet publish src/Qc.App -c Release -o publish
       - name: Install the browser

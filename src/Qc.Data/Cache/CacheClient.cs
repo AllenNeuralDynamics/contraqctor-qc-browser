@@ -157,6 +157,17 @@ public sealed class CacheClient
             Number(r, "max"))).ToList();
     }
 
+    /// <summary>
+    /// Runs <paramref name="sql"/> over the views (<c>sessions</c>, <c>results</c>, <c>metrics</c>) as it is; null
+    /// when there is no cache. The caller decides what may run (the agent allows only read-only queries).
+    /// </summary>
+    /// <exception cref="QueryEngineException">The query failed.</exception>
+    public async Task<IReadOnlyList<Dictionary<string, object?>>?> QueryAsync(string sql, CancellationToken ct = default)
+    {
+        if (!await EnsureLoadedAsync(ct)) return null;
+        return await engine.QueryAsync(sql, ct);
+    }
+
     private async Task<bool> EnsureLoadedAsync(CancellationToken ct)
     {
         await LoadCoreAsync(reload: false, ct);
