@@ -477,18 +477,20 @@ class RunManager:
             if process.poll() is not None:
                 return
             descendants = _descendants(process.pid)
-            process.terminate()
             try:
-                process.wait(timeout=TERM_GRACE)
-            except subprocess.TimeoutExpired:
-                descendants += _descendants(process.pid)
-                process.kill()
-                process.wait(timeout=30)
-            for descendant in descendants:
+                process.terminate()
                 try:
-                    descendant.kill()  # psutil checks the process is still the same one (no reused pid is hit)
-                except Exception:
-                    pass
+                    process.wait(timeout=TERM_GRACE)
+                except subprocess.TimeoutExpired:
+                    descendants += _descendants(process.pid)
+                    process.kill()
+                    process.wait(timeout=30)
+            finally:  # even if the last wait times out
+                for descendant in descendants:
+                    try:
+                        descendant.kill()  # psutil checks the process is still the same one (no reused pid is hit)
+                    except Exception:
+                        pass
         except Exception:
             logger.exception("Could not kill the run's process %s.", getattr(process, "pid", "?"))
 

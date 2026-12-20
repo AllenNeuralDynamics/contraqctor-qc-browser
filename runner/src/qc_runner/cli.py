@@ -428,10 +428,13 @@ def _shutdown(pool: ThreadPoolExecutor, futures: Sequence[Future]) -> None:
     It waits on the futures, not the threads: an interrupt during ``Thread.join`` marks a still-running thread as
     stopped (bpo-45274), after which a repeated ``shutdown(wait=True)`` would return at once.
     """
-    pool.shutdown(wait=False, cancel_futures=True)  # futures not started are cancelled, so they count as done
+    pool.shutdown(wait=False, cancel_futures=True)
+    # A future cancelled before it started is never notified to wait()'s waiters (its state is CANCELLED, not
+    # CANCELLED_AND_NOTIFIED), so waiting on it would never return: only the others are waited on.
+    started = [future for future in futures if not future.cancelled()]
     while True:
         try:
-            wait(futures)
+            wait(started)
             break
         except KeyboardInterrupt:
             logger.warning("Waiting for the running sessions to be stopped before releasing the run lock.")

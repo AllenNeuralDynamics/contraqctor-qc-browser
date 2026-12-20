@@ -699,6 +699,22 @@ def test_a_second_interrupt_while_stopping_still_waits_for_the_sessions(run, out
     assert _descendants() - hanging == set()
 
 
+def test_shutdown_does_not_wait_on_a_session_cancelled_before_it_started():
+    from concurrent.futures import ThreadPoolExecutor
+
+    gate = threading.Event()
+    pool = ThreadPoolExecutor(max_workers=1)
+    futures = [pool.submit(gate.wait, 30), pool.submit(time.sleep, 0)]  # the second is queued, never started
+    threading.Timer(0.5, gate.set).start()
+    stopper = threading.Thread(target=cli._shutdown, args=(pool, futures), daemon=True)
+
+    stopper.start()
+    stopper.join(10)
+
+    assert not stopper.is_alive()
+    assert futures[1].cancelled() and futures[0].done()
+
+
 def test_sigterm_stops_the_pass_and_kills_the_running_sessions(run, out, hanging, caplog):
     import signal
 

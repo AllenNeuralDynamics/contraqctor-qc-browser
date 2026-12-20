@@ -378,6 +378,32 @@ def test_a_run_ignoring_sigterm_is_killed_with_its_session_processes(monkeypatch
     assert all(child.killed for child in children)
 
 
+def test_session_processes_are_killed_even_if_the_killed_run_does_not_end(monkeypatch):
+    import subprocess
+
+    from qc_runner.service import runs
+
+    class Child:
+        killed = False
+
+        def kill(self):
+            self.killed = True
+
+    class Unkillable(_Stubborn):
+        def wait(self, timeout=None):
+            raise subprocess.TimeoutExpired("qc-runner", timeout)
+
+    children = [Child()]
+    monkeypatch.setattr(runs, "TERM_GRACE", 0.1)
+    monkeypatch.setattr(runs, "_descendants", lambda pid: children)
+    process = Unkillable(honours_term=False)
+
+    RunManager._kill(process)  # the final wait times out: logged, not raised
+
+    assert process.signals == ["term", "kill"]
+    assert children[0].killed
+
+
 def test_the_real_python_is_the_default(tmp_path):
     harness = Harness(tmp_path)
     manager = RunManager(harness.store, harness.platforms, harness.events, harness.snapshots, data_dir=tmp_path / "d")
