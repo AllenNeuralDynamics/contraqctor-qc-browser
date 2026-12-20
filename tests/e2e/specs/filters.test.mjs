@@ -29,7 +29,7 @@ describe('session search', () => {
     assert.equal(await rig.locator('.n').textContent(), '2');
     await rig.click();
     await waitForColumns(page, 2);
-    assert.deepEqual(await columns(page), ['rig-a 01-06', 'rig-a 01-05']);
+    assert.deepEqual(await columns(page), ['01-06 100002', '01-05 100001']);
     assert.deepEqual(await chips(page), ['rig: rig-a']);
     assert.equal(await page.inputValue(BOX), '');
     assert.match(page.url(), /[?&]rig=rig-a(&|$)/);
@@ -49,7 +49,7 @@ describe('session search', () => {
     assert.equal(await page.getAttribute('#search-opt-0', 'aria-selected'), 'true');
     await page.press(BOX, 'Enter');
     await waitForColumns(page, 2);
-    assert.deepEqual(await columns(page), ['rig-b 01-07', 'rig-a 01-05']);
+    assert.deepEqual(await columns(page), ['01-07 100001', '01-05 100001']);
     assert.deepEqual(await chips(page), ['experimenter: Ada Example']);
     assert.match(page.url(), /[?&]experimenter=Ada%20Example(&|$)/);
 
@@ -63,7 +63,7 @@ describe('session search', () => {
     await page.press(BOX, 'ArrowDown');
     await page.press(BOX, 'Enter');
     await waitForColumns(page, 1);
-    assert.deepEqual(await columns(page), ['rig-a 01-05']);
+    assert.deepEqual(await columns(page), ['01-05 100001']);
 
     // values of one field are OR'd
     await page.fill(BOX, 'rig:rig-b');
@@ -87,7 +87,7 @@ describe('session search', () => {
     await page.press(BOX, 'Escape');
     await page.press(BOX, 'Enter');
     await waitForColumns(page, 1);
-    assert.deepEqual(await columns(page), ['rig-a 01-06']);
+    assert.deepEqual(await columns(page), ['01-06 100002']);
     assert.deepEqual(await chips(page), ['session: rig-a_100002_2026-01-06']);
     assert.match(page.url(), /[?&]session=rig-a_100002_2026-01-06(&|$)/);
     const open = page.locator('.chip a.chip-open');
@@ -110,7 +110,7 @@ describe('session search', () => {
     await page.press(BOX, 'Escape');
     await page.press(BOX, 'Enter');
     await waitForColumns(page, 1);
-    assert.deepEqual(await columns(page), ['rig-b 01-07']);
+    assert.deepEqual(await columns(page), ['01-07 100001']);
     await context.close();
   });
 
@@ -145,8 +145,8 @@ describe('session search', () => {
     const { page, context } = await openApp(browser, MANY);
     await waitForColumns(page, 42);
     const last = page.locator('table.matrix thead th.col').last();
-    assert.equal(await last.locator('.rig').textContent(), 'unknown');
-    assert.match(await last.getAttribute('title'), /rig unknown · subject unknown · experimenter unknown/);
+    assert.equal(await last.locator('.subj').textContent(), 'unknown');
+    assert.match(await last.getAttribute('title'), /rig unknown, subject unknown, experimenter unknown/);
     await context.close();
   });
 
@@ -184,16 +184,16 @@ describe('date presets', () => {
 
   it('preset buttons count back from today and are kept as presets in the address', async () => {
     const { page, context } = await openOn(ROOT);
-    assert.deepEqual(await page.$$eval('.presets .opt', els => els.map(e => e.textContent)),
-      ['today', 'last 3 days', 'last week', 'last month', 'all time']);
-    assert.deepEqual(await pressed(page), ['all time']);
+    assert.deepEqual(await page.$$eval('.presets .opt[data-range]', els => els.map(e => e.textContent)),
+      ['Today', 'Last 3 days', 'Last week', 'Last month', 'All time']);
+    assert.deepEqual(await pressed(page), ['All time']);
 
     await page.click('.presets .opt[data-range="today"]');
     await waitForColumns(page, 1);
-    assert.deepEqual(await columns(page), ['rig-b 01-07']);
+    assert.deepEqual(await columns(page), ['01-07 100001']);
     assert.match(page.url(), /[?&]range=today(&|$)/);
     assert.doesNotMatch(page.url(), /from=|to=/);
-    assert.deepEqual(await pressed(page), ['today']);
+    assert.deepEqual(await pressed(page), ['Today']);
 
     await page.click('.presets .opt[data-range="3d"]');
     await waitForColumns(page, 3);
@@ -201,7 +201,7 @@ describe('date presets', () => {
 
     await page.goto(appUrl() + ROOT + '&range=7d');
     await page.waitForSelector('table.matrix', { timeout: 90000 });
-    assert.deepEqual(await pressed(page), ['last week']);
+    assert.deepEqual(await pressed(page), ['Last week']);
     await page.click('.presets .opt[data-range="all"]');
     await page.waitForFunction(() => !/range=/.test(location.search));
     await context.close();
@@ -224,7 +224,7 @@ describe('date presets', () => {
 
     // dates that are exactly a preset's show the preset, not the inputs
     const preset = await openOn(`${ROOT}&from=2026-01-07&to=2026-01-07`);
-    assert.deepEqual(await pressed(preset.page), ['today']);
+    assert.deepEqual(await pressed(preset.page), ['Today']);
     assert.equal(await preset.page.locator('.filters input.from').count(), 0);
     await preset.context.close();
   });

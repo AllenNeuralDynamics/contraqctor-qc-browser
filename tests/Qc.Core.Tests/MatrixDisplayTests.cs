@@ -99,9 +99,9 @@ public class MatrixDisplayTests
     }
 
     [Theory]
-    [InlineData(QcStatus.Passed, "✔")]
-    [InlineData(QcStatus.Warning, "⚠")]
-    [InlineData(QcStatus.Failed, "✖")]
+    [InlineData(QcStatus.Passed, "✓")]
+    [InlineData(QcStatus.Warning, "!")]
+    [InlineData(QcStatus.Failed, "✕")]
     [InlineData(QcStatus.Error, "‼")]
     [InlineData(QcStatus.Skipped, "○")]
     [InlineData(null, "–")]
@@ -110,12 +110,25 @@ public class MatrixDisplayTests
         Assert.Equal(symbol, MatrixDisplay.Symbol(status));
     }
 
+    [Theory]
+    [InlineData(QcStatus.Passed, "•", false)]
+    [InlineData(QcStatus.Skipped, "", false)]
+    [InlineData(null, "", false)]
+    [InlineData(QcStatus.Warning, "!", true)]
+    [InlineData(QcStatus.Failed, "✕", true)]
+    [InlineData(QcStatus.Error, "‼", true)]
+    public void ACellIsQuietWhenPassedAndLoudForAProblem(QcStatus? status, string symbol, bool problem)
+    {
+        Assert.Equal(symbol, MatrixDisplay.CellSymbol(status));
+        Assert.Equal(problem, MatrixDisplay.IsProblem(status));
+    }
+
     [Fact]
     public void TheTipOfASingleResultGivesItsStatusMessageAndSession()
     {
         var tip = MatrixDisplay.Tip(Columns[0], new MatrixCell(QcStatus.Warning, 1, 0), [Inputs[3]], TimeZoneInfo.Utc);
 
-        Assert.Equal("warning\nlate\nasset_1 · rig-a · 2026-01-05 23:30", tip);
+        Assert.Equal("warning\nlate\nasset_1, rig rig-a, 2026-01-05 23:30", tip);
     }
 
     [Fact]
@@ -124,7 +137,7 @@ public class MatrixDisplayTests
         var tip = MatrixDisplay.Tip(Columns[0], new MatrixCell(QcStatus.Failed, 2, 1), [Inputs[1], Inputs[0]], TimeZoneInfo.Utc);
 
         Assert.Equal(
-            "failed · 2 instances, 1 failing\nFaceCamera: passed · fine\nSideCamera: failed · dropped frames\nasset_1 · rig-a · 2026-01-05 23:30",
+            "failed, 2 instances, 1 failing\nFaceCamera: passed, fine\nSideCamera: failed, dropped frames\nasset_1, rig rig-a, 2026-01-05 23:30",
             tip);
     }
 
@@ -133,7 +146,7 @@ public class MatrixDisplayTests
     {
         var tip = MatrixDisplay.Tip(Columns[1], new MatrixCell(null, 0, 0), [], TimeZoneInfo.Utc);
 
-        Assert.Equal("not in this session\nasset_2 · unknown · unknown date", tip);
+        Assert.Equal("not in this session\nasset_2, rig unknown, unknown date", tip);
     }
 
     [Fact]
@@ -143,7 +156,7 @@ public class MatrixDisplayTests
 
         var tip = MatrixDisplay.Tip(Columns[0], new MatrixCell(QcStatus.Passed, 1, 0), [Inputs[5]], zone);
 
-        Assert.Equal("passed\nasset_1 · rig-a · 2026-01-06 01:30", tip);
+        Assert.Equal("passed\nasset_1, rig rig-a, 2026-01-06 01:30", tip);
     }
 
     [Fact]

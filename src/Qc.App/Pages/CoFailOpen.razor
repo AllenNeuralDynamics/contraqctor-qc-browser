@@ -11,18 +11,19 @@
     query: this page finds them (within the filter and its cap) and replaces itself with the matrix showing them.
 *@
 <div class="insights-page">
-    <p class="crumbs"><a href="@State.ViewLink("insights/cofail")">insights</a> / checks that fail together</p>
+    <p class="crumb"><a href="@State.ViewLink("insights/cofail")">← Checks that fail together</a></p>
     @if (error is not null)
     {
-        <p class="msg error">@error</p>
+        <p class="state problem"><span class="msg error">@error</span></p>
     }
     else if (none)
     {
-        <p class="empty">No session in these filters failed both <code>@A</code> and <code>@B</code>. Go back to the matrix of checks and pick another cell.</p>
+        <p class="state empty">No session in these filters failed both <code>@A</code> and <code>@B</code>.
+            <a class="action" href="@State.ViewLink("insights/cofail")">Pick another pair</a></p>
     }
     else
     {
-        <p class="empty loading">finding the sessions where both failed…</p>
+        <p class="state loading">Finding the sessions where both failed…</p>
     }
 </div>
 
@@ -38,7 +39,7 @@
     {
         if (string.IsNullOrEmpty(A) || string.IsNullOrEmpty(B))
         {
-            error = "No checks given: open this from a cell of the checks that fail together.";
+            error = "No checks given: open this from a cell of Checks that fail together.";
             return;
         }
         try
@@ -52,7 +53,11 @@
                 none = true;
                 return;
             }
-            Navigation.NavigateTo(State.MatrixLink(InsightLinks.CoFail(query, both)), replace: true);
+            // a link names at most one matrix page of sessions: past that, the matrix says it shows the newest of how many
+            var link = both.Count > InsightCaps.LinkSessions
+                ? State.QueryLink("", InsightLinks.CoFail(query, both), ("capped", both.Count.ToString(System.Globalization.CultureInfo.InvariantCulture)))
+                : State.MatrixLink(InsightLinks.CoFail(query, both));
+            Navigation.NavigateTo(link, replace: true);
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {

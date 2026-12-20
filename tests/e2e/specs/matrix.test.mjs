@@ -12,9 +12,9 @@ describe('cross-session matrix', () => {
   before(async () => { browser = await launch(); });
   after(async () => { await browser.close(); });
 
-  it('shows one column per session, newest first, headed by rig and date', async () => {
+  it('shows one column per session, newest first, headed by date and subject', async () => {
     const { page, context, problems } = await openApp(browser, ROOT);
-    assert.deepEqual(await columns(page), ['rig-b 01-07', 'rig-a 01-06', 'rig-a 01-05']);
+    assert.deepEqual(await columns(page), ['01-07 100001', '01-06 100002', '01-05 100001']);
     assert.deepEqual(
       await page.$$eval('table.matrix tbody tr.group', els => els.map(e => e.dataset.group)),
       ['cameras', 'events', '(no stream)']);
@@ -23,19 +23,19 @@ describe('cross-session matrix', () => {
     await context.close();
   });
 
-  it('draws each status with its symbol, a count badge for instances, and a dash when the check is not in the session', async () => {
+  it('draws a problem with its symbol and a count badge, a pass as a quiet dot, and leaves skipped and missing cells blank', async () => {
     const { page, context } = await openApp(browser, ROOT);
     const cells = key => page.$$eval(`tr.check[data-key="${key}"]:not([data-instance]) td.cell`, els => els.map(e => ({
       symbol: e.querySelector('.sym')?.textContent ?? '',
       badge: e.querySelector('.badge')?.textContent ?? '',
       status: e.dataset.status,
     })));
-    assert.deepEqual((await cells(VIDEO)).map(c => [c.symbol, c.status]), [['–', 'none'], ['○', 'skipped'], ['○', 'skipped']]);
-    assert.deepEqual((await cells(REGISTER)).map(c => c.symbol), ['✖', '✔', '✖']);
+    assert.deepEqual((await cells(VIDEO)).map(c => [c.symbol, c.status]), [['', 'none'], ['', 'skipped'], ['', 'skipped']]);
+    assert.deepEqual((await cells(REGISTER)).map(c => c.symbol), ['✕', '•', '✕']);
     assert.deepEqual(await cells(CAMERA), [
-      { symbol: '✔', badge: '2', status: 'passed' },
-      { symbol: '✖', badge: '2', status: 'failed' },
-      { symbol: '✔', badge: '2', status: 'passed' },
+      { symbol: '•', badge: '', status: 'passed' },
+      { symbol: '✕', badge: '2', status: 'failed' },
+      { symbol: '•', badge: '', status: 'passed' },
     ]);
     await context.close();
   });
@@ -48,7 +48,7 @@ describe('cross-session matrix', () => {
     const text = await tip.innerText();
     assert.match(text, /^failed/);
     assert.match(text, /Some requests got no response\./);
-    assert.match(text, /rig-b_100001_2026-01-07 · rig-b · 2026-01-07 14:45/);
+    assert.match(text, /rig-b_100001_2026-01-07, rig rig-b, 2026-01-07 14:45/);
     await context.close();
   });
 
@@ -68,7 +68,7 @@ describe('cross-session matrix', () => {
     await page.fill('#session-search', 'rig:rig-a');
     await page.click('.suggest-opt[data-field="rig"]:has-text("rig-a")');
     await waitForColumns(page, 2);
-    assert.deepEqual(await columns(page), ['rig-a 01-06', 'rig-a 01-05']);
+    assert.deepEqual(await columns(page), ['01-06 100002', '01-05 100001']);
     assert.match(page.url(), /[?&]rig=rig-a(&|$)/);
     assert.match(page.url(), /[?&]root=fixtures%2F/);
 
@@ -81,7 +81,9 @@ describe('cross-session matrix', () => {
 
   it('filters by subject and contract version from the address', async () => {
     const { page, context } = await openApp(browser, `${ROOT}&subject=100001&contract=1.1.0`);
-    assert.deepEqual(await columns(page), ['rig-b 01-07']);
+    assert.deepEqual(await columns(page), ['01-07 100001']);
+    assert.equal(await page.textContent('.filters .more-filters'), 'More filters (1)');
+    await page.click('.filters .more-filters');
     assert.equal(await page.inputValue('.filters select.contract'), '1.1.0');
     await context.close();
   });
@@ -93,7 +95,7 @@ describe('cross-session matrix', () => {
     await waitForColumns(page, 2);
     await page.fill('.filters input.to', '2026-01-06');
     await waitForColumns(page, 1);
-    assert.deepEqual(await columns(page), ['rig-a 01-06']);
+    assert.deepEqual(await columns(page), ['01-06 100002']);
     assert.match(page.url(), /from=2026-01-06&to=2026-01-06/);
     await context.close();
   });
@@ -106,7 +108,7 @@ describe('cross-session matrix', () => {
     assert.deepEqual(shown.slice(0, 3), [CAMERA, `${CAMERA}/FaceCamera`, `${CAMERA}/SideCamera`]);
     assert.deepEqual(
       await page.$$eval(`tr.check[data-instance="SideCamera"] td.cell .sym`, els => els.map(e => e.textContent)),
-      ['✔', '✖', '✔']);
+      ['•', '✕', '•']);
     assert.match(page.url(), /expand=CameraQc/);
 
     await page.reload();
@@ -135,6 +137,7 @@ describe('cross-session matrix', () => {
 
   it('"only rows with failures" keeps the rows with a failed or error cell', async () => {
     const { page, context } = await openApp(browser, ROOT);
+    await page.click('.filters .more-filters');
     await page.check('.filters input.failing');
     await page.waitForFunction(() => document.querySelectorAll('table.matrix tbody tr.check').length === 4);
     assert.deepEqual(await rows(page), [
@@ -153,20 +156,21 @@ describe('cross-session matrix', () => {
     const href = await cell.getAttribute('href');
     assert.equal(href, `session/rig-b_100001_2026-01-07?key=${encodeURIComponent(REGISTER)}&root=${encodeURIComponent(FIXTURES)}`);
     await cell.click();
-    await page.waitForSelector('h1:has-text("rig-b_100001_2026-01-07")');
+    await page.waitForSelector('h1.title:has-text("rig-b_100001_2026-01-07")');
 
     await page.goBack();
     await page.waitForSelector('table.matrix');
     const key = page.locator(`tr.check[data-key="${REGISTER}"] a.key`);
     assert.equal(await key.getAttribute('href'), `test?key=${encodeURIComponent(REGISTER)}&root=${encodeURIComponent(FIXTURES)}`);
     await key.click();
-    await page.waitForSelector(`h1:has-text("${REGISTER}")`);
+    await page.waitForSelector(`.test-key:has-text("${REGISTER}")`);
+    assert.equal(await page.textContent('h1.title'), 'Register errors');
     await context.close();
   });
 
   it('a missing manifest shows "No QC results yet"', async () => {
     const { page, context } = await openApp(browser, '?root=fixtures/missing/');
-    assert.match(await page.textContent('.empty'), /No QC results yet/);
+    assert.equal(await page.textContent('h1'), 'No QC results yet');
     assert.equal(await page.$('table.matrix'), null);
     await context.close();
   });

@@ -6,10 +6,10 @@
 @inject IJSRuntime JS
 
 @* The session filters of the cross-session page. Every change goes to OnChange as a new query, back on the first page. *@
-<div class="filters" role="search" aria-label="filter sessions">
+<div class="filters" role="search" aria-label="Filter sessions">
     <div class="search">
         <input @ref="box" id="session-search" class="search-box" type="text" autocomplete="off" spellcheck="false"
-               placeholder="search sessions: rig, subject, experimenter, session…"
+               placeholder="Search by rig, subject, experimenter or session"
                role="combobox" aria-autocomplete="list" aria-haspopup="listbox"
                aria-expanded="@(ListShown ? "true" : "false")" aria-controls="search-list"
                aria-activedescendant="@(ListShown && active >= 0 ? OptionId(active) : null)"
@@ -18,7 +18,7 @@
         @if (ListShown)
         {
             var index = 0;
-            <div id="search-list" class="suggest" role="listbox" aria-label="suggestions">
+            <div id="search-list" class="suggest" role="listbox" aria-label="Suggestions">
                 @foreach (var group in suggestions)
                 {
                     var headId = "search-group-" + SessionSearch.Name(group.Field);
@@ -43,60 +43,68 @@
         <span id="search-hint" class="search-hint" aria-live="polite">@hint</span>
     </div>
 
-    <div class="f presets" role="group" aria-label="date range">
+    <div class="presets" role="group" aria-label="Date range">
         @foreach (var range in DateRanges.Shown)
         {
             var r = range;
             <button type="button" class="opt" data-range="@(DateRanges.Token(r) ?? "all")" aria-pressed="@(ShownRange == r ? "true" : "false")"
-                    @onclick="() => SetRange(r)">@DateRanges.Label(r)</button>
+                    @onclick="() => SetRange(r)">@DateRanges.Title(r)</button>
         }
-        <button type="button" class="linkish custom-toggle" aria-expanded="@(CustomShown ? "true" : "false")" aria-controls="custom-range"
-                @onclick="ToggleCustom">custom range</button>
+        <button type="button" class="opt custom-toggle" aria-expanded="@(CustomShown ? "true" : "false")" aria-controls="custom-range"
+                @onclick="ToggleCustom">Custom range</button>
     </div>
     @if (CustomShown)
     {
-        <div id="custom-range" class="f custom">
-            <label class="f">
-                <span class="f-name">from</span>
+        <div id="custom-range" class="custom">
+            <label>
+                <span class="f-name">From</span>
                 <input type="date" class="from" value="@Day(Query.From)" @onchange="e => SetCustom(Query with { From = ParseDay(e.Value) })" />
             </label>
-            <label class="f">
+            <label>
                 <span class="f-name">to</span>
                 <input type="date" class="to" value="@Day(Query.To)" @onchange="e => SetCustom(Query with { To = ParseDay(e.Value) })" />
             </label>
         </div>
     }
 
-    <label class="f">
-        <span class="f-name">contract</span>
-        <select class="contract" @onchange="e => Set(Query with { Contract = e.Value as string is { Length: > 0 } v ? v : null })">
-            <option value="" selected="@(Query.Contract is null)">any</option>
-            @foreach (var version in Facets.ContractVersions.Union(Query.Contract is { } c ? [c] : [], StringComparer.Ordinal))
-            {
-                <option value="@version" selected="@(version == Query.Contract)">@version</option>
-            }
-        </select>
-    </label>
-
-    @if (ShowFailing)
-    {
-    <label class="f check">
-        <input type="checkbox" class="failing" checked="@Query.OnlyFailing"
-               @onchange="e => OnChange.InvokeAsync(Query with { OnlyFailing = e.Value is true })" />
-        only rows with failures
-    </label>
-    }
+    <div class="more">
+        <button type="button" class="opt more-filters" aria-expanded="@(moreOpen ? "true" : "false")" aria-controls="more-filters"
+                @onclick="() => moreOpen = !moreOpen">More filters@(HiddenActive > 0 ? $" ({HiddenActive})" : "")</button>
+        @if (moreOpen)
+        {
+            <div id="more-filters" class="more-panel" @onkeydown="OnMoreKey">
+                <label class="field">
+                    <span>Contract version</span>
+                    <select class="contract" @onchange="e => Set(Query with { Contract = e.Value as string is { Length: > 0 } v ? v : null })">
+                        <option value="" selected="@(Query.Contract is null)">Any</option>
+                        @foreach (var version in Facets.ContractVersions.Union(Query.Contract is { } c ? [c] : [], StringComparer.Ordinal))
+                        {
+                            <option value="@version" selected="@(version == Query.Contract)">@version</option>
+                        }
+                    </select>
+                </label>
+                @if (ShowFailing)
+                {
+                    <label class="check">
+                        <input type="checkbox" class="failing" checked="@Query.OnlyFailing"
+                               @onchange="e => OnChange.InvokeAsync(Query with { OnlyFailing = e.Value is true })" />
+                        Only rows with a failure or error
+                    </label>
+                }
+            </div>
+        }
+    </div>
 
     <span class="spacer"></span>
     @if (Filtered)
     {
-        <button type="button" class="linkish clear" @onclick="Clear">clear filters</button>
+        <button type="button" class="link-btn clear" @onclick="Clear">Clear filters</button>
     }
 </div>
 
 @if (SessionSearch.Chips(Query) is { Count: > 0 } chips)
 {
-    <div class="chips" aria-label="search filters">
+    <div class="chips" aria-label="Search filters">
         @foreach (var chip in chips)
         {
             var c = chip;
@@ -104,9 +112,9 @@
                 <span class="chip-label">@c.Label</span>
                 @if (c.Field == SearchField.Session && SessionIdOf(c.Value) is { } id)
                 {
-                    <a class="chip-open" href="@State.ViewLink("session/" + Uri.EscapeDataString(id))" title="open the session @id">open session</a>
+                    <a class="chip-open" href="@State.ViewLink("session/" + Uri.EscapeDataString(id))" title="Open the session @id">Open session</a>
                 }
-                <button type="button" title="remove @c.Label" aria-label="remove @c.Label" @onclick="() => Set(SessionSearch.Remove(Query, c.Field, c.Value))">×</button>
+                <button type="button" title="Remove @c.Label" aria-label="Remove @c.Label" @onclick="() => Set(SessionSearch.Remove(Query, c.Field, c.Value))">×</button>
             </span>
         }
     </div>
@@ -128,7 +136,7 @@
     /// </summary>
     [Parameter] public DateOnly? Today { get; set; }
 
-    /// <summary>Whether to show "only rows with failures", which only the matrix uses.</summary>
+    /// <summary>Whether to show "only rows with a failure or error", which only the matrix uses.</summary>
     [Parameter] public bool ShowFailing { get; set; } = true;
     private ElementReference box;
     private string text = "";
@@ -141,6 +149,16 @@
     private List<(SearchField Field, string Value)> options = [];
 
     private bool ListShown => open && options.Count > 0;
+
+    // "More filters" (contract, and the matrix's failing rows) is closed until asked for; its button counts what is set
+    private bool moreOpen;
+
+    private int HiddenActive => (Query.Contract is not null ? 1 : 0) + (ShowFailing && Query.OnlyFailing ? 1 : 0);
+
+    private void OnMoreKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape") moreOpen = false;
+    }
 
     private bool Filtered => Query.HasSessionFilters || Query.OnlyFailing;
 

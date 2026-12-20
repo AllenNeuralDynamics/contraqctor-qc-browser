@@ -12,7 +12,7 @@
     <table class="matrix">
         <thead>
             <tr class="years">
-                <th class="corner" rowspan="2" scope="col">check</th>
+                <th class="corner" rowspan="2" scope="col">Check</th>
                 @foreach (var (year, span) in Years())
                 {
                     <th class="year" colspan="@span" scope="colgroup">@year</th>
@@ -23,11 +23,11 @@
                 {
                     <th class="col" scope="col" title="@ColumnTitle(column)">
                         <a href="@State.ViewLink("session/" + Uri.EscapeDataString(column.SessionId))">
-                            <span class="rig">@MatrixDisplay.Rig(column)</span>
                             <span class="day @(column.Date is null ? "unknown" : null)">@MatrixDisplay.Day(column, Qc.App.Services.AppState.Zone)</span>
+                            <span class="subj">@MatrixDisplay.Subject(column)</span>
                         </a>
                         <input type="checkbox" class="pick" checked="@Picked.Contains(column.SessionId)"
-                               aria-label="pick @column.AssetName to compare" title="pick to compare (two at most)"
+                               aria-label="Pick @column.AssetName to compare" title="Pick to compare (two at most)"
                                @onchange="() => OnPick.InvokeAsync(column.SessionId)" />
                     </th>
                 }
@@ -40,21 +40,26 @@
                 <tr class="group" data-group="@group.Group.StreamPath">
                     <th scope="rowgroup" class="label"><div class="lab">
                         <button type="button" class="toggle" aria-expanded="@(collapsed ? "false" : "true")"
-                                title="@(collapsed ? "show" : "hide") the checks of @group.Group.StreamPath"
+                                title="@(collapsed ? "Show" : "Hide") the @group.Checks @(group.Checks == 1 ? "check" : "checks") of @group.Group.StreamPath"
                                 @onclick="() => OnToggleGroup.InvokeAsync(group.Group.StreamPath)">
-                            <span class="tri">@(collapsed ? "▸" : "▾")</span>
-                            <span class="path">@group.Group.StreamPath</span>
-                            <span class="n">@group.Checks</span>
+                            <span class="tri" aria-hidden="true">@(collapsed ? "▸" : "▾")</span>
+                            <span class="path">@Readable.Group(group.Group.StreamPath)</span>
                         </button>
                         <span class="meta">
-                            <span class="worst s-@StatusClass(group.Group.Worst)" title="worst status: @(group.Group.Worst is { } w ? MatrixDisplay.Name(w) : "none")">@MatrixDisplay.Symbol(group.Group.Worst)</span>
-                            <span class="rate @(group.Group.FailRate > 0 ? "bad" : null)"
-                                  title="sessions with a failed or error check in this group, of those where any of its @group.Checks @(group.Checks == 1 ? "check" : "checks") ran">@Percent(group.Group.FailRate) failing</span>
+                            @if (MatrixDisplay.IsProblem(group.Group.Worst))
+                            {
+                                <span class="worst s-@StatusClass(group.Group.Worst)" title="Worst status: @MatrixDisplay.Name(group.Group.Worst!.Value)">@MatrixDisplay.Symbol(group.Group.Worst)</span>
+                            }
+                            @if (group.Group.FailRate > 0)
+                            {
+                                <span class="rate"
+                                      title="Sessions with a failed or error check in this group, of those where any of its @group.Checks @(group.Checks == 1 ? "check" : "checks") ran">@Percent(group.Group.FailRate) failing</span>
+                            }
                         </span>
                     </div></th>
                     @foreach (var status in group.Cells)
                     {
-                        <td class="gcell s-@StatusClass(status)">@(status is null ? "" : MatrixDisplay.Symbol(status))</td>
+                        <td class="gcell s-@StatusClass(status)">@MatrixDisplay.CellSymbol(status)</td>
                     }
                 </tr>
                 @if (!collapsed)
@@ -73,26 +78,19 @@
                                     @if (visible.HasInstances)
                                     {
                                         <button type="button" class="chev" aria-expanded="@(visible.Expanded ? "true" : "false")"
-                                                title="@(visible.Expanded ? "hide" : "show") instances"
+                                                aria-label="@(visible.Expanded ? "Hide" : "Show") instances" title="@(visible.Expanded ? "Hide" : "Show") instances"
                                                 @onclick="() => OnToggleKey.InvokeAsync(row.Key)">@(visible.Expanded ? "▾" : "▸")</button>
                                     }
                                     else
                                     {
                                         <span class="chev-space"></span>
                                     }
-                                    var (suite, test) = MatrixDisplay.SplitKey(row.Key);
-                                    <a class="key" href="@State.ViewLink("test", ("key", row.Key))" title="@row.Key"><span class="test">@test</span> <span class="suite">@suite</span></a>
+                                    <a class="key" href="@State.ViewLink("test", ("key", row.Key))" title="@KeyTitle(row)"><span class="test">@Readable.CheckOfKey(row.Key)</span></a>
                                 }
-                                <span class="stats">
-                                    @if (row.FailRate > 0)
-                                    {
-                                        <span class="rate bad" title="failing in @Percent(row.FailRate) of the sessions it ran in">@Percent(row.FailRate)</span>
-                                    }
-                                    @if (row.Coverage < Matrix.Columns.Count)
-                                    {
-                                        <span class="cov" title="ran in @row.Coverage of @Matrix.Columns.Count sessions">@row.Coverage/@Matrix.Columns.Count</span>
-                                    }
-                                </span>
+                                @if (row.FailRate > 0)
+                                {
+                                    <span class="rate" title="Failing in @Percent(row.FailRate) of the sessions it ran in">@Percent(row.FailRate)</span>
+                                }
                             </div></th>
                             @for (var i = 0; i < row.Cells.Count; i++)
                             {
@@ -101,14 +99,14 @@
                                 <td class="cell s-@StatusClass(cell.Status)" data-status="@StatusClass(cell.Status)" data-tip="@Tip(column, row, cell)">
                                     @if (cell.Status is null)
                                     {
-                                        <span class="sym">–</span>
+                                        <span class="sym"></span>
                                     }
                                     else
                                     {
                                         <a href="@State.ViewLink("session/" + Uri.EscapeDataString(column.SessionId), ("key", row.Key))"
                                            aria-label="@MatrixDisplay.Name(cell.Status.Value) in @column.AssetName">
-                                            <span class="sym">@MatrixDisplay.Symbol(cell.Status)</span>
-                                            @if (cell.Instances > 1)
+                                            <span class="sym">@MatrixDisplay.CellSymbol(cell.Status)</span>
+                                            @if (cell.Instances > 1 && MatrixDisplay.IsProblem(cell.Status))
                                             {
                                                 <span class="badge">@cell.Instances</span>
                                             }
@@ -157,8 +155,12 @@
         column.Date is { } date ? TimeZoneInfo.ConvertTime(date, Qc.App.Services.AppState.Zone) : null;
 
     private static string ColumnTitle(SessionColumn column) =>
-        $"{column.AssetName}\nrig {MatrixDisplay.Rig(column)} · subject {MatrixDisplay.Subject(column)} · experimenter {MatrixDisplay.Experimenters(column)}\n"
+        $"{column.AssetName}\nrig {MatrixDisplay.Rig(column)}, subject {MatrixDisplay.Subject(column)}, experimenter {MatrixDisplay.Experimenters(column)}\n"
         + (Local(column)?.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) ?? "unknown date");
+
+    // the key, which the readable name stands for, and how many of the sessions the check ran in
+    private string KeyTitle(MatrixRow row) =>
+        row.Key + (row.Coverage < Matrix.Columns.Count ? $"\nran in {row.Coverage} of {Matrix.Columns.Count} sessions" : "");
 
     private IEnumerable<(string Year, int Span)> Years()
     {

@@ -72,13 +72,27 @@ public static class MatrixDisplay
     /// <summary>The cell symbol of a status; a dash for a check that is not in the session.</summary>
     public static string Symbol(QcStatus? status) => status switch
     {
-        QcStatus.Passed => "✔",
-        QcStatus.Warning => "⚠",
-        QcStatus.Failed => "✖",
+        QcStatus.Passed => "✓",
+        QcStatus.Warning => "!",
+        QcStatus.Failed => "✕",
         QcStatus.Error => "‼",
         QcStatus.Skipped => "○",
         _ => "–",
     };
+
+    /// <summary>
+    /// The symbol of a matrix cell, where passed is quiet and problems are loud: a small dot for passed, nothing for
+    /// skipped or a check that is not in the session, the status symbol for a problem.
+    /// </summary>
+    public static string CellSymbol(QcStatus? status) => status switch
+    {
+        QcStatus.Passed => "•",
+        QcStatus.Skipped or null => "",
+        _ => Symbol(status),
+    };
+
+    /// <summary>True for a problem: failed, error or warning.</summary>
+    public static bool IsProblem(QcStatus? status) => status is QcStatus.Failed or QcStatus.Error or QcStatus.Warning;
 
     /// <summary>The lower-case name of a status, as in <c>results.json</c>.</summary>
     public static string Name(QcStatus status) => status.ToString().ToLowerInvariant();
@@ -100,7 +114,7 @@ public static class MatrixDisplay
             text.Append(Name(status));
             if (cell.Instances > 1)
             {
-                text.Append(CultureInfo.InvariantCulture, $" · {cell.Instances} instances, {cell.Failing} failing");
+                text.Append(CultureInfo.InvariantCulture, $", {cell.Instances} instances, {cell.Failing} failing");
             }
 
             if (results.Count == 1)
@@ -112,7 +126,7 @@ public static class MatrixDisplay
                 foreach (var r in results.OrderBy(r => r.Instance, StringComparer.Ordinal))
                 {
                     text.Append('\n').Append(r.Instance.Length > 0 ? r.Instance : "(no instance)").Append(": ").Append(Name(r.Status));
-                    if (!string.IsNullOrWhiteSpace(r.Message)) text.Append(" · ").Append(r.Message.Trim());
+                    if (!string.IsNullOrWhiteSpace(r.Message)) text.Append(", ").Append(r.Message.Trim());
                 }
             }
         }
@@ -120,7 +134,7 @@ public static class MatrixDisplay
         var when = column.Date is { } date
             ? TimeZoneInfo.ConvertTime(date, zone).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)
             : "unknown date";
-        text.Append('\n').Append(column.AssetName).Append(" · ").Append(Rig(column)).Append(" · ").Append(when);
+        text.Append('\n').Append(column.AssetName).Append(", rig ").Append(Rig(column)).Append(", ").Append(when);
         return text.ToString();
     }
 

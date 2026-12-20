@@ -1,6 +1,7 @@
 @page "/"
 @implements IDisposable
 @using Qc.Core.Cache
+@using Qc.Core.Insights
 @using Qc.Core.Matrix
 @using Qc.Core.View
 @using Qc.App.Components
@@ -10,45 +11,40 @@
 
 <PageTitle>contraqctor QC/matrix</PageTitle>
 
-<div class="matrix-page">
-    <div class="pagehead">
-        <h1>qc across sessions</h1>
-        @if (matrix is not null)
-        {
-            <span class="count">@Summary()</span>
-        }
-    </div>
-
+<div class="matrix-page wide">
     @if (stage == Stage.NoCache)
     {
-        <div class="panel empty-panel">
-            <p class="empty">No QC results yet.</p>
-            <p class="hint">There is no cache at <code>@Cache.ManifestUri</code>. It is written by contraqctor's <code>build_cache</code>.</p>
-        </div>
+        <h1 class="verdict">No QC results yet</h1>
+        <p class="state empty">There is no cache at <code>@Cache.ManifestUri</code>; contraqctor's <code>build_cache</code> writes it.
+            <button type="button" class="link-btn action" @onclick="State.RequestReload">Look again</button></p>
     }
     else if (stage == Stage.Failed)
     {
+        <h1 class="verdict">The QC results could not be read</h1>
         @if (facetsLoaded)
         {
             <FilterBar Query="query" Facets="facets" Today="today" OnChange="q => State.Show(q)" />
         }
-        <p class="msg error">@error</p>
-        <p class="hint">Data root: <code>@Data.Root</code></p>
+        <p class="state problem"><span class="msg error">@error</span></p>
     }
     else
     {
+        <h1 class="verdict matrix-verdict">@(matrix is null ? "Loading the QC results…" : Verdict())</h1>
+        @if (cappedLink is { } capped)
+        {
+            <p class="note capped-notice">Opened from checks that fail together: these are the newest @InsightCaps.LinkSessions of the @capped sessions where both checks failed.</p>
+        }
         <FilterBar Query="query" Facets="facets" Today="today" OnChange="q => State.Show(q)" />
 
-        <section class="panel matrix-panel">
-            <div class="panelbar">
-                <span class="legend" aria-label="legend">
-                    <span class="s-passed">✔ passed</span>
-                    <span class="s-warning">⚠ warning</span>
-                    <span class="s-failed">✖ failed</span>
-                    <span class="s-error">‼ error</span>
-                    <span class="s-skipped">○ skipped</span>
-                    <span class="s-none">– not in session</span>
-                    <span><span class="badge">2</span> instances</span>
+        @if (!(matrix is { Columns.Count: 0 } && query.Page == 0))
+        {
+            <div class="matrix-bar">
+                <span class="legend" aria-label="Legend">
+                    <span><span class="s-failed">✕</span> failed</span>
+                    <span><span class="s-error">‼</span> error</span>
+                    <span><span class="s-warning">!</span> warning</span>
+                    <span><span class="s-passed">•</span> passed</span>
+                    <span>blank: skipped or not run</span>
                 </span>
                 <span class="spacer"></span>
                 @if (picked.Count > 0)
@@ -56,44 +52,44 @@
                     <span class="compare-picked">
                         @if (picked.Count == 2)
                         {
-                            <a class="btn compare-go" href="@State.Link("compare", ("a", picked[0]), ("b", picked[1]))">compare the 2 picked sessions</a>
+                            <a class="compare-go" href="@State.Link("compare", ("a", picked[0]), ("b", picked[1]))">Compare the 2 picked sessions</a>
                         }
                         else
                         {
                             <span>1 session picked: tick another column to compare</span>
                         }
-                        <button type="button" class="linkish" @onclick="() => picked = []">clear</button>
+                        <button type="button" class="link-btn quiet" @onclick="() => picked = []">Clear</button>
                     </span>
                 }
                 <span class="pager">
-                    <button type="button" class="btn newer" disabled="@(query.Page == 0 || stage == Stage.Loading)"
-                            @onclick="() => State.Show(query with { Page = query.Page - 1 })">‹ newer</button>
+                    <button type="button" class="link-btn newer" disabled="@(query.Page == 0 || stage == Stage.Loading)"
+                            @onclick="() => State.Show(query with { Page = query.Page - 1 })">‹ Newer</button>
                     <span class="range">@Range()</span>
-                    <button type="button" class="btn older" disabled="@(!hasOlder || stage == Stage.Loading)"
-                            @onclick="() => State.Show(query with { Page = query.Page + 1 })">older ›</button>
+                    <button type="button" class="link-btn older" disabled="@(!hasOlder || stage == Stage.Loading)"
+                            @onclick="() => State.Show(query with { Page = query.Page + 1 })">Older ›</button>
                 </span>
             </div>
+        }
 
-            @if (stage == Stage.Loading && matrix is null)
-            {
-                <p class="empty loading">@loadingText</p>
-            }
-            else if (matrix is null || matrix.Columns.Count == 0)
-            {
-                <p class="empty">No sessions match these filters.</p>
-            }
-            else if (groups.Count == 0)
-            {
-                <p class="empty">No failing checks in these sessions.</p>
-            }
-            else
-            {
-                <div class="@(stage == Stage.Loading ? "stale" : null)">
-                    <MatrixView Matrix="matrix" Groups="groups" Results="results" Query="query"
-                                OnToggleGroup="ToggleGroup" OnToggleKey="ToggleKey" Picked="picked" OnPick="Pick" />
-                </div>
-            }
-        </section>
+        @if (stage == Stage.Loading && matrix is null)
+        {
+            <p class="state loading">@loadingText</p>
+        }
+        else if (matrix is null || matrix.Columns.Count == 0)
+        {
+            <p class="state empty">No sessions match these filters. <button type="button" class="link-btn action" @onclick="ClearFilters">Clear the filters</button></p>
+        }
+        else if (groups.Count == 0)
+        {
+            <p class="state empty">No check failed or errored in these sessions. <button type="button" class="link-btn action" @onclick="() => State.Show(query with { OnlyFailing = false })">Show every row</button></p>
+        }
+        else
+        {
+            <div class="@(stage == Stage.Loading ? "stale" : null)">
+                <MatrixView Matrix="matrix" Groups="groups" Results="results" Query="query"
+                            OnToggleGroup="ToggleGroup" OnToggleKey="ToggleKey" Picked="picked" OnPick="Pick" />
+            </div>
+        }
     }
 </div>
 
@@ -101,7 +97,7 @@
     private enum Stage { Loading, Ready, NoCache, Failed }
 
     private Stage stage = Stage.Loading;
-    private string loadingText = "loading the QC cache…";
+    private string loadingText = "Loading the QC cache…";
     private string? error;
     private MatrixQuery query = MatrixQuery.Default;
     // the day the date presets count back from, read once per load so the filter bar and the data agree
@@ -137,13 +133,14 @@
         loadedQuery = null;
         failedView = null;
         if (stage is Stage.NoCache or Stage.Failed) stage = Stage.Loading;
-        loadingText = "loading the QC cache…";
+        loadingText = "Loading the QC cache…";
         await LoadAsync();
     });
 
     private async Task LoadAsync()
     {
         query = State.Query;
+        ReadCappedLink();
         today = Qc.App.Services.AppState.Today;
         // a missing cache stays missing; a failure is retried when the view changes
         if (stage == Stage.NoCache) return;
@@ -173,7 +170,7 @@
                 facetsLoaded = cacheLoaded = true;
             }
 
-            loadingText = "reading sessions…";
+            loadingText = "Reading sessions…";
             var page = await Cache.SessionsAsync(query.ToFilter(Qc.App.Services.AppState.Zone, today));
             var columns = page.Take(MatrixQuery.PageSize).ToList();
             var cells = columns.Count == 0 ? [] : await Cache.ResultsAsync(columns.Select(c => c.SessionId).ToList());
@@ -221,18 +218,58 @@
     private void ToggleKey(string key) =>
         State.Show(query with { Expanded = MatrixQuery.Toggle(query.Expanded, key) }, replace: true);
 
-    private string Summary()
+    // a link from "checks that fail together" names at most one page of sessions; it says so (?capped=N, N the sessions
+    // where both failed), for as long as the matrix shows those same sessions
+    private int? cappedLink;
+    private IReadOnlyList<string> cappedSessions = [];
+
+    private void ReadCappedLink()
     {
-        var checks = matrix!.Groups.Sum(g => g.Rows.Count(r => r.Instance is null));
-        var failing = matrix.Groups.SelectMany(g => g.Rows).Count(r => r.Instance is null && MatrixDisplay.IsFailing(r));
-        return $"{matrix.Columns.Count} {(matrix.Columns.Count == 1 ? "session" : "sessions")} · {checks} checks · {failing} failing somewhere";
+        if (int.TryParse(State.Parameter("capped"), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n)
+            && n > InsightCaps.LinkSessions)
+        {
+            (cappedLink, cappedSessions) = (n, query.Sessions);
+        }
+        else if (cappedLink is not null && !query.Sessions.SequenceEqual(cappedSessions, StringComparer.Ordinal))
+        {
+            cappedLink = null;
+        }
+    }
+
+    private void ClearFilters() => State.Show(MatrixQuery.Default);
+
+    // the answer first: the range, how many sessions, how many with a problem (failed, error or warning)
+    private string Verdict()
+    {
+        var columns = matrix!.Columns.Count;
+        var withProblems = Enumerable.Range(0, columns).Count(i =>
+            matrix.Groups.SelectMany(g => g.Rows).Any(r => r.Instance is null && MatrixDisplay.IsProblem(r.Cells[i].Status)));
+        var sessions = query.Page > 0 || hasOlder
+            ? (query.Page == 0 ? $"the newest {columns} sessions" : $"sessions {query.Page * MatrixQuery.PageSize + 1}–{query.Page * MatrixQuery.PageSize + columns}")
+            : $"{columns} {(columns == 1 ? "session" : "sessions")}";
+        var problems = withProblems == 0 ? "none with problems" : $"{withProblems} with problems";
+        return columns == 0 ? $"{When()}: no sessions" : $"{When()}: {sessions}, {problems}.";
+    }
+
+    private string When()
+    {
+        if (query.Range != DateRange.All) return DateRanges.Title(query.Range);
+        static string D(DateOnly d) => d.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        return (query.From, query.To) switch
+        {
+            ({ } f, { } t) when f == t => $"On {D(f)}",
+            ({ } f, { } t) => $"From {D(f)} to {D(t)}",
+            ({ } f, null) => $"Since {D(f)}",
+            (null, { } t) => $"Until {D(t)}",
+            _ => "All time",
+        };
     }
 
     private string Range()
     {
-        if (matrix is null || matrix.Columns.Count == 0) return "no sessions";
+        if (matrix is null || matrix.Columns.Count == 0) return "No sessions";
         var first = query.Page * MatrixQuery.PageSize + 1;
-        return $"sessions {first}–{first + matrix.Columns.Count - 1}";
+        return $"Sessions {first}–{first + matrix.Columns.Count - 1}";
     }
 
     public void Dispose()
