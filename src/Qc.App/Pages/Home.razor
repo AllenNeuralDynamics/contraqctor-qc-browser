@@ -105,6 +105,7 @@
     protected override async Task OnInitializedAsync()
     {
         State.Changed += OnAddressChanged;
+        State.ReloadRequested += OnReload;
         await LoadAsync();
     }
 
@@ -112,6 +113,17 @@
     {
         if (State.AtHome) InvokeAsync(LoadAsync);
     }
+
+    // read the cache again from its manifest: new sessions, new facets
+    private void OnReload() => InvokeAsync(async () =>
+    {
+        cacheLoaded = false;
+        loadedQuery = null;
+        failedView = null;
+        if (stage is Stage.NoCache or Stage.Failed) stage = Stage.Loading;
+        loadingText = "loading the QC cache…";
+        await LoadAsync();
+    });
 
     private async Task LoadAsync()
     {
@@ -194,5 +206,9 @@
         return $"sessions {first}–{first + matrix.Columns.Count - 1}";
     }
 
-    public void Dispose() => State.Changed -= OnAddressChanged;
+    public void Dispose()
+    {
+        State.Changed -= OnAddressChanged;
+        State.ReloadRequested -= OnReload;
+    }
 }

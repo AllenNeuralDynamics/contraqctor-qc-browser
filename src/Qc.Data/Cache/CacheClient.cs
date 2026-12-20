@@ -45,6 +45,9 @@ public sealed class CacheClient
     /// <summary>Address of the manifest.</summary>
     public Uri ManifestUri => new(cacheRoot, "manifest.json");
 
+    /// <summary>The manifest last loaded; null before the first load, without a cache, or after a failed load.</summary>
+    public Manifest? Current => manifest;
+
     /// <summary>
     /// Reads the manifest and (re)defines the engine's views over the parts it lists.
     /// Calling it again reloads the cache.

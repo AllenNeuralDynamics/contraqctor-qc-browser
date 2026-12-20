@@ -302,9 +302,30 @@ html:not([style*="--blazor-load-percentage"]) .boot-bar > span { animation: boot
 #blazor-error-ui .dismiss { cursor: pointer; float: right; }
 
 /* agent: purple is everything the agent produces */
+.kbd-btn { background: transparent; border: 1px solid #3a4655; color: #cfd5da; border-radius: var(--radius); padding: .25rem .6rem; font: 12px var(--mono); }
+.kbd-btn:hover, .kbd-btn[aria-expanded="true"] { border-color: var(--lime); color: #fff; }
+
+/* settings menu (header), as in catalog-browser */
+.settings { position: relative; }
+.settings-catch { position: fixed; inset: 0; z-index: 21; }
+.settings-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 22; width: 19rem; background: var(--card); color: #000; border: 1px solid #000; border-radius: var(--radius); box-shadow: 0 12px 32px rgba(0,0,0,.28); padding: .3rem; }
+.settings-menu button { display: flex; flex-direction: column; align-items: flex-start; gap: .1rem; width: 100%; text-align: left; background: none; border: 0; border-radius: 3px; padding: .45rem .6rem; }
+.settings-menu button:hover, .settings-menu button:focus-visible { background: var(--lime); outline: none; }
+.settings-menu b { font-weight: 600; }
+.settings-menu span { font-size: 12px; color: var(--muted); }
+.settings-menu button:hover span { color: #333; }
+.data-source { position: absolute; right: 0; top: calc(100% + 6px); z-index: 22; width: 26rem; background: var(--card); color: #000; border: 1px solid #000; border-radius: var(--radius); box-shadow: 0 12px 32px rgba(0,0,0,.28); padding: .7rem .8rem; font-size: 13px; }
+.data-source h2 { font: 600 14px var(--mono); margin: 0 0 .5rem; }
+.data-source dl { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: .3rem .8rem; }
+.data-source dt { font: 500 11px var(--mono); color: var(--muted); padding-top: .1rem; }
+.data-source dd { margin: 0; font: 12px var(--mono); word-break: break-all; }
+.data-source .actions { display: flex; gap: .5rem; margin-top: .7rem; }
+
 .agent-btn { background: transparent; border: 1px solid var(--purple); color: #d9c8fb; border-radius: var(--radius); padding: .25rem .8rem; font: 12px var(--mono); }
 .agent-btn:hover, .agent-btn[aria-pressed="true"] { background: var(--purple); color: #fff; }
 @media (min-width: 1200px) { main.with-agent { margin-right: 440px; max-width: none; } }
+/* the header's buttons (find session, settings) stay clear of the open chat */
+@media (min-width: 1200px) { header.top:has(~ main.with-agent) { padding-right: calc(440px + 1.25rem); } }
 .agent { position: fixed; top: 0; right: 0; bottom: 0; width: 430px; max-width: 100vw; z-index: 28; display: flex; flex-direction: column; background: var(--bg); border-left: 3px solid var(--purple); box-shadow: -10px 0 30px rgba(0,0,0,.18); }
 .agent > header { display: flex; align-items: center; gap: .5rem; padding: .65rem .9rem; background: var(--dark); color: #fff; }
 .agent > header .dot { width: .6rem; height: .6rem; border-radius: 50%; background: var(--purple); }

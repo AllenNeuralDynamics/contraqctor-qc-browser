@@ -1,6 +1,8 @@
 @inherits LayoutComponentBase
 @implements IDisposable
+@using System.Globalization
 @inject Qc.Data.DataRootOptions Data
+@inject Qc.Data.Cache.CacheClient Cache
 @inject Qc.App.Services.AgentService Agent
 
 <header class="top">
@@ -10,7 +12,45 @@
     </nav>
     <span class="spacer"></span>
     <span class="loadstate" title="where the QC results are read from (?root= in the address to change it)">@Data.Root</span>
+    <button type="button" id="find-session" class="kbd-btn" aria-keyshortcuts="Control+K" @onclick="FindSession">find session · ctrl k</button>
     <button class="agent-btn" aria-pressed="@(Agent.PanelOpen ? "true" : "false")" title="ask about the QC results" @onclick="() => Agent.TogglePanel()">chat</button>
+    <span class="settings">
+        <button type="button" class="kbd-btn settings-btn" aria-haspopup="menu" aria-expanded="@(settingsOpen ? "true" : "false")" aria-controls="settings-menu"
+                @onclick="ToggleSettings">settings</button>
+        @if (settingsOpen)
+        {
+            <div class="settings-catch" @onclick="CloseAll"></div>
+            <div id="settings-menu" class="settings-menu" role="menu" aria-label="settings" @onkeydown="OnMenuKey">
+                <button role="menuitem" id="settings-agent" @onclick="AgentSettings">
+                    <b>agent settings</b><span>your Anthropic API key and the model</span>
+                </button>
+                <button role="menuitem" id="settings-data" @onclick="OpenDataSource">
+                    <b>data source</b><span>where the QC cache is read from, and reload it</span>
+                </button>
+            </div>
+        }
+        @if (dataOpen)
+        {
+            <div class="settings-catch" @onclick="CloseAll"></div>
+            <section id="data-source" class="data-source" role="dialog" aria-label="data source" @onkeydown="OnMenuKey">
+                <h2>data source</h2>
+                <dl>
+                    <dt>data root</dt><dd>@Data.Root</dd>
+                    <dt>cache manifest</dt><dd class="manifest-uri">@Cache.ManifestUri</dd>
+                    <dt>updated</dt><dd class="updated">@Updated()</dd>
+                </dl>
+                <p class="hint">Change the data root with <code>?root=</code> in the address.</p>
+                <div class="actions">
+                    <button type="button" class="btn reload" disabled="@reloading" @onclick="ReloadAsync">@(reloading ? "reloading…" : "reload cache")</button>
+                    <button type="button" class="btn" @onclick="CloseAll">close</button>
+                </div>
+                @if (reloadError is not null)
+                {
+                    <p class="msg error">@reloadError</p>
+                }
+            </section>
+        }
+    </span>
 </header>
 
 <main class="@(Agent.PanelOpen ? "with-agent" : null)">
@@ -24,9 +64,71 @@
 @code {
     [Inject] private Qc.App.Services.AppState State { get; set; } = default!;
 
+    private bool settingsOpen;
+    private bool dataOpen;
+    private bool reloading;
+    private string? reloadError;
+
     protected override void OnInitialized() => Agent.Changed += OnChanged;
 
     private void OnChanged() => InvokeAsync(StateHasChanged);
+
+    private void ToggleSettings()
+    {
+        dataOpen = false;
+        settingsOpen = !settingsOpen;
+    }
+
+    private void CloseAll() => settingsOpen = dataOpen = false;
+
+    private void OnMenuKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape") CloseAll();
+    }
+
+    private void FindSession()
+    {
+        CloseAll();
+        State.RequestFindSession();
+    }
+
+    private void AgentSettings()
+    {
+        CloseAll();
+        Agent.OpenSettings();
+    }
+
+    private void OpenDataSource()
+    {
+        settingsOpen = false;
+        reloadError = null;
+        dataOpen = true;
+    }
+
+    private string Updated() =>
+        Cache.Current is not { } manifest ? "no cache loaded"
+        : manifest.Updated is { } updated
+            ? TimeZoneInfo.ConvertTime(updated, Qc.App.Services.AppState.Zone).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)
+            : "unknown";
+
+    private async Task ReloadAsync()
+    {
+        reloading = true;
+        reloadError = null;
+        try
+        {
+            if (await Cache.LoadAsync() is null) reloadError = $"There is no cache at {Cache.ManifestUri}.";
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            reloadError = e.Message;
+        }
+        finally
+        {
+            reloading = false;
+        }
+        State.RequestReload();
+    }
 
     public void Dispose() => Agent.Changed -= OnChanged;
 }
