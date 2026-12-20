@@ -11,45 +11,41 @@
     greedy nearest-neighbour order, so keys that fail together form blocks. A cell opens the matrix at the sessions
     where both failed (insights/cofail/open resolves them).
 *@
-<section class="panel insight cofail" aria-labelledby="cofail-title">
-    <div class="i-head">
-        <h2 id="cofail-title">checks that fail together</h2>
-        <p class="i-sub">Read across: of the sessions where the row's check failed (or errored), the share where the column's check failed too.</p>
-    </div>
-
+<section class="insight cofail" aria-labelledby="insight-title">
     @if (error is not null)
     {
-        <p class="msg error">@error</p>
+        <p class="state problem"><span class="msg error">@error</span></p>
     }
     else if (matrix is null)
     {
-        <p class="empty loading">reading results…</p>
+        <p class="state loading">Reading results…</p>
     }
     else if (sessions == 0)
     {
-        <p class="empty">No sessions match these filters. Remove a filter chip or pick a longer date range.</p>
+        <p class="state empty">No sessions match these filters. Remove a filter chip or pick a longer date range.</p>
     }
     else if (matrix.Keys.Count == 0)
     {
-        <p class="empty">No check failed in these @Count(sessions, "session", "sessions"). Widen the date range to look further back.</p>
+        <p class="state empty">No check failed in these @Count(sessions, "session", "sessions"). Widen the date range to look further back.</p>
     }
     else
     {
         var n = matrix.Keys.Count;
-        <p class="i-cap">@Cap()</p>
+        <p class="verdict">@Verdict()</p>
+        <p class="sub i-cap">@Cap()</p>
         <div class="table-scroll">
-            <svg class="cofail-grid" width="@F(LabelWidth + n * Pitch + 110)" height="@F(HeadHeight + n * Pitch)" role="group" aria-label="@Summary()">
+            <svg class="cofail-grid" width="@F(LabelWidth + n * Pitch + 8)" height="@F(HeadHeight + n * Pitch)" role="group" aria-label="@Summary()">
                 @for (var j = 0; j < n; j++)
                 {
-                    <g><text class="col-label" transform="translate(@F(LabelWidth + j * Pitch + Cell / 2.0), @F(HeadHeight - 6)) rotate(-55)">
-                        <title>@matrix.Keys[j]</title>@CoFailMatrix.Abbreviate(matrix.Keys[j])
+                    <g><text class="col-label" x="@F(LabelWidth + j * Pitch + Cell / 2.0)" y="@F(HeadHeight - 8)" text-anchor="middle">
+                        <title>@matrix.Keys[j]</title>@(j + 1)
                     </text></g>
                 }
                 @for (var i = 0; i < n; i++)
                 {
                     var y = HeadHeight + i * Pitch;
-                    <g><text class="row-label" x="@F(LabelWidth - 8)" y="@F(y + Cell / 2.0)" dy="0.32em" text-anchor="end">
-                        <title>@matrix.Keys[i]</title>@CoFailMatrix.Abbreviate(matrix.Keys[i])
+                    <g><text class="row-label" x="@F(LabelWidth - 12)" y="@F(y + Cell / 2.0)" dy="0.32em" text-anchor="end">
+                        <title>@matrix.Keys[i]</title>@Readable.CheckOfKey(matrix.Keys[i]) <tspan class="stream">@Readable.StreamOfKey(matrix.Keys[i])</tspan> <tspan class="num">@(i + 1)</tspan>
                     </text></g>
                     @for (var j = 0; j < n; j++)
                     {
@@ -57,41 +53,41 @@
                         var both = matrix.Both[i, j];
                         if (i == j)
                         {
-                            var self = $"{matrix.Keys[i]}\nfailing in {Count(both, "session", "sessions")}\nopens the matrix: these sessions, failing rows";
+                            var self = $"{matrix.Keys[i]}\nfailing in {Count(both, "session", "sessions")}\n{Opens(both)}";
                             <a href="@Open(matrix.Keys[i], matrix.Keys[i])" data-tip="@self" aria-label="@self">
-                                <rect class="cf-self" x="@F(x)" y="@F(y)" width="@Cell" height="@Cell" rx="2" />
+                                <rect class="cf-self" x="@F(x)" y="@F(y)" width="@Cell" height="@Cell" rx="3" />
                                 <text class="cf-n" x="@F(x + Cell / 2.0)" y="@F(y + Cell / 2.0)" dy="0.32em" text-anchor="middle">@both</text>
                             </a>
                         }
                         else if (both == 0)
                         {
-                            <rect class="hc-empty" x="@F(x + 0.5)" y="@F(y + 0.5)" width="@(Cell - 1)" height="@(Cell - 1)" rx="2" />
+                            <rect class="hc-empty" x="@F(x + 0.5)" y="@F(y + 0.5)" width="@(Cell - 1)" height="@(Cell - 1)" rx="3" />
                         }
                         else
                         {
                             var share = matrix.Share(i, j);
-                            var tip = $"Of {Count(matrix.Failing[i], "session", "sessions")} failing {matrix.Keys[i]},\n{both} also failed {matrix.Keys[j]} ({Percent(share)})\nopens the matrix: the sessions where both failed";
+                            var tip = $"Of {Count(matrix.Failing[i], "session", "sessions")} failing {matrix.Keys[i]},\n{both} also failed {matrix.Keys[j]} ({Percent(share)})\n{Opens(both)}";
                             <a href="@Open(matrix.Keys[i], matrix.Keys[j])" data-tip="@tip" aria-label="@tip">
-                                <rect class="hc" x="@F(x)" y="@F(y)" width="@Cell" height="@Cell" rx="2" fill="@Share(share)" />
+                                <rect class="hc" x="@F(x)" y="@F(y)" width="@Cell" height="@Cell" rx="3" fill="@Share(share)" />
                             </a>
                         }
                     }
                 }
             </svg>
         </div>
-        <div class="i-legend" aria-label="legend">
-            <span class="l-title">also failing</span>
+        <div class="i-legend" aria-label="Legend">
+            <span class="l-title">Of the row's failing sessions, the share where the column's check failed too</span>
             @foreach (var (_, color, label) in Shares.Skip(1))
             {
                 <span><span class="sw" style="background: @color"></span>@label</span>
             }
             <span><span class="sw sw-none"></span>never together</span>
-            <span><span class="sw self"></span>the check itself: its failing sessions</span>
+            <span><span class="sw self"></span>the check itself, with its failing sessions</span>
         </div>
         <details class="as-table">
-            <summary>as a table</summary>
-            <table class="i-table">
-                <thead><tr><th scope="col">failing check</th><th scope="col">sessions</th><th scope="col">fails most often with</th></tr></thead>
+            <summary>Show as a table</summary>
+            <table class="data i-table">
+                <thead><tr><th scope="col">Failing check</th><th scope="col">Sessions</th><th scope="col">Fails most often with</th></tr></thead>
                 <tbody>
                     @for (var i = 0; i < n; i++)
                     {
@@ -112,7 +108,7 @@
 
     [Parameter] public DateOnly Today { get; set; }
 
-    private const int Cell = 26, Pitch = Cell + 2, LabelWidth = 250, HeadHeight = 150;
+    private const int Cell = 32, Pitch = Cell + 3, LabelWidth = 300, HeadHeight = 24;
 
     private CoFailMatrix? matrix;
     private int sessions;
@@ -148,8 +144,27 @@
     private string Open(string a, string b) => State.QueryLink("insights/cofail/open", Query with { Page = 0 }, ("a", a), ("b", b));
 
     private string Cap() =>
-        (capped ? $"The newest {InsightCaps.CoFailSessions:N0} sessions in the filter" : $"All {Count(sessions, "session", "sessions")} in the filter")
-        + $" · the {Count(matrix!.Keys.Count, "check", "checks")} failing in the most sessions (at most {InsightCaps.CoFailKeys}) · a session counts once per check";
+        (capped ? $"From the newest {InsightCaps.CoFailSessions:N0} sessions in the filter" : $"From all {Count(sessions, "session", "sessions")} in the filter")
+        + $": the {Count(matrix!.Keys.Count, "check", "checks")} failing in the most sessions (at most {InsightCaps.CoFailKeys}). Read across a row; a session counts once per check.";
+
+    // a cell's link names at most one matrix page of sessions; the tip says when it opens only the newest of them
+    private static string Opens(int sessions) =>
+        sessions > InsightCaps.LinkSessions
+            ? $"Opens the newest {InsightCaps.LinkSessions} of {sessions:N0} sessions in the matrix, failing rows only"
+            : "Opens these sessions in the matrix, failing rows only";
+
+    // the answer first: the pair that fails together most often
+    private string Verdict()
+    {
+        var m = matrix!;
+        var best = Enumerable.Range(0, m.Keys.Count)
+            .SelectMany(i => Enumerable.Range(0, m.Keys.Count).Where(j => j < i && m.Both[i, j] > 0).Select(j => (i, j)))
+            .OrderByDescending(p => m.Both[p.i, p.j])
+            .FirstOrDefault((-1, -1));
+        if (best.Item1 < 0) return $"None of the {m.Keys.Count} most failing checks failed in the same session as another.";
+        var (a, b) = (m.Keys[best.Item2], m.Keys[best.Item1]);
+        return $"{Readable.CheckOfKey(a)} and {Readable.CheckOfKey(b)} fail together most often: in {Count(m.Both[best.Item1, best.Item2], "session", "sessions")}.";
+    }
 
     private string Summary()
     {

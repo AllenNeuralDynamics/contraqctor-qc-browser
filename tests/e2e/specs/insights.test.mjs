@@ -7,7 +7,7 @@ import { launch, openApp, waitForColumns, columns } from '../helpers.mjs';
 // the insights fixture: 210 sessions from 2026-09-07 to 2026-11-15 on 34 rigs, contract 1.0.0 then 2.0.0
 const ROOT = 'root=fixtures/insights/';
 const ROOT_Q = `root=${encodeURIComponent('fixtures/insights/')}`;
-const READY = '.insight svg, .insight .empty:not(.loading), .insight .msg.error, .msg.error';
+const READY = '.insight svg, .insight table.heat, .insight .empty:not(.loading), .insight .msg.error, .msg.error';
 const TEST_READY = '.test-page .charts, .test-page .empty:not(.loading), .test-page .msg.error';
 const PARSE = 'EventsQc.test_parse_events @ events';
 const REGISTER = 'EventsQc.test_register_errors @ events';
@@ -32,11 +32,11 @@ describe('insights', () => {
   it('the header links to the insights, whose tabs keep the filters', async () => {
     const { page, context, problems } = await openApp(browser, `?${ROOT}&rig=rig-03`);
     await page.click('header.top nav a.nav-insights');
-    await page.waitForSelector('.rig-health svg.heat', { timeout: 90000 });
+    await page.waitForSelector('.rig-health table.heat', { timeout: 90000 });
     assert.match(route(page), /^insights\?root=fixtures%2Finsights%2F&rig=rig-03$/);
     assert.equal(await page.getAttribute('header.top nav a.nav-insights', 'class'), 'nav-insights active');
-    assert.equal(await page.textContent('.tabs .tab[aria-current="page"]'), 'rig health');
-    assert.equal(await page.getAttribute('.tabs .tab:text("releases")', 'href'), `insights/versions?${ROOT_Q}&rig=rig-03`);
+    assert.equal(await page.textContent('.tabs .tab[aria-current="page"]'), 'Rig health');
+    assert.equal(await page.getAttribute('.tabs .tab:text("Releases")', 'href'), `insights/versions?${ROOT_Q}&rig=rig-03`);
     // the filter bar is the matrix's, without the matrix-only "only rows with failures"
     assert.deepEqual(await page.$$eval('.chips .chip-label', els => els.map(e => e.textContent)), ['rig: rig-03']);
     assert.equal(await page.locator('.filters input.failing').count(), 0);
@@ -46,33 +46,37 @@ describe('insights', () => {
 
   it('rig health: a heatmap of every rig by week, worst newest week first, a cell opening the matrix', async () => {
     const { page, context, problems } = await openApp(browser, `insights/rigs?${ROOT}`, { wait: READY });
-    assert.equal(await page.locator('.heat-labels text').count(), 34);
-    assert.equal(await page.locator('.heat-cols text').count(), 10);
-    assert.match(await page.textContent('.rig-health .i-cap'), /210 sessions · 34 rigs · 10 weeks · from the sessions table/);
+    assert.equal(await page.locator('table.heat tbody th.rig').count(), 34);
+    assert.equal(await page.locator('table.heat thead th.wk').count(), 10);
+    assert.match(await page.textContent('.rig-health .i-cap'), /^From 210 sessions on 34 rigs over 10 weeks\./);
+    assert.match(await page.textContent('.rig-health .zone-note'), /^Week boundaries use your browser's current time zone, UTC\+00:00\./);
     // rows by the newest week's failing share: rigs failing that week first, rigs without a session that week last
     const first = await page.$$eval('.heat a', els => els.map(e => e.getAttribute('aria-label')));
     assert.ok(first.length > 34);
     assert.equal(await page.locator('.as-table table tbody tr').count(), 34);
     // the cell text works on focus too (the tip follows keyboard focus)
-    const cell = page.locator('.heat a[aria-label^="rig-03 · week of 2026-10-12"]');
+    const cell = page.locator('.heat a[aria-label^="rig-03, week of 2026-10-12"]');
     assert.match(await cell.getAttribute('aria-label'), /1 of 1 sessions failing \(100%\)/);
     await cell.focus();
     await page.waitForSelector('#cell-tip:not([hidden])');
-    assert.match(await page.textContent('#cell-tip'), /rig-03 · week of 2026-10-12/);
+    assert.match(await page.textContent('#cell-tip'), /rig-03, week of 2026-10-12/);
     await shot(page, 'rigs');
 
     await cell.click();
     await waitForColumns(page, 1);
     assert.equal(route(page), `?${ROOT_Q}&from=2026-10-12&to=2026-10-18&rig=rig-03&failing=1`);
-    assert.deepEqual(await columns(page), ['rig-03 10-14']);
+    const shown = await columns(page);
+    assert.equal(shown.length, 1);
+    assert.match(shown[0], /^10-14 /);
     assert.deepEqual(problems, []);
     await context.close();
   });
 
   it('rig health counts by day over a range of a month or less', async () => {
     const { page, context } = await openApp(browser, `insights/rigs?${ROOT}&from=2026-11-01&to=2026-11-15`, { wait: READY });
-    assert.equal(await page.locator('.heat-cols text').count(), 15);
-    assert.match(await page.textContent('.rig-health .i-sub'), /per day/);
+    assert.equal(await page.locator('table.heat thead th.wk').count(), 15);
+    assert.match(await page.textContent('.rig-health .i-legend'), /per day/);
+    assert.match(await page.textContent('.rig-health .zone-note'), /^Day boundaries/);
     await context.close();
   });
 
@@ -88,10 +92,10 @@ describe('insights', () => {
     const labels = await page.$$eval('.cofail-grid .row-label', els => els.map(e =>
       [...e.childNodes].filter(n => n.nodeType === Node.TEXT_NODE).map(n => n.textContent).join('').trim()));
     // the two event checks that fail together sit together, first
-    assert.deepEqual(labels.slice(0, 2), ['register_errors @ events', 'parse_events @ events']);
+    assert.deepEqual(labels.slice(0, 2), ['Register errors', 'Parse events']);
     assert.equal(labels.length, 5);
     assert.equal(await page.locator('.cofail-grid .row-label title').first().textContent(), REGISTER);
-    assert.match(await page.textContent('.cofail .i-cap'), /All 210 sessions in the filter · the 5 checks failing in the most sessions \(at most 25\)/);
+    assert.match(await page.textContent('.cofail .i-cap'), /^From all 210 sessions in the filter: the 5 checks failing in the most sessions \(at most 25\)\./);
     assert.equal(await page.textContent('.cofail-grid .cf-n >> nth=0'), '52');
 
     const cell = page.locator(`.cofail-grid a[aria-label^="Of 52 sessions failing ${REGISTER},"][aria-label*="also failed ${PARSE}"]`);
@@ -119,7 +123,7 @@ describe('insights', () => {
     assert.deepEqual(subjects.slice(0, 3), ['300014', '300009', '300004']);
     assert.equal(subjects.at(-1), 'unknown subject');
     assert.equal(await page.locator('.tl-chart a').count(), 210);
-    assert.match(await page.textContent('.subjects .i-cap'), /Subjects 1–25 of 25 \(50 per page\)/);
+    assert.match(await page.textContent('.subjects .i-cap'), /^Subjects 1–25 of 25, the one with the newest session first\./);
     // a mark uses the matrix's symbol and colour of the session's worst status
     const mark = page.locator('.tl-chart a[aria-label*="rig-02_300014_2026-11-15_209"] text');
     assert.match(await mark.getAttribute('class'), /tl-dot s-(passed|warning|failed|error)/);
@@ -154,7 +158,7 @@ describe('insights', () => {
     assert.equal(await page.locator('.v-chart circle.pt').count(), 10);
     await shot(page, 'versions');
 
-    const point = page.locator('.v-chart a[aria-label^="contract 2.0.0 · week of 2026-10-12"]');
+    const point = page.locator('.v-chart a[aria-label^="contract 2.0.0, week of 2026-10-12"]');
     await point.click();
     await page.waitForSelector('table.matrix', { timeout: 90000 });
     assert.equal(route(page), `?${ROOT_Q}&from=2026-10-12&to=2026-10-18&contract=2.0.0&failing=1`);
@@ -176,7 +180,7 @@ describe('insights', () => {
     const { page, context, problems } = await openApp(browser, `test?key=${encodeURIComponent(RATE)}&${ROOT}`, { wait: TEST_READY });
     const chart = '.metrics-panel .chart[data-metric="rate_hz"]';
     assert.ok(await page.$(`${chart} svg rect.band`));
-    assert.match(await page.textContent(`${chart} figcaption`), /expected 26 – 34 Hz[\s\S]*varies: newest shown[\s\S]*\d+ outside/);
+    assert.match(await page.textContent(`${chart} figcaption`), /Expected 26 – 34 Hz \(the newest range\)[\s\S]*\d+ outside the newest range/);
     const outside = await page.locator(`${chart} svg .pt.out`).count();
     assert.ok(outside > 0);
     // 34 rigs: no rig colours, a picker highlights one
@@ -195,7 +199,7 @@ describe('insights', () => {
     assert.match(await page.textContent(`${spread} .c-note`), /15 of 34 rigs: the 15 furthest from the overall median/);
     assert.ok(await page.$(`${spread} svg rect.band`));
     await shot(page, 'check');
-    await page.click(`${spread} a[aria-label^="rig-05 ·"]`);
+    await page.click(`${spread} a[aria-label^="rig-05,"]`);
     await page.waitForSelector('table.matrix', { timeout: 90000 });
     assert.equal(route(page), `?${ROOT_Q}&rig=rig-05`);
     assert.deepEqual(problems, []);

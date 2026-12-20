@@ -12,39 +12,45 @@
     the session's worst status. Subjects with the newest session first, 50 per page (the page is the address's page);
     the sessions of an unknown subject are one row, last. A mark opens the session.
 *@
-<section class="panel insight subjects" aria-labelledby="subjects-title">
-    <div class="i-head">
-        <h2 id="subjects-title">subject timeline</h2>
-        <p class="i-sub">Each mark is a session, in the colour and symbol of its worst result. Search for a subject with the filter bar (<code>subject:</code>).</p>
-    </div>
-
+<section class="insight subjects" aria-labelledby="insight-title">
     @if (error is not null)
     {
-        <p class="msg error">@error</p>
+        <p class="state problem"><span class="msg error">@error</span></p>
     }
     else if (timeline is null)
     {
-        <p class="empty loading">reading sessions…</p>
+        <p class="state loading">Reading sessions…</p>
     }
     else if (timeline.Rows.Count == 0)
     {
-        <p class="empty">@(Query.Page > 0 ? "No subjects on this page: go back to the first page." : "No sessions match these filters. Remove a filter chip or pick a longer date range.")</p>
+        @if (Query.Page > 0)
+        {
+            <p class="state empty">No subjects on this page. <button type="button" class="link-btn action" @onclick="() => Go(0)">Go to the first page</button></p>
+        }
+        else
+        {
+            <p class="state empty">No sessions match these filters. Remove a filter chip or pick a longer date range.</p>
+        }
     }
     else
     {
-        <div class="i-bar">
-            <p class="i-cap">@Cap()</p>
-            <span class="spacer"></span>
-            <span class="pager">
-                <button type="button" class="btn newer" disabled="@(Query.Page == 0)" @onclick="() => Go(Query.Page - 1)">‹ previous</button>
-                <span>page @(Query.Page + 1) of @timeline.Pages</span>
-                <button type="button" class="btn older" disabled="@(Query.Page + 1 >= timeline.Pages)" @onclick="() => Go(Query.Page + 1)">next ›</button>
-            </span>
-        </div>
-        <div class="legend status-legend" aria-label="legend">
-            @foreach (var status in new[] { QcStatus.Passed, QcStatus.Warning, QcStatus.Failed, QcStatus.Error, QcStatus.Skipped })
+        <p class="verdict">@Verdict()</p>
+        <div class="sub">
+            <span class="i-cap">@Cap()</span>
+            @if (timeline.Pages > 1 || Query.Page > 0)
             {
-                <span class="@StatusClass(status)">@MatrixDisplay.Symbol(status) @MatrixDisplay.Name(status)</span>
+                <span class="pager">
+                    <button type="button" class="link-btn newer" disabled="@(Query.Page == 0)" @onclick="() => Go(Query.Page - 1)">‹ Previous</button>
+                    <span>Page @(Query.Page + 1) of @timeline.Pages</span>
+                    <button type="button" class="link-btn older" disabled="@(Query.Page + 1 >= timeline.Pages)" @onclick="() => Go(Query.Page + 1)">Next ›</button>
+                </span>
+            }
+        </div>
+        <div class="legend status-legend" aria-label="Legend">
+            <span>Each mark is a session, by its worst result:</span>
+            @foreach (var status in new[] { QcStatus.Failed, QcStatus.Error, QcStatus.Warning, QcStatus.Passed, QcStatus.Skipped })
+            {
+                <span><span class="@StatusClass(status) lg-mark">@Mark(status)</span> @MatrixDisplay.Name(status)</span>
             }
         </div>
         <div class="tl">
@@ -66,7 +72,7 @@
                     {
                         var tip = Tip(row, dot);
                         <a href="@State.ViewLink("session/" + Uri.EscapeDataString(dot.SessionId))" data-tip="@tip" aria-label="@tip">
-                            <text class="tl-dot @StatusClass(dot.Worst)" x="@F(X(Days(dot.Date!.Value)))" y="@F(y)" dy="0.35em" text-anchor="middle">@MatrixDisplay.Symbol(dot.Worst)</text>
+                            <text class="tl-dot @StatusClass(dot.Worst)" x="@F(X(Days(dot.Date!.Value)))" y="@F(y)" dy="0.35em" text-anchor="middle">@Mark(dot.Worst)</text>
                         </a>
                     }
                     @if (undated > 0)
@@ -77,9 +83,9 @@
             </svg>
         </div>
         <details class="as-table">
-            <summary>as a table</summary>
-            <table class="i-table">
-                <thead><tr><th scope="col">subject</th><th scope="col">sessions</th><th scope="col">latest</th><th scope="col">failing (failed or error)</th></tr></thead>
+            <summary>Show as a table</summary>
+            <table class="data i-table">
+                <thead><tr><th scope="col">Subject</th><th scope="col">Sessions</th><th scope="col">Latest</th><th scope="col">Failing (failed or error)</th></tr></thead>
                 <tbody>
                     @foreach (var row in timeline.Rows)
                     {
@@ -101,7 +107,7 @@
 
     [Parameter] public DateOnly Today { get; set; }
 
-    private const double Width = 1000, Left = 130, Right = 80, Top = 26, Bottom = 6, RowHeight = 18;
+    private const double Width = 1200, Left = 130, Right = 80, Top = 26, Bottom = 6, RowHeight = 22;
 
     private double Height => Top + timeline!.Rows.Count * RowHeight + Bottom;
 
@@ -153,11 +159,30 @@
     {
         var first = Query.Page * InsightCaps.SubjectsPerPage + 1;
         var last = first + timeline!.Rows.Count - 1;
-        return $"Subjects {first}–{last} of {timeline.Subjects:N0} ({InsightCaps.SubjectsPerPage} per page), the one with the newest session first · from the sessions table";
+        return $"Subjects {first}–{last} of {timeline.Subjects:N0}, the one with the newest session first. Search for one with subject: in the search box.";
     }
 
+    // the answer first: how many subjects on this page have a session with a failure, error or warning
+    private string Verdict()
+    {
+        var rows = timeline!.Rows;
+        var withProblems = rows.Count(r => r.Sessions.Any(s => MatrixDisplay.IsProblem(s.Worst)));
+        var sessions = rows.Sum(r => r.Sessions.Count(s => MatrixDisplay.IsProblem(s.Worst)));
+        return withProblems == 0
+            ? $"None of these {Count(rows.Count, "subject", "subjects")} has a session with a problem."
+            : $"{withProblems} of {Count(rows.Count, "subject", "subjects")} have sessions with problems, {Count(sessions, "session", "sessions")} in all.";
+    }
+
+    // passed is a small quiet dot, skipped a faint ring; problems keep their symbol
+    private static string Mark(QcStatus? status) => status switch
+    {
+        QcStatus.Passed => "•",
+        QcStatus.Skipped or null => "○",
+        _ => MatrixDisplay.Symbol(status),
+    };
+
     private static string Tip(SubjectRow row, SubjectDot dot) =>
-        $"{(dot.Worst is { } w ? MatrixDisplay.Name(w) : "no results")} · {dot.SessionId}\nsubject {row.Subject ?? "unknown"} · {When(dot.Date)}\nopens the session";
+        $"{(dot.Worst is { } w ? MatrixDisplay.Name(w) : "no results")}, {dot.SessionId}\nsubject {row.Subject ?? "unknown"}, {When(dot.Date)}\nOpens the session";
 
     private string Summary() =>
         $"Timeline of {timeline!.Rows.Count} subjects; {timeline.Rows.Sum(r => r.Sessions.Count)} sessions, "

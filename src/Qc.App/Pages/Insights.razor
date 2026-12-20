@@ -16,32 +16,27 @@
     The cross-session views. Each reads the session filters of the address (the matrix's), shows the filter bar on top,
     and links its marks back into the matrix. The tabs keep the filters.
 *@
-<div class="insights-page">
-    <div class="pagehead">
-        <h1>insights</h1>
-        <nav class="tabs" aria-label="insights">
-            @foreach (var (view, label) in Tabs)
-            {
-                <a href="@State.ViewLink("insights/" + view)" class="tab" aria-current="@(view == Current ? "page" : null)">@label</a>
-            }
-            <a href="@State.Link("compare")" class="tab">compare two sessions</a>
-        </nav>
-    </div>
+<div class="insights-page wide">
+    <nav class="tabs" aria-label="Insights">
+        @foreach (var (view, label, _) in Tabs)
+        {
+            <a href="@State.ViewLink("insights/" + view)" class="tab" aria-current="@(view == Current ? "page" : null)">@label</a>
+        }
+        <a href="@State.Link("compare")" class="tab">Compare two sessions</a>
+    </nav>
+    <h1 class="title" id="insight-title">@Question</h1>
 
     @if (noCache)
     {
-        <div class="panel empty-panel">
-            <p class="empty">No QC results yet.</p>
-            <p class="hint">There is no cache at <code>@Cache.ManifestUri</code>. It is written by contraqctor's <code>build_cache</code>.</p>
-        </div>
+        <p class="state empty">There are no QC results yet: there is no cache at <code>@Cache.ManifestUri</code>.
+            <a class="action" href="@State.HomeLink()">Back to the matrix</a></p>
     }
     else
     {
         <FilterBar Query="query" Facets="facets" Today="today" ShowFailing="false" OnChange="q => State.ShowAt(State.Path, q, false, Extra())" />
         @if (error is not null)
         {
-            <p class="msg error">@error</p>
-            <p class="hint">Data root: <code>@Data.Root</code></p>
+            <p class="state problem"><span class="msg error">@error</span></p>
         }
         @switch (Current)
         {
@@ -65,10 +60,16 @@
     /// <summary>The view: rigs (the default), cofail, subjects or versions.</summary>
     [Parameter] public string? View { get; set; }
 
-    private static readonly (string View, string Label)[] Tabs =
+    // each view answers one question, which is its heading
+    private static readonly (string View, string Label, string Question)[] Tabs =
     [
-        ("rigs", "rig health"), ("cofail", "checks that fail together"), ("subjects", "subject timeline"), ("versions", "releases"),
+        ("rigs", "Rig health", "Which rigs are failing more?"),
+        ("cofail", "Checks that fail together", "Which checks fail together?"),
+        ("subjects", "Subject timeline", "Which subjects have sessions with problems?"),
+        ("versions", "Releases", "Did a new version change how often sessions fail?"),
     ];
+
+    private string Question => Tabs.First(t => t.View == Current).Question;
 
     private string Current => InsightLinks.Views.Contains(View) ? View! : "rigs";
 

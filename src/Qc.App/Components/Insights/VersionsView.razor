@@ -11,39 +11,36 @@
     and per version its sessions, first and last seen, failing share and the checks whose failing share rose the most
     against the version before it. Weeks without sessions of a version have no point (the line breaks there).
 *@
-<section class="panel insight versions" aria-labelledby="versions-title">
-    <div class="i-head">
-        <h2 id="versions-title">releases</h2>
-        <p class="i-sub">Share of sessions with a failed or error result per week, one line per version.</p>
-        <div class="f presets" role="group" aria-label="group by">
-            <span class="f-name">group by</span>
-            <button type="button" class="opt" data-by="contract" aria-pressed="@(Field == VersionField.Contract ? "true" : "false")"
-                    @onclick="() => SetField(VersionField.Contract)">contract version</button>
-            <button type="button" class="opt" data-by="contraqctor" aria-pressed="@(Field == VersionField.Contraqctor ? "true" : "false")"
-                    @onclick="() => SetField(VersionField.Contraqctor)">contraqctor version</button>
-        </div>
+<section class="insight versions" aria-labelledby="insight-title">
+    <div class="presets by" role="group" aria-label="Version">
+        <button type="button" class="opt" data-by="contract" aria-pressed="@(Field == VersionField.Contract ? "true" : "false")"
+                @onclick="() => SetField(VersionField.Contract)">By contract version</button>
+        <button type="button" class="opt" data-by="contraqctor" aria-pressed="@(Field == VersionField.Contraqctor ? "true" : "false")"
+                @onclick="() => SetField(VersionField.Contraqctor)">By contraqctor version</button>
     </div>
 
     @if (error is not null)
     {
-        <p class="msg error">@error</p>
+        <p class="state problem"><span class="msg error">@error</span></p>
     }
     else if (versions is null)
     {
-        <p class="empty loading">reading sessions…</p>
+        <p class="state loading">Reading sessions…</p>
     }
     else if (versions.Count == 0)
     {
-        <p class="empty">No sessions match these filters. Remove a filter chip or pick a longer date range.</p>
+        <p class="state empty">No sessions match these filters. Remove a filter chip or pick a longer date range.</p>
     }
     else
     {
-        <p class="i-cap">@Cap()</p>
+        <p class="verdict">@Verdict()</p>
+        <p class="sub i-cap">@Cap()</p>
         <div class="versions-body">
             <figure class="chart v-chart">
+                <figcaption><span>Share of sessions with a failed or error result, per week</span></figcaption>
                 @if (weeks.Count == 0)
                 {
-                    <p class="empty">None of these sessions has a date, so there are no weeks to draw.</p>
+                    <p class="note">None of these sessions has a date, so there are no weeks to draw.</p>
                 }
                 else
                 {
@@ -91,6 +88,7 @@
                             <span class="rig"><span class="swatch" style="background: @Palette[v]"></span>@shown[v].Version</span>
                         }
                     </div>
+                    <p class="c-note zone-note">@ZoneNote("Week")</p>
                 }
             </figure>
 
@@ -101,27 +99,26 @@
                     <table class="i-table v-table" data-version="@version.Version">
                         <caption><span class="swatch" style="background: @Palette[IndexOf(version.Version)]"></span>@version.Version</caption>
                         <tbody>
-                            <tr><th scope="row">sessions</th><td>@version.N.ToString("N0")</td></tr>
-                            <tr><th scope="row">first seen</th><td>@(version.FirstSeen is { } f ? Day(f) : "unknown")</td></tr>
-                            <tr><th scope="row">last seen</th><td>@(version.LastSeen is { } l ? Day(l) : "unknown")</td></tr>
-                            <tr><th scope="row">failing</th><td>@Percent(version.Rate) <span class="muted">(@version.K of @version.N)</span></td></tr>
+                            <tr><th scope="row">Sessions</th><td>@version.N.ToString("N0")</td></tr>
+                            <tr><th scope="row">Seen</th><td>@(version.FirstSeen is { } f ? Day(f) : "unknown") to @(version.LastSeen is { } l ? Day(l) : "unknown")</td></tr>
+                            <tr><th scope="row">Failing</th><td>@Percent(version.Rate) <span class="muted">(@version.K of @version.N)</span></td></tr>
                             <tr>
-                                <th scope="row">rose most</th>
-                                <td>
+                                <th scope="row">Rose most</th>
+                                <td class="text">
                                     @if (IsFirst(version))
                                     {
-                                        <span class="muted">first version shown: nothing to compare with</span>
+                                        <span class="muted">The first version shown: nothing to compare with.</span>
                                     }
                                     else if (regressions.Count == 0)
                                     {
-                                        <span class="muted">no check fails more often than in the version before</span>
+                                        <span class="muted">No check fails more often than in the version before.</span>
                                     }
                                     else
                                     {
                                         <ol class="rises">
                                             @foreach (var r in regressions)
                                             {
-                                                <li><a href="@State.ViewLink("test", ("key", r.Key))" title="@r.Key">@CoFailMatrix.Abbreviate(r.Key)</a> <span class="muted">@Percent(r.Before) → @Percent(r.After)</span></li>
+                                                <li><a href="@State.ViewLink("test", ("key", r.Key))" title="@r.Key">@Readable.CheckOfKey(r.Key)</a> <span class="muted mono">@Percent(r.Before) → @Percent(r.After)</span></li>
                                             }
                                         </ol>
                                     }
@@ -133,9 +130,9 @@
             </div>
         </div>
         <details class="as-table">
-            <summary>as a table</summary>
-            <table class="i-table">
-                <thead><tr><th scope="col">week of</th>@foreach (var v in shown)
+            <summary>Show as a table</summary>
+            <table class="data i-table">
+                <thead><tr><th scope="col">Week of</th>@foreach (var v in shown)
                 {
                     <th scope="col">@v.Version</th>
                 }</tr></thead>
@@ -252,17 +249,30 @@
     private string What => Field == VersionField.Contract ? "contract" : "contraqctor";
 
     private string Tip(VersionWeek p) =>
-        $"{What} {p.Version} · week of {Day(p.Week)}\n{p.K} of {p.N} sessions failing ({Percent(p.Rate)})\n"
+        $"{What} {p.Version}, week of {Day(p.Week)}\n{p.K} of {p.N} sessions failing ({Percent(p.Rate)})\n"
         + (Field == VersionField.Contract && p.Version != "unknown"
-            ? "opens the matrix: this version and week, failing rows"
-            : "opens the matrix: this week, failing rows (the matrix cannot filter by this version)");
+            ? "Opens this version and week in the matrix, failing rows only"
+            : "Opens this week in the matrix, failing rows only (the matrix cannot filter by this version)");
 
     private string Cap()
     {
         var cut = versions!.Count > shown.Count ? $"the {shown.Count} newest of {versions.Count} {What} versions" : Count(versions.Count, $"{What} version", $"{What} versions");
-        return $"{Count(versions.Sum(v => v.N), "session", "sessions")} · {cut} · the newest {InsightCaps.VersionWeeks} weeks at most · "
-            + $"checks compared over the newest {InsightCaps.VersionSessions} sessions of each version";
+        return $"From {Count(versions.Sum(v => v.N), "session", "sessions")} and {cut}, over the newest {InsightCaps.VersionWeeks} weeks at most. "
+            + $"Checks are compared over the newest {InsightCaps.VersionSessions} sessions of each version.";
     }
+
+    // the answer first: the newest version's failing share against the one before it
+    private string Verdict()
+    {
+        var order = Releases.Chronological(shown);
+        var newest = order[^1];
+        if (order.Count == 1) return $"{Capital(What)} {newest.Version} fails in {Percent(newest.Rate)} of its {Count(newest.N, "session", "sessions")}.";
+        var before = order[^2];
+        var change = newest.Rate > before.Rate + 0.005 ? "up from" : newest.Rate < before.Rate - 0.005 ? "down from" : "about the same as";
+        return $"{Capital(What)} {newest.Version} fails in {Percent(newest.Rate)} of sessions, {change} {Percent(before.Rate)} in {before.Version}.";
+    }
+
+    private static string Capital(string word) => word == "contraqctor" ? word : char.ToUpperInvariant(word[0]) + word[1..];
 
     private string Summary() =>
         "Failing share per week by version: "
