@@ -8,28 +8,13 @@
 (function () {
     const base = new URL('.', document.baseURI);
     let loading = null;
-    /** How far the engine's download has got. */
-    const engine = { loaded: 0, total: 0, ready: false };
-
-    /** Is the vendored runtime there? (A missing file makes some servers answer with index.html, hence the type check.) */
-    async function available() {
-        try {
-            const response = await fetch(new URL('lib/duckdb/duckdb.js', base), { method: 'HEAD' });
-            return response.ok && /javascript/.test(response.headers.get('content-type') || '');
-        } catch (e) {
-            return false;
-        }
-    }
 
     function load() {
         loading ??= (async () => {
             const duckdb = await import(new URL('lib/duckdb/duckdb.js', base).href);
             const worker = new Worker(new URL('lib/duckdb/duckdb-browser-eh.worker.js', base).href);
             const db = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), worker);
-            await db.instantiate(new URL('lib/duckdb/duckdb-eh.wasm', base).href, null, p => {
-                engine.loaded = p.bytesLoaded || 0;
-                engine.total = p.bytesTotal || 0;
-            });
+            await db.instantiate(new URL('lib/duckdb/duckdb-eh.wasm', base).href);
             // Cache parts are small, so a host without range requests (a plain local static server) may be read whole.
             await db.open({ filesystem: { reliableHeadRequests: true, allowFullHTTPReads: true, forceFullHTTPReads: false } });
             const conn = await db.connect();
@@ -37,7 +22,6 @@
             for (const setting of ['SET enable_http_metadata_cache = true', 'SET parquet_metadata_cache = true']) {
                 try { await conn.query(setting); } catch (e) { /* not in this version */ }
             }
-            engine.ready = true;
             return { db, conn };
         })();
         loading.catch(() => { loading = null; });
@@ -77,17 +61,5 @@
         }
     }
 
-    /** Starts the engine (downloading it the first time); `progress` reports how far it got. */
-    async function warm() {
-        try {
-            await load();
-            return JSON.stringify({ ok: true });
-        } catch (e) {
-            return fail(e);
-        }
-    }
-
-    const progress = () => JSON.stringify(engine);
-
-    window.qcDuckDb = { available, warm, progress, query };
+    window.qcDuckDb = { query };
 })();
