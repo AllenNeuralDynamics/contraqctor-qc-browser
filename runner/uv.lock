@@ -42,7 +42,7 @@ wheels = [
 [[package]]
 name = "aind-behavior-vr-foraging"
 version = "1.4.2"
-source = { git = "https://github.com/AllenNeuralDynamics/Aind.Behavior.VrForaging?subdirectory=src%2Fpackages%2Faind_behavior_vr_foraging&rev=abc571f3ce93235dd5ccf01894878133b21410ab#abc571f3ce93235dd5ccf01894878133b21410ab" }
+source = { git = "https://github.com/AllenNeuralDynamics/Aind.Behavior.VrForaging?subdirectory=src%2Fpackages%2Faind_behavior_vr_foraging&rev=9d6dcb875b386f501c05a366c6856c3879795bd5#9d6dcb875b386f501c05a366c6856c3879795bd5" }
 dependencies = [
     { name = "aind-behavior-services" },
     { name = "pydantic-settings" },
@@ -509,7 +509,7 @@ wheels = [
 [[package]]
 name = "contraqctor"
 version = "0.6.1"
-source = { git = "https://github.com/AllenNeuralDynamics/contraqctor?rev=ffbb644aec3f6888d6c50c9c407b114695ca40a4#ffbb644aec3f6888d6c50c9c407b114695ca40a4" }
+source = { git = "https://github.com/AllenNeuralDynamics/contraqctor?rev=283e3bc9860f7ec7324ccc4be1f99306d837515e#283e3bc9860f7ec7324ccc4be1f99306d837515e" }
 dependencies = [
     { name = "aind-behavior-services" },
     { name = "harp-data" },
@@ -553,8 +553,8 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "aind-behavior-vr-foraging", extras = ["data"], git = "https://github.com/AllenNeuralDynamics/Aind.Behavior.VrForaging?subdirectory=src%2Fpackages%2Faind_behavior_vr_foraging&rev=abc571f3ce93235dd5ccf01894878133b21410ab" },
-    { name = "contraqctor", extras = ["cache"], git = "https://github.com/AllenNeuralDynamics/contraqctor?rev=ffbb644aec3f6888d6c50c9c407b114695ca40a4" },
+    { name = "aind-behavior-vr-foraging", extras = ["data"], git = "https://github.com/AllenNeuralDynamics/Aind.Behavior.VrForaging?subdirectory=src%2Fpackages%2Faind_behavior_vr_foraging&rev=9d6dcb875b386f501c05a366c6856c3879795bd5" },
+    { name = "contraqctor", extras = ["cache"], git = "https://github.com/AllenNeuralDynamics/contraqctor?rev=283e3bc9860f7ec7324ccc4be1f99306d837515e" },
     { name = "pyarrow" },
     { name = "s3fs" },
     { name = "universal-pathlib" },

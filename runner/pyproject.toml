@@ -5,8 +5,8 @@ description = "Runs contraqctor QC pipelines on raw sessions and publishes the r
 license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
-    "contraqctor[cache] @ git+https://github.com/AllenNeuralDynamics/contraqctor@ffbb644aec3f6888d6c50c9c407b114695ca40a4",
-    "aind-behavior-vr-foraging[data] @ git+https://github.com/AllenNeuralDynamics/Aind.Behavior.VrForaging@abc571f3ce93235dd5ccf01894878133b21410ab#subdirectory=src/packages/aind_behavior_vr_foraging",
+    "contraqctor[cache] @ git+https://github.com/AllenNeuralDynamics/contraqctor@283e3bc9860f7ec7324ccc4be1f99306d837515e",
+    "aind-behavior-vr-foraging[data] @ git+https://github.com/AllenNeuralDynamics/Aind.Behavior.VrForaging@9d6dcb875b386f501c05a366c6856c3879795bd5#subdirectory=src/packages/aind_behavior_vr_foraging",
     "universal-pathlib",
     "s3fs",
     "pyarrow",
