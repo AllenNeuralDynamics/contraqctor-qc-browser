@@ -16,9 +16,6 @@ resolution-markers = [
     "python_full_version < '3.14' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 
-[manifest]
-overrides = [{ name = "contraqctor", extras = ["cache"], git = "https://github.com/AllenNeuralDynamics/contraqctor?rev=c9af0ff631c5b27cf6376943b5ed1f99a629a3ad" }]
-
 [[package]]
 name = "aind-behavior-curriculum"
 version = "0.0.45"
@@ -59,7 +56,7 @@ dependencies = [
 
 [package.optional-dependencies]
 data = [
-    { name = "contraqctor", extra = ["cache"] },
+    { name = "contraqctor" },
     { name = "universal-pathlib" },
 ]
 
@@ -663,7 +660,7 @@ wheels = [
 [[package]]
 name = "contraqctor"
 version = "0.6.1"
-source = { git = "https://github.com/AllenNeuralDynamics/contraqctor?rev=c9af0ff631c5b27cf6376943b5ed1f99a629a3ad#c9af0ff631c5b27cf6376943b5ed1f99a629a3ad" }
+source = { git = "https://github.com/AllenNeuralDynamics/contraqctor?rev=bef36c55e1cb0551d36aa68d8536cdbba396fc59#bef36c55e1cb0551d36aa68d8536cdbba396fc59" }
 dependencies = [
     { name = "aind-behavior-services" },
     { name = "harp-data" },
@@ -719,7 +716,7 @@ dev = [
 requires-dist = [
     { name = "aind-behavior-vr-foraging", extras = ["data"], git = "https://github.com/AllenNeuralDynamics/Aind.Behavior.VrForaging?subdirectory=src%2Fpackages%2Faind_behavior_vr_foraging&rev=0894ea4628d3c6548a305e909cd1f02df2346b63" },
     { name = "aind-data-access-api", specifier = ">=1.10.1" },
-    { name = "contraqctor", extras = ["cache"], git = "https://github.com/AllenNeuralDynamics/contraqctor?rev=c9af0ff631c5b27cf6376943b5ed1f99a629a3ad" },
+    { name = "contraqctor", extras = ["cache"], git = "https://github.com/AllenNeuralDynamics/contraqctor?rev=bef36c55e1cb0551d36aa68d8536cdbba396fc59" },
     { name = "fastapi", specifier = ">=0.168.3" },
     { name = "jinja2", specifier = ">=3.1.6" },
     { name = "mcp", specifier = "==2.4.0" },

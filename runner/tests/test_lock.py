@@ -76,33 +76,25 @@ def test_refresh_of_a_lock_taken_over_raises_and_release_keeps_the_other_lock(tm
     assert (tmp_path / LOCK_FILE).exists()
 
 
-def test_probe_leaves_exactly_one_fixed_file(tmp_path):
-    store = LocalStore(tmp_path / "cache")
+def test_probe_leaves_nothing_behind(tmp_path):
+    probe(LocalStore(tmp_path / "cache"))
 
-    probe(store)
-    probe(store)
-
-    assert [path.name for path in (tmp_path / "cache").iterdir()] == [lock.PROBE_FILE]
+    assert list((tmp_path / "cache").iterdir()) == []
 
 
 def _content(folder):
     return json.loads((folder / LOCK_FILE).read_text())
 
 
-def test_release_marks_the_lock_released_and_a_second_lock_takes_it(tmp_path, caplog):
+def test_release_deletes_the_lock_and_a_second_lock_takes_the_folder(tmp_path):
     first = RunLock(LocalStore(tmp_path), 6 * HOUR)
     assert first.acquire()
     first.release()
-    released = _content(tmp_path)
-    assert released["released"] and released["token"] == first.token and released["host"]
+    assert not (tmp_path / LOCK_FILE).exists()
 
     second = RunLock(LocalStore(tmp_path), 6 * HOUR)
-    with caplog.at_level("DEBUG"):
-        assert second.acquire()
-
+    assert second.acquire()
     assert _content(tmp_path)["token"] == second.token
-    assert "released" not in _content(tmp_path)
-    assert not [record for record in caplog.records if record.levelname == "WARNING"]
 
 
 def test_a_live_lock_is_refused_and_a_stale_or_unparseable_one_is_taken(tmp_path):
@@ -117,22 +109,6 @@ def test_a_live_lock_is_refused_and_a_stale_or_unparseable_one_is_taken(tmp_path
     (tmp_path / LOCK_FILE).write_text("not json")
     garbled = RunLock(LocalStore(tmp_path), 6 * HOUR)
     assert garbled.acquire() and _content(tmp_path)["token"] == garbled.token
-
-
-def test_a_lost_takeover_race_is_not_held(tmp_path, monkeypatch):
-    write_lock(tmp_path, datetime.datetime.now(datetime.UTC) - 7 * HOUR)
-    store = LocalStore(tmp_path)
-    run_lock = RunLock(store, 6 * HOUR)
-    real_write = store.write
-
-    def write_then_lose(name, data):
-        real_write(name, data)
-        real_write(name, json.dumps({"token": "someone-else", "heartbeat": lock._now().isoformat()}).encode())
-
-    monkeypatch.setattr(store, "write", write_then_lose)
-
-    assert not run_lock.acquire()
-    assert not run_lock.held
 
 
 class RecordingFs:
@@ -200,53 +176,17 @@ def test_store_for_picks_the_store(tmp_path):
     assert store.read(LOCK_FILE) == b"x"
 
 
-class NoDeleteFs(RecordingFs):
-    """A filesystem whose every delete-like method raises, as the runner's AWS role does."""
-
-    def __init__(self):
-        super().__init__()
-        self.deletes: list[str] = []
-
-
-def _refuse(name):
-    def method(self, *args, **kwargs):
-        self.deletes.append(name)
-        raise PermissionError(f"not authorized to perform: s3:DeleteObject ({name})")
-
-    return method
-
-
-# Set on the class, so they replace what RecordingFs inherits (rm_file included).
-for _name in (
-    "rm_file",
-    "_rm_file",
-    "rm",
-    "_rm",
-    "delete",
-    "rmdir",
-    "_rmdir",
-    "unlink",
-    "_rm_files",
-    "_delete_objects",
-    "expire_cache",
-):
-    setattr(NoDeleteFs, _name, _refuse(_name))
-
-
-def test_probe_and_lock_never_delete_anything():
-    fs = NoDeleteFs()
+def test_probe_and_lock_delete_what_they_wrote():
+    fs = RecordingFs()
     store = FsspecStore(fs, "bucket/out/cache")
 
     probe(store)
-    probe(store)
-    first = RunLock(store, 6 * HOUR)
-    assert first.acquire()
-    first.refresh()
-    first.release()
-    second = RunLock(store, 6 * HOUR)
-    assert second.acquire()
-    second.refresh()
-    second.release()
+    assert fs.files == {}
+    assert len(fs.calls) == 1 and fs.calls[0][0].startswith(f"bucket/out/cache/{lock.PROBE_PREFIX}")
 
-    assert fs.deletes == []
-    assert sorted(fs.files) == [f"bucket/out/cache/{lock.PROBE_FILE}", f"bucket/out/cache/{LOCK_FILE}"]
+    run_lock = RunLock(store, 6 * HOUR)
+    assert run_lock.acquire()
+    assert list(fs.files) == [f"bucket/out/cache/{LOCK_FILE}"]
+    run_lock.release()
+
+    assert fs.files == {}

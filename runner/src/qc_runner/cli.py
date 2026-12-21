@@ -19,12 +19,14 @@ When the pass stops early (the run lock lost, a cache write that fails, an inter
 sessions' QC processes are killed (nothing is written for them) before the lock is released, and the pass exits 1
 (an interrupt propagates).
 If a cache append fails the pass stops, and the sessions of that batch (whose results folders were already written)
-are not in the cache, so the next pass runs them again. After each append, and at the end, the cache is compacted
-when a table has more than ``--compact-parts`` parts.
+are not in the cache, so the next pass runs them again. Every append is followed by a compaction, so each table of
+the cache is a single Parquet part after every batch and at the end of the pass (the parts it replaces are deleted 24
+hours later, so a reader that is loading them is not cut short); a compaction that fails is logged and the pass stops,
+with the appended results in the cache.
 
-there), and the run lock ``<output>/cache/runner.lock`` is taken (released by marking it, not by deleting it).
-If another pass holds the lock (its heartbeat is newer than ``--lock-stale-after``), the pass does nothing and
-exits 0; an older lock is taken over. Under the lock, each
+Before the pass, a probe object is written to and deleted from ``<output>/cache``, and the run lock
+``<output>/cache/runner.lock`` is taken (and deleted at the end). If another pass holds the lock (its heartbeat is
+newer than ``--lock-stale-after``), the pass does nothing and exits 0; an older lock is taken over. Under the lock, each
 raw data mount is checked (its folder stat'ed and one entry listed): if one cannot be read, or is empty, the pass logs
 ``Raw data mount unavailable: ...``, processes nothing and exits 1, so no session is cached as a QC error for want of
 its data. A session that ends in an error while its mount (or its own folder, other than one that does not exist)
@@ -83,7 +85,7 @@ from collections.abc import Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from pathlib import Path
 
-from contraqctor.qc.results import append_to_cache, compact_cache, read_manifest
+from contraqctor.qc.results import append_to_cache, compact_cache
 
 from qc_runner.child import extra_pipelines
 from qc_runner.config import QUERY, apply_env, load_config, parse_query
@@ -203,9 +205,6 @@ def _parser() -> argparse.ArgumentParser:
         metavar="HOURS",
         help="take over a run lock whose heartbeat is older than this (default 6)",
     )
-    run.add_argument(
-        "--compact-parts", type=int, default=50, help="compact the cache when a table has more parts (default 50)"
-    )
     run.add_argument("--dry-run", action="store_true", help="print the pending sessions and exit")
     run.add_argument("--platforms", metavar="YAML", help="platform registry (default: $QC_RUNNER_PLATFORMS_FILE)")
     run.add_argument("--platform", help="id of the platform in the config (default: the one with this --pipeline)")
@@ -277,13 +276,6 @@ def _append(cache: str, batch: Sequence[Processed]) -> None:
     entries = [(item.results, item.row.session_id, item.row.asset_name, item.row.asset_name) for item in batch]
     stem = append_to_cache(cache, entries)
     logger.info("Appended %d sessions to the cache (part %s).", len(entries), stem)
-
-
-def _compact_if_needed(cache: str, limit: int) -> None:
-    parts = max(len(parts) for parts in read_manifest(cache)["tables"].values())
-    if parts > limit:
-        logger.info("Compacting the cache: a table has %d parts (more than %d).", parts, limit)
-        compact_cache(cache)
 
 
 def _platform(args: argparse.Namespace) -> Platform | None | int:
@@ -790,7 +782,7 @@ class _Pass:
                 return False
             self.processed_ids += [item.row.session_id for item in batch]
             try:
-                _compact_if_needed(self.cache, self.args.compact_parts)
+                compact_cache(self.cache)
             except Exception:
                 logger.exception("Could not compact the cache %s.", self.cache)
                 return False
@@ -876,11 +868,6 @@ def _pass(
             cancel.set()
         _shutdown(pool, submitted)
     _record_runner_errors(cache, dict(state.errors_found), state.processed_ids, _manual_retries(args))
-    try:
-        _compact_if_needed(cache, args.compact_parts)
-    except Exception:
-        logger.exception("Could not compact the cache %s.", cache)
-        return RUNNER_FAILED
     return _report(state)
 
 

@@ -9,7 +9,7 @@ from contraqctor.qc.results import RESULTS_FOLDER, read_results
 
 from qc_runner import child
 from qc_runner.discover import SessionRow
-from qc_runner.process import Processed, _write_error, process_session
+from qc_runner.process import Processed, process_session
 
 TESTS = Path(__file__).parent
 FAKES = {
@@ -388,25 +388,3 @@ def test_cancel_kills_the_child_and_writes_nothing(row, session, tmp_path):
 
     assert time.monotonic() - start < 10
     assert not (tmp_path / "out").exists()
-
-
-def test_the_error_write_over_existing_assets_survives_refused_deletes(tmp_path, monkeypatch):
-    """The runner's AWS role cannot delete: a re-run's error write keeps the old files and still succeeds."""
-    folder = tmp_path / "out" / "asset"
-    _write_error(str(folder), "first", "tb")
-    assets = folder / "assets"
-    assets.mkdir(exist_ok=True)
-    (assets / "old.bin").write_bytes(b"old")
-    real_unlink = Path.unlink
-
-    def refuse(self, *args, **kwargs):
-        raise PermissionError("not authorized to perform: s3:DeleteObject")
-
-    monkeypatch.setattr(Path, "unlink", refuse)
-    try:
-        _write_error(str(folder), "second", "tb")
-    finally:
-        monkeypatch.setattr(Path, "unlink", real_unlink)
-
-    assert (assets / "old.bin").read_bytes() == b"old"
-    assert "second" in str(read_results(str(folder)))

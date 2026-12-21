@@ -14,7 +14,6 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from contraqctor.qc.results import RESULTS_FOLDER, read_manifest
-from service_fakes import assert_lock_released
 
 from qc_runner import child, cli
 from qc_runner.cli import main
@@ -105,7 +104,7 @@ def test_run_processes_pending_sessions_in_batches(run, out):
     assert run("--batch-size", "2") == 0
 
     cache = out / "cache"
-    assert len(read_manifest(cache)["tables"]["sessions"]) == 2
+    assert len(read_manifest(cache)["tables"]["sessions"]) == 1
     assert processed_session_ids(cache) == {"s1", "s2", "s3"}
     rows = {row["session_id"]: row for row in sessions(cache)}
     assert rows["s1"]["asset_name"] == "a_1"
@@ -130,7 +129,7 @@ def test_retry_reruns_a_session_and_compaction_keeps_one_run(run, out):
     cache = out / "cache"
     first = {row["session_id"]: row["run_id"] for row in sessions(cache)}
 
-    assert run("--retry", "s2", "--compact-parts", "1") == 0
+    assert run("--retry", "s2") == 0
 
     assert len(read_manifest(cache)["tables"]["sessions"]) == 1
     rows = sessions(cache)
@@ -138,16 +137,6 @@ def test_retry_reruns_a_session_and_compaction_keeps_one_run(run, out):
     latest = {row["session_id"]: row["run_id"] for row in rows}
     assert latest["s1"] == first["s1"]
     assert latest["s2"] != first["s2"]
-
-
-def test_no_compaction_below_the_part_limit(run, out):
-    assert run() == 0
-
-    assert run("--retry", "s2") == 0
-
-    cache = out / "cache"
-    assert len(read_manifest(cache)["tables"]["sessions"]) == 2
-    assert sorted(row["session_id"] for row in sessions(cache)) == ["s1", "s2", "s2", "s3"]
 
 
 def test_dry_run_lists_pending_and_writes_nothing(run, out, capsys):
@@ -271,13 +260,8 @@ def test_every_session_raising_exits_nonzero_without_writing_the_cache(run, out,
 
     assert run() != 0
 
-    # No part or manifest; only the probe, the released lock and the runner errors (for the back-off) are there.
-    assert sorted(path.name for path in (out / "cache").iterdir()) == [
-        ".runner-probe",
-        "runner-errors.json",
-        "runner.lock",
-    ]
-    assert_lock_released(out / "cache")
+    # No part or manifest; the probe and the lock are gone. Only the runner errors are recorded (for the back-off).
+    assert [path.name for path in (out / "cache").iterdir()] == ["runner-errors.json"]
 
 
 def test_nothing_pending_exits_zero(run, out):
@@ -341,7 +325,7 @@ def test_a_stale_lock_is_taken_over_and_released(run, out):
     assert run("--lock-stale-after", "1") == 0
 
     assert processed_session_ids(out / "cache") == {"s1", "s2", "s3"}
-    assert_lock_released(out / "cache")
+    assert not (out / "cache" / LOCK_FILE).exists()
 
 
 def test_the_lock_is_released_after_an_exception(run, out, monkeypatch):
@@ -353,7 +337,7 @@ def test_the_lock_is_released_after_an_exception(run, out, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         run()
 
-    assert_lock_released(out / "cache")
+    assert not (out / "cache" / LOCK_FILE).exists()
 
 
 def test_the_heartbeat_is_refreshed_after_each_batch(run, out, monkeypatch):
@@ -387,7 +371,7 @@ def test_max_runtime_starts_no_new_session_then_appends_and_exits(run, out, monk
 
     assert processed_session_ids(out / "cache") == {"s3", "s2"}
     assert any("--max-runtime" in record.getMessage() for record in caplog.records)
-    assert_lock_released(out / "cache")
+    assert not (out / "cache" / LOCK_FILE).exists()
 
 
 def test_an_output_that_cannot_be_written_exits_nonzero_before_any_session(run, out, monkeypatch, capsys):
@@ -421,7 +405,7 @@ def test_runner_errors_in_a_row_stop_the_pass_after_appending_what_succeeded(run
 
     assert attempted == ["s3", "s2", "s1"]
     assert processed_session_ids(out / "cache") == {"s3"}
-    assert_lock_released(out / "cache")
+    assert not (out / "cache" / LOCK_FILE).exists()
 
 
 def test_a_success_resets_the_runner_error_count(run, out, monkeypatch):
@@ -442,18 +426,35 @@ def test_a_success_resets_the_runner_error_count(run, out, monkeypatch):
 
 def test_the_cache_is_compacted_after_each_append(run, out, monkeypatch):
     compactions = []
-    real = cli._compact_if_needed
+    real = cli.compact_cache
 
-    def counting(cache, limit):
+    def counting(cache):
         compactions.append(len(read_manifest(cache)["tables"]["sessions"]))
-        real(cache, limit)
+        return real(cache)
 
-    monkeypatch.setattr(cli, "_compact_if_needed", counting)
+    monkeypatch.setattr(cli, "compact_cache", counting)
 
-    assert run("--batch-size", "1", "--compact-parts", "1") == 0
+    assert run("--batch-size", "1") == 0
 
-    assert compactions == [1, 2, 2, 1]  # after each of the three appends (compacting 2 parts), then at the end
+    assert compactions == [1, 2, 2]  # after each of the three appends (the part count it found)
     assert len(read_manifest(out / "cache")["tables"]["sessions"]) == 1
+
+
+def test_every_table_is_one_part_after_a_pass_of_several_batches(run, out):
+    assert run("--batch-size", "1") == 0
+
+    tables = read_manifest(out / "cache")["tables"]
+    assert set(tables) == {"sessions", "results", "metrics"}
+    assert {name: len(parts) for name, parts in tables.items()} == {"sessions": 1, "results": 1, "metrics": 1}
+    assert processed_session_ids(out / "cache") == {"s1", "s2", "s3"}
+
+
+def test_the_probe_and_the_lock_are_deleted_after_a_pass(run, out):
+    assert run() == 0
+
+    names = {path.name for path in (out / "cache").iterdir()}
+    assert not any(name.startswith(".runner-probe") for name in names)
+    assert LOCK_FILE not in names
 
 
 def test_timed_out_and_failing_sessions_are_listed_for_retry(run, out, monkeypatch, caplog):
@@ -554,7 +555,7 @@ def test_workers_run_concurrently(table, raw, out, tmp_path, monkeypatch):
     assert time.monotonic() - start < 3
     assert processed_session_ids(out / "cache") == {"s1", "s2", "s3", "s4"}
     assert appends == [(True, 2), (True, 2)]
-    assert len(read_manifest(out / "cache")["tables"]["sessions"]) == 2
+    assert len(read_manifest(out / "cache")["tables"]["sessions"]) == 1
 
 
 def test_one_worker_failure_does_not_stop_others(run, raw, out, monkeypatch, caplog):
@@ -668,7 +669,7 @@ def test_an_interrupt_kills_the_running_sessions_before_the_lock_is_released(run
 
     assert time.monotonic() - start < 30
     assert lock_seen == [set()]  # no session process was left when the lock was released
-    assert_lock_released(out / "cache")
+    assert not (out / "cache" / LOCK_FILE).exists()
     assert not (out / "cache" / "manifest.json").exists()
 
 
@@ -734,7 +735,7 @@ def test_sigterm_stops_the_pass_and_kills_the_running_sessions(run, out, hanging
     assert time.monotonic() - start < 30
     assert _descendants() - hanging == set()
     assert not (out / "cache" / "manifest.json").exists()
-    assert_lock_released(out / "cache")
+    assert not (out / "cache" / LOCK_FILE).exists()
     assert "SIGTERM" in caplog.text
     assert not isinstance(signal.getsignal(signal.SIGTERM), cli._OnSigterm)  # restored
 
@@ -1125,7 +1126,7 @@ def test_an_unreadable_raw_mount_fails_the_pass_before_any_session(table, out, t
         assert main([*args, "--mount", f"s3://aind-open-data/={mount}"]) == 1
     assert started == []
     assert "Raw data mount unavailable" in caplog.text and "No session is processed" in caplog.text
-    assert_lock_released(out / "cache")  # the lock is released
+    assert not (out / "cache" / LOCK_FILE).exists()  # the lock is released
     assert not list((out / "cache").glob("*.parquet"))  # nothing cached
 
 

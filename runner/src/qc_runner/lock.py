@@ -1,18 +1,9 @@
 """The run lock that keeps two passes from overlapping, and the write probe of the cache folder.
 
-Nothing here ever deletes an object: the runner's AWS role has no ``s3:DeleteObject``, so the ``Store`` interface has
-no delete at all.
-
 The lock is a small JSON file, ``<output>/cache/runner.lock``, holding the host, pid, start time and heartbeat time
 of the pass that holds it. It is created only if absent: with ``open(..., "x")`` for a local folder, and with a
-conditional ``PutObject`` (``IfNoneMatch="*"``, through s3fs's ``pipe_file(..., mode="create")``) on S3. Releasing
-the lock rewrites the file with a ``"released"`` time (the host, pid, start and token stay, so the status page can say
-who ran last). A released lock, or one whose heartbeat is older than the stale limit (the pass that held it is
-assumed dead), is taken over by overwriting the file and reading it back.
-
-That takeover is not atomic: two passes that find the lock free at the same moment both write it, and the last write
-wins. Each reads the file back and only the one whose token is there proceeds; S3 is read-after-write consistent. A
-pass that still loses the race finds out at its next ``refresh()``, which raises ``LockLost``.
+conditional ``PutObject`` (``IfNoneMatch="*"``, through s3fs's ``pipe_file(..., mode="create")``) on S3. A lock whose
+heartbeat is older than the stale limit is taken over (the pass that held it is assumed dead).
 
 The file operations go through the small ``Store`` interface (``LocalStore`` and ``FsspecStore``), so tests use local
 folders.
@@ -30,7 +21,7 @@ from typing import Any, Protocol
 logger = logging.getLogger(__name__)
 
 LOCK_FILE = "runner.lock"
-PROBE_FILE = ".runner-probe"
+PROBE_PREFIX = ".runner-probe-"
 
 
 class Store(Protocol):
@@ -44,6 +35,9 @@ class Store(Protocol):
 
     def read(self, name: str) -> bytes | None:
         """Returns the content of ``name``, or None if it does not exist."""
+
+    def delete(self, name: str) -> None:
+        """Deletes ``name``; does nothing if it does not exist."""
 
 
 class LocalStore:
@@ -80,6 +74,9 @@ class LocalStore:
         except FileNotFoundError:
             return None
 
+    def delete(self, name: str) -> None:
+        (self.folder / name).unlink(missing_ok=True)
+
 
 class FsspecStore:
     """A folder of an fsspec filesystem. On S3, ``create`` is a conditional ``PutObject`` (``IfNoneMatch="*"``)."""
@@ -110,6 +107,12 @@ class FsspecStore:
         except FileNotFoundError:
             return None
 
+    def delete(self, name: str) -> None:
+        try:
+            self.fs.rm_file(self._key(name))
+        except FileNotFoundError:
+            pass
+
 
 def store_for(location: str) -> Store:
     """Returns the store of a folder given as a local path or a URL (``s3://...``)."""
@@ -122,12 +125,14 @@ def store_for(location: str) -> Store:
 
 
 def probe(store: Store) -> None:
-    """Overwrites a small fixed file, so a pass that cannot write its output fails before it starts.
+    """Writes and deletes a small object, so a pass that cannot write its output fails before it starts.
 
     Raises:
         Exception: Whatever the store raises.
     """
-    store.write(PROBE_FILE, _now().isoformat().encode())
+    name = f"{PROBE_PREFIX}{uuid.uuid4().hex}"
+    store.write(name, b"probe")
+    store.delete(name)
 
 
 class LockLost(RuntimeError):
@@ -177,26 +182,13 @@ class RunLock:
     def acquire(self) -> bool:
         """Takes the lock; returns False, after logging who holds it, if a live pass holds it.
 
-        A released lock is taken over silently; one whose heartbeat is older than ``stale_after`` (or that cannot be
-        read) is taken over with a warning.
+        A lock whose heartbeat is older than ``stale_after`` (or that cannot be read) is taken over, with a warning.
         """
         if self.store.create(LOCK_FILE, self._content()):
             self.held = True
             return True
         current = self._current()
-        if current is None:  # vanished between the create and the read
-            if self.store.create(LOCK_FILE, self._content()):
-                self.held = True
-                return True
-            logger.info("Another pass took the run lock first; exiting.")
-            return False
-        if current.get("released"):
-            logger.debug(
-                "Taking over the released run lock (last held by host %s, pid %s).",
-                current.get("host"),
-                current.get("pid"),
-            )
-        else:
+        if current is not None:
             try:
                 heartbeat = datetime.datetime.fromisoformat(current["heartbeat"])
             except (KeyError, TypeError, ValueError):
@@ -218,9 +210,8 @@ class RunLock:
                 current.get("heartbeat"),
                 self.stale_after,
             )
-        self.store.write(LOCK_FILE, self._content())
-        after = self._current()
-        if after is not None and after.get("token") == self.token:
+            self.store.delete(LOCK_FILE)
+        if self.store.create(LOCK_FILE, self._content()):
             self.held = True
             return True
         logger.info("Another pass took the run lock first; exiting.")
@@ -239,11 +230,10 @@ class RunLock:
         self.store.write(LOCK_FILE, self._content())
 
     def release(self) -> None:
-        """Marks the lock file released (it is never deleted) if it still holds this pass's lock."""
+        """Deletes the lock file if it still holds this pass's lock."""
         if not self.held:
             return
         self.held = False
         current = self._current()
         if current is not None and current.get("token") == self.token:
-            current["released"] = _now().isoformat()
-            self.store.write(LOCK_FILE, json.dumps(current).encode())
+            self.store.delete(LOCK_FILE)

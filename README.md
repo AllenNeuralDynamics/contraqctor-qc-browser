@@ -59,8 +59,8 @@ The runner produces the QC results the viewer reads. Each pass reads the session
 already in the cache at `<output>/cache`, runs a contraqctor QC pipeline on each remaining raw session (read through a
 mount of its raw bucket), writes `results.json` and `assets/` directly into `<output>/<asset name>/` (the cache row's
 `location` is `<asset name>`), and appends the results to the cache every `--batch-size` sessions. A session that fails QC is still a processed session; a session the runner could not process
-stays out of the cache and is tried again on the next pass. After each append the cache is compacted once a table has
-more than `--compact-parts` parts. The exit code is non-zero only for a runner failure (an output it cannot write,
+stays out of the cache and is tried again on the next pass. After each append the cache is compacted to one Parquet
+file per table (so the viewer reads 3 files); the parts a compaction replaces are deleted 24 hours later. The exit code is non-zero only for a runner failure (an output it cannot write,
 5 runner errors in a row, or runner errors with no session processed in the whole pass), so a scheduler can alert on
 it. Sessions that failed QC still exit 0. At the end of a pass, the sessions that timed out or hit runner errors are
 logged as a `--retry ...` line. `--retry-file <path>` reads more ids to re-run, one per line.
@@ -142,10 +142,10 @@ without signing). They come from the standard AWS variables (`AWS_ACCESS_KEY_ID`
   `s3://aind-scratch-data/vr-foraging/vr-foraging-dataset/session.parquet` (`s3:GetObject` on that key);
 - nothing on `aind-open-data`, which is public and read anonymously;
 - on `aind-scratch-data`: `s3:ListBucket` for the output prefix, `s3:GetBucketLocation`, and `s3:GetObject`,
-  and `s3:PutObject` on the objects under the output prefix. `PutObject` also covers the run lock and the probe
-  file in `cache/` (the lock's conditional create is a `PutObject` with `If-None-Match`). `s3:DeleteObject` is not
-  needed and the runner never relies on it: without it, cache compaction leaves the parts it replaced as unreferenced
-  objects (a warning in the log), and a re-run of a session leaves old artifacts that `results.json` no longer lists.
+  `s3:PutObject` and `s3:DeleteObject` on the objects under the output prefix. `PutObject` and `DeleteObject` also
+  cover the run lock and the probe object in `cache/` (the lock's conditional create is a `PutObject` with
+  `If-None-Match`), and the cache is compacted to one Parquet file per table after every batch, so the viewer reads
+  3 files; the parts a compaction replaces are deleted 24 hours later.
 
 ```json
 {
@@ -164,7 +164,7 @@ without signing). They come from the standard AWS variables (`AWS_ACCESS_KEY_ID`
     },
     {
       "Effect": "Allow",
-      "Action": ["s3:GetObject", "s3:PutObject"],
+      "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
       "Resource": "arn:aws:s3:::aind-scratch-data/vr-foraging/contraqctor-qc/*"
     }
   ]
