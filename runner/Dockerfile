@@ -52,7 +52,7 @@ RUN groupadd --gid 10001 qcrunner \
     && mkdir -p /data \
     && chown qcrunner:qcrunner /data
 
-# The commit the image is built from, shown on the service's status page.
+# The commit the image is built from, shown on the service's Settings page.
 ARG GIT_SHA=""
 
 COPY --from=build /app/.venv /app/.venv

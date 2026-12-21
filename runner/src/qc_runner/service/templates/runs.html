@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% from "_macros.html" import run_row %}
+{% block title %}Runs · {{ platform.name }} · QC runner{% endblock %}
+{% block main %}
+<div class="section-head">
+  <h1 class="headline">Runs</h1>
+  <span class="muted small">each pass that had work to do, or one started here; newest first</span>
+</div>
+{% if runs %}
+<div class="rows runs">
+  {% for run in runs %}{{ run_row(run, links) }}{% endfor %}
+</div>
+{% if pages > 1 %}
+<nav class="pager" aria-label="Pages">
+  {% if page_number > 1 %}<a href="{{ links.runs }}?page={{ page_number - 1 }}">Newer</a>{% endif %}
+  <span class="muted">Page {{ page_number }} of {{ pages }}</span>
+  {% if page_number < pages %}<a href="{{ links.runs }}?page={{ page_number + 1 }}">Older</a>{% endif %}
+</nav>
+{% endif %}
+{% else %}
+<p class="empty">No run yet.</p>
+{% endif %}
+{% endblock %}

@@ -247,12 +247,17 @@ class Store:
         run = None if row is None else Run.from_row(row)
         return None if run is None or (platform is not None and run.platform != platform) else run
 
-    def runs(self, platform: str, limit: int = 20) -> list[Run]:
+    def runs(self, platform: str, limit: int = 20, offset: int = 0) -> list[Run]:
+        """The platform's runs, newest first: ``limit`` of them after the newest ``offset``."""
         with self._connect() as db:
             rows = db.execute(
-                "SELECT * FROM runs WHERE platform = ? ORDER BY id DESC LIMIT ?", (platform, limit)
+                "SELECT * FROM runs WHERE platform = ? ORDER BY id DESC LIMIT ? OFFSET ?", (platform, limit, offset)
             ).fetchall()
         return [Run.from_row(row) for row in rows]
+
+    def count_runs(self, platform: str) -> int:
+        with self._connect() as db:
+            return db.execute("SELECT COUNT(*) FROM runs WHERE platform = ?", (platform,)).fetchone()[0]
 
     def last_run(self, platform: str, *, completed: bool = False) -> Run | None:
         """The newest run; with ``completed``, the newest real (not dry, not skipped) run that ended."""

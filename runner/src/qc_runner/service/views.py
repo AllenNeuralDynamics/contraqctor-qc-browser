@@ -1,9 +1,21 @@
-"""The words of the status page: the verdict sentence, the sub-line and each run's result, in plain sentence case."""
+"""The words of the pages and of the status API: the verdict sentence, the state, the pace and each run's outcome, in
+plain sentence case."""
 
 import datetime
 from dataclasses import dataclass
 
-from qc_runner.service.store import FAILED, FINISHED, MANUAL, NIGHTLY, RETRY, RUNNING, SKIPPED, STOPPED, Run
+from qc_runner.service.store import (
+    FAILED,
+    FINISHED,
+    MANUAL,
+    NIGHTLY,
+    RETRY,
+    RUNNING,
+    SCHEDULED,
+    SKIPPED,
+    STOPPED,
+    Run,
+)
 
 
 @dataclass(frozen=True)
@@ -54,16 +66,16 @@ class Clock:
         hours = minutes // 60
         return f"{hours} h ago" if hours < 48 else f"{hours // 24} days ago"
 
-    def next_run(self, value: datetime.datetime | None) -> str:
-        """``Next check at 14:15.``, ``Next check now.`` when it is due, or ``Next check 21 Dec at 00:05.``."""
+    def date(self, value: datetime.datetime | None) -> str:
+        """``2026-12-17``, the local day; ``-`` for None."""
+        return "-" if value is None else self.local(value).date().isoformat()
+
+    def short(self, value: datetime.datetime | None) -> str:
+        """``14:15`` today, ``17 Dec 14:15`` on another day; ``-`` for None."""
         if value is None:
-            return "No automatic pass is scheduled."
-        now = self.now()
-        if value <= now:
-            return "Next check now."
+            return "-"
         local = self.local(value)
-        day = "" if local.date() == now.date() else f"{local.day} {local:%b} "
-        return f"Next check {day}at {local:%H:%M}."
+        return f"{local:%H:%M}" if local.date() == self.now().date() else f"{local.day} {local:%b %H:%M}"
 
 
 def plural(count: int, word: str) -> str:
@@ -149,13 +161,13 @@ def pace(left: int, done: int, elapsed: datetime.timedelta) -> str | None:
 
 
 def duration(seconds: float | None) -> str:
-    """``0:42`` (minutes:seconds), ``1:05:09`` past an hour; ``-`` for None."""
+    """``6m12s``, ``1h05m09s`` past an hour; ``-`` for None."""
     if seconds is None:
         return "-"
     total = max(int(seconds), 0)
     hours, rest = divmod(total, 3600)
     minutes, secs = divmod(rest, 60)
-    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
+    return f"{hours}h{minutes:02d}m{secs:02d}s" if hours else f"{minutes}m{secs:02d}s"
 
 
 def megabytes(value: int | None) -> str:
@@ -169,46 +181,38 @@ def plain(parts: list[Part]) -> str:
     return "".join(part.text for part in parts)
 
 
-def sub_line(
-    last: Run | None, next_run: datetime.datetime | None, clock: Clock, last_checked: datetime.datetime | None = None
-) -> str:
-    """The sub-line under the verdict: the last run, when the sessions were last checked, and the next check."""
-    pieces = []
-    if last is not None and last.status != RUNNING:
-        span = clock.when(last.started)
-        if last.ended is not None:
-            span += f" to {clock.time(last.ended)}"
-        if last.dry_run:
-            pieces.append(f"Last run {span}, a dry run listing {plural(last.pending or 0, 'pending session')}.")
-        else:
-            pieces.append(f"Last run {span}, {plural(last.sessions_processed, 'session')} processed.")
-    if last_checked is not None:
-        pieces.append(f"Last checked {clock.ago(last_checked)}.")
-    pieces.append(clock.next_run(next_run))
-    return " ".join(pieces)
+TRIGGERS = {SCHEDULED: "scheduled", NIGHTLY: "nightly", MANUAL: "manual", RETRY: "retry"}
 
 
-def result(run: Run, with_trigger: bool = True) -> Part:
-    """What a run came to, for the runs table (with how it was started, unless ``with_trigger`` is False)."""
-    how = (
-        {MANUAL: ", started by hand", RETRY: ", retry of failed sessions"}.get(run.trigger, "") if with_trigger else ""
-    )
+@dataclass(frozen=True)
+class Outcome:
+    """How a run went, for its row: a short ``pill`` (``tone`` ``run``, ``fail`` or none) and a one-line ``summary``
+    whose ``parts`` may be coloured."""
+
+    pill: str
+    tone: str
+    parts: list[Part]
+
+
+def outcome(run: Run) -> Outcome:
+    """The pill and the one-line summary of a run."""
     if run.status == RUNNING:
-        if run.planned is None:
-            return Part("Running", "running")
-        return Part(f"Running, {run.done:,} of {run.planned:,}", "running")
+        done = f"{run.done:,} of {run.planned:,} done" if run.planned is not None else f"{run.done:,} done so far"
+        return Outcome("running", "run", [Part(done)])
     if run.status == SKIPPED:
-        return Part(run.note or "Skipped")
+        return Outcome("skipped", "", [Part(run.note or "Skipped")])
     if run.status == FAILED:
         code = f" (exit {run.exit_code})" if run.exit_code is not None else ""
         repeated = f", {run.attempts} times in a row" if run.attempts > 1 else ""
-        return Part(f"Could not run{code}{repeated}", "failed")
+        return Outcome("failed", "fail", [Part(run.note or f"Could not run{code}{repeated}")])
     if run.status == STOPPED:
-        return Part(f"Stopped: {run.note}" if run.note else "Stopped", "failed")
+        return Outcome("stopped", "fail", [Part(run.note or "Stopped")])
     if run.dry_run:
-        if not with_trigger and run.pending is not None:
-            return Part(f"Dry run: {plural(run.pending, 'session')} pending, nothing processed")
-        return Part(f"Dry run{how}")
+        pending = f": {plural(run.pending, 'session')} pending" if run.pending is not None else ""
+        return Outcome("dry run", "", [Part(f"Dry run{pending}, nothing processed")])
+    parts = [Part(f"{run.sessions_processed:,} done")]
+    if run.problems:
+        parts += [Part(" · "), Part(f"{run.problems:,} failed QC", "s-failed")]
     if run.runner_errors:
-        return Part(plural(run.runner_errors, "runner error") + how, "error")
-    return Part(f"Finished{how}")
+        parts += [Part(" · "), Part(plural(run.runner_errors, "runner error"), "s-error")]
+    return Outcome("ok", "", parts)

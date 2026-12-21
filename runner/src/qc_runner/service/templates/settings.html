@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf %}
+{% block title %}Settings · {{ platform.name }} · QC runner{% endblock %}
+{% block main %}
+{% set notifications_on = channel.notifications_since is not none %}
+<section class="section first" aria-labelledby="teams-h">
+  <div class="section-head">
+    <h2 id="teams-h">Teams report</h2>
+    <span class="muted small">sent at {{ channel.report_time }} ({{ zone }}), only when something is new{% if not notifications_on %}; off now: turn it on in the Overview{% endif %}</span>
+  </div>
+  {% if preview %}
+  <div class="card teams" aria-label="Preview of the daily report as it would be sent now">
+    <h3>{{ preview.title }}</h3>
+    {% for line in preview.lines %}<p class="small">{{ line }}</p>{% endfor %}
+    {% if preview.links %}
+    <p class="small links">{% for title, url in preview.links %}<a href="{{ url }}">{{ title }}</a>{% if not loop.last %} · {% endif %}{% endfor %}</p>
+    {% endif %}
+  </div>
+  <p class="small muted after">A preview: the report as it would be made now.</p>
+  {% else %}
+  <p class="empty">The preview is shown once the sessions are read.</p>
+  {% endif %}
+  <div class="test">
+    <form class="inline" method="post" action="{{ links.overview }}/report/test">{{ csrf() }}
+      <button class="btn" type="submit"{% if not channel.configured %} disabled title="No webhook is set"{% endif %}>Send a test message</button>
+    </form>
+    <span class="muted small">{% if channel.name %}to <span class="mono">{{ channel.name }}</span> · {% endif %}<span class="{{ 's-failed' if channel.tone == 'failed' else '' }}">{{ channel.state }}</span></span>
+  </div>
+  {% set today = channel.today %}
+  <p class="small muted">
+    {%- if today is not none and today.sent_at is not none -%}
+      Today's report was sent at {{ clock.time(today.sent_at) }}.
+    {%- elif today is not none and today.skipped -%}
+      Nothing sent today: {{ today.skipped }}.
+    {%- elif today is not none and today.attempts -%}
+      Today's report could not be sent{% if today.error %} ({{ today.error }}){% endif %}.{% if today.attempts < 2 %} It is tried again an hour later.{% endif %}
+    {%- elif not notifications_on -%}
+      No report is sent while the Teams report is off.
+    {%- elif channel.configured -%}
+      Today's report is not sent yet.
+    {%- else -%}
+      No report is sent while no webhook is set.
+    {%- endif -%}
+  </p>
+</section>
+
+<section class="section" aria-labelledby="effective-h">
+  <div class="section-head">
+    <h2 id="effective-h">Settings in effect</h2>
+    <span class="muted small">change them in the infra repo, then redeploy</span>
+  </div>
+  <div class="card">
+    <dl class="kv">
+      {% for item in effective %}
+      <div>
+        <dt>{{ item.label }}{% if item.name %} <span class="var">{{ item.name }}</span>{% endif %}</dt>
+        <dd>{{ item.value }}</dd>
+        <dd class="src">{% if item.source %}<span class="sr-only">from </span>{{ item.source }}{% endif %}</dd>
+      </div>
+      {% endfor %}
+    </dl>
+  </div>
+</section>
+
+<section class="section" aria-labelledby="mcp-h">
+  <div class="section-head">
+    <h2 id="mcp-h">Ask Claude about the results</h2>
+    <span class="muted small">read-only</span>
+  </div>
+  <div class="copy">
+    <code id="mcp-line">{{ mcp_line }}</code>
+    <button class="btn" type="button" data-copy="mcp-line">Copy</button>
+  </div>
+</section>
+{% endblock %}

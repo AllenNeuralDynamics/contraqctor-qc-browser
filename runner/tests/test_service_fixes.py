@@ -1,5 +1,5 @@
 """Fix round 1: a held lock reported by qc_runner.lock, start() off the lock, secrets, trusted hosts, re-run ids in a
-file, notified versions, killed children, version ordering, load backoff and runs left going."""
+file, notified versions, killed children, load backoff and runs left going."""
 
 import datetime
 import io
@@ -12,7 +12,7 @@ import time
 
 import pytest
 from fastapi.testclient import TestClient
-from service_fakes import PINS, FakeNotifier, FakePopen, cached, day, platform, row, snapshot
+from service_fakes import PINS, FakeNotifier, FakePopen, day, platform, snapshot
 from test_service_runs import RUN_OUTPUT, Harness
 
 from qc_runner import child
@@ -24,7 +24,7 @@ from qc_runner.service.app import Settings, create_app
 from qc_runner.service.events import Events
 from qc_runner.service.notify import Message, Notifier, TeamsNotifier
 from qc_runner.service.runs import Busy, LogParser, RunManager, left_running_note, running_qc_runner
-from qc_runner.service.stats import Snapshots, older_runner
+from qc_runner.service.stats import Snapshots
 from qc_runner.service.store import FAILED, MANUAL, SKIPPED, Store
 
 TESTS = os.path.dirname(__file__)
@@ -277,26 +277,6 @@ def test_the_child_is_killed_when_reading_its_output_fails(tmp_path):
     assert harness.popen.processes[0].killed
     assert run.status == FAILED and run.note.startswith("The run was stopped: OSError")
     assert harness.manager.active("vr-foraging") is None
-
-
-# 9. Older means older: a rollback does not flag every session.
-
-
-def test_older_runner_uses_version_order(tmp_path):
-    vrf = platform(tmp_path)
-    snap = snapshot(
-        [row(name, "1.3.2", day(index)) for index, name in enumerate(["older", "same", "newer", "garbage", "dev"])],
-        [
-            cached("older", "0.5.0"),
-            cached("same", "0.6.1"),
-            cached("newer", "0.7.0"),
-            cached("garbage", "not-a-version"),
-            cached("dev", "0.6.1.dev3"),
-        ],
-    )
-    older = older_runner(vrf, snap, "0.6.1")
-    assert sorted(older.session_ids) == ["dev", "garbage", "older"]
-    assert older_runner(vrf, snap, "0.5.0").session_ids == ["garbage"]  # rolled back: only the unreadable one
 
 
 # 10. A failed load is kept and retried later, not on every request.

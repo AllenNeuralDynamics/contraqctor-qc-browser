@@ -1,42 +1,56 @@
 {% extends "base.html" %}
-{% block title %}Run {{ run.id }} · {{ platform.name }} · contraqctor runner{% endblock %}
+{% from "_macros.html" import mark %}
+{% block title %}Run #{{ run.id }} · {{ platform.name }} · QC runner{% endblock %}
 {% block watch %}{% if run.status == "running" %}run{% endif %}{% endblock %}
 {% block main %}
-{% set r = result(run, False) %}
-<p class="crumbs"><a href="{{ base }}/p/{{ platform.id }}">{{ platform.name }}</a></p>
-<h1>Run {{ run.id }}</h1>
-<p class="verdict" id="progress">
-  {%- if run.status == "running" and progress -%}
-    Going: {{ "{:,}".format(progress.done) }}{% if progress.planned is not none %} of {{ plural(progress.planned, "session") }}{% endif %} done.
-  {%- else -%}
-    <span class="{{ r.tone }}">{{ r.text }}</span>.
-  {%- endif -%}
+{% set o = outcome(run) %}
+<span class="crumb"><a href="{{ links.overview }}">Overview</a> / <a href="{{ links.runs }}">Runs</a></span>
+<h1 class="title">Run #{{ run.id }}</h1>
+<p class="muted small" id="progress" data-run="{{ run.id }}">
+  {{- triggers.get(run.trigger, run.trigger) }} · {{ clock.short(run.started) }}{% if run.ended %} → {{ clock.time(run.ended) }}{% endif %}
+  {%- if run.status == "running" and progress %} · {{ "{:,}".format(progress.done) }}{% if progress.planned is not none %} of {{ plural(progress.planned, "session") }}{% endif %} done
+  {%- elif run.dry_run %} · dry run{% if run.pending is not none %}: {{ plural(run.pending, "session") }} pending{% endif %}
+  {%- else %} · {{ plural(run.sessions_processed, "session") }}{% endif %}
+  {%- if run.exit_code is not none %} · exit code {{ run.exit_code }}{% endif -%}
 </p>
-<p class="sub">
-  {{ {"scheduled": "Scheduled pass", "nightly": "Nightly run", "manual": "Started by hand", "retry": "Retry of failed sessions"}.get(run.trigger, run.trigger) }},
-  {{ clock.when(run.started) }}{% if run.ended %} to {{ clock.time(run.ended) }}{% endif %}.
-  {% if run.note and run.status != "skipped" %}{{ run.note }}{% endif %}
-</p>
+<p class="small after"><span class="pill{% if o.tone %} {{ o.tone }}{% endif %}">{{ o.pill }}</span>
+  <span class="muted">{% for part in o.parts %}{% if part.tone %}<span class="{{ part.tone }}">{{ part.text }}</span>{% else %}{{ part.text }}{% endif %}{% endfor %}</span></p>
 
-<dl class="facts">
-  {% if run.dry_run %}
-  <dt>Pending</dt><dd>{{ "{:,}".format(run.pending) if run.pending is not none else "-" }}</dd>
+<section class="section detail" aria-labelledby="sessions-h">
+  <div class="section-head"><h2 id="sessions-h">Sessions</h2>{% if sessions %}<span class="muted small">problems first</span>{% endif %}</div>
+  {% if sessions %}
+  <div class="rows">
+    {% for item in sessions %}
+    <div class="row">
+      {{ mark(item.status) }}
+      <span class="mono">{{ item.session_id }}</span>
+      <span class="muted">{{ clock.date(item.acquired) }}</span>
+      <span>
+        {%- set counts = item.counts -%}
+        {%- if item.status == "failed" -%}failed QC{% if counts.failed %} · {{ plural(counts.failed, "check") }}{% endif %}
+        {%- elif item.status == "error" -%}checks errored{% if counts.error %} · {{ plural(counts.error, "check") }}{% endif %}
+        {%- elif item.status == "warning" -%}passed with warnings
+        {%- elif item.status == "passed" -%}passed
+        {%- elif item.status == "unsupported" -%}not read by this runner (version {{ item.detail }})
+        {%- else -%}{{ "timed out" if item.status == "timed-out" else "runner error" }}{% if item.detail and item.detail != "timed out" %} · {{ item.detail | replace("runner error: ", "") }}{% endif %}
+          {%- if item.retry %}{% if item.retry.flagged %} (flagged: retry it from the Overview){% elif item.retry.at %} (retry {{ item.retry.attempt }} of {{ max_retries }} at {{ clock.short(item.retry.at) }}){% endif %}{% endif %}
+        {%- endif -%}
+      </span>
+      {% if item.status in ("runner-error", "timed-out") %}<a href="#log">log</a>
+      {% elif item.status == "unsupported" or not item.link %}<span></span>
+      {% else %}<a href="{{ item.link }}">viewer ↗</a>{% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% elif run.failing_ids %}
+  <p class="empty">The log no longer lists the sessions; these failed: <span class="mono">{{ run.failing_ids | join(" ") }}</span></p>
   {% else %}
-  <dt>Sessions processed</dt><dd>{{ "{:,}".format(run.sessions_processed) }}{% if run.planned is not none %} of {{ "{:,}".format(run.planned) }} planned{% endif %}</dd>
-  <dt>Problems</dt><dd>{{ "{:,}".format(run.problems) }} <span class="muted">sessions with failed or error results</span></dd>
-  <dt>Runner errors</dt><dd>{{ "{:,}".format(run.runner_errors) }}</dd>
+  <p class="empty">No session was processed.</p>
   {% endif %}
-  <dt>Exit code</dt><dd class="mono">{{ run.exit_code if run.exit_code is not none else "-" }}</dd>
-  {% if run.retry_ids %}<dt>Retried</dt><dd>{{ plural(run.retry_ids | length, "session") }}</dd>{% endif %}
-</dl>
+</section>
 
-{% if run.failing_ids %}
-<h2>Failing sessions</h2>
-<p class="lead">Timed out or hit a runner error; Retry failed on the status page runs them again.</p>
-<p class="ids">{{ run.failing_ids | join(" ") }}</p>
-{% endif %}
-
-<h2>Log</h2>
-<p class="lead">The last lines of <span class="mono">qc-runner run</span>'s output.</p>
-{% if log %}<pre class="log">{{ log }}</pre>{% else %}<p class="muted">No output.</p>{% endif %}
+<section class="section" aria-labelledby="log-h">
+  <div class="section-head"><h2 id="log-h">Log</h2><span class="muted small">the last lines of <span class="mono">qc-runner run</span>'s output</span></div>
+  {% if log %}<pre class="log" id="log" tabindex="0">{{ log }}</pre>{% else %}<p class="empty" id="log">No output.</p>{% endif %}
+</section>
 {% endblock %}

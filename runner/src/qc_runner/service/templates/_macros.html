@@ -1,0 +1,32 @@
+{# Shared pieces of the pages. #}
+
+{% macro mark(status) -%}
+{%- set marks = {
+  "failed": ("✕", "s-failed", "Failed QC"),
+  "error": ("‼", "s-error", "Checks errored"),
+  "warning": ("!", "s-warning", "Passed with warnings"),
+  "passed": ("✓", "s-passed", "Passed"),
+  "runner-error": ("‼", "s-error", "Runner error"),
+  "timed-out": ("‼", "s-error", "Timed out"),
+  "flagged": ("‼", "s-error", "Flagged"),
+  "unsupported": ("•", "s-skipped", "Not read by this runner"),
+} -%}
+{%- set glyph, tone, label = marks.get(status, ("•", "s-skipped", status)) -%}
+<span class="mark {{ tone }}" role="img" aria-label="{{ label }}">{{ glyph }}</span>
+{%- endmacro %}
+
+{% macro run_row(run, links) -%}
+{%- set o = outcome(run) -%}
+<div class="row">
+  <span class="mono">#{{ run.id }}</span>
+  <span>{{ clock.short(run.started) }}</span>
+  <span class="muted">{{ triggers.get(run.trigger, run.trigger) }}</span>
+  <span><span class="pill{% if o.tone %} {{ o.tone }}{% endif %}">{{ o.pill }}</span></span>
+  <span class="muted">{% for part in o.parts %}{% if part.tone %}<span class="{{ part.tone }}">{{ part.text }}</span>{% else %}{{ part.text }}{% endif %}{% endfor %}</span>
+  <a href="{{ links.runs }}/{{ run.id }}" aria-label="Run {{ run.id }}: sessions and log">log</a>
+</div>
+{%- endmacro %}
+
+{% macro csrf() -%}
+<input type="hidden" name="csrf" value="{{ csrf_token }}">
+{%- endmacro %}

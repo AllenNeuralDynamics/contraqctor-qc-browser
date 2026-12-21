@@ -1,4 +1,4 @@
-"""The backlog, the snapshot and the older-runner detection of the service."""
+"""The backlog and the snapshot of the service."""
 
 import dataclasses
 import datetime
@@ -15,7 +15,6 @@ from qc_runner.service.stats import (
     Snapshots,
     backlog,
     load_snapshot,
-    older_runner,
     problems_by_rig,
     read_cache_sessions,
     unsupported_versions,
@@ -77,30 +76,6 @@ def test_unsupported_versions_counts_full_versions(tmp_path):
     vrf = platform(tmp_path)
     snap = snapshot([row("a", "0.5.2", day(1)), row("b", "0.5.2", day(1)), row("c", "1.0.0", day(1))])
     assert unsupported_versions(vrf, snap) == {"0.5.2": 2}
-
-
-def test_older_runner_finds_sessions_qcd_by_another_contraqctor(tmp_path):
-    vrf = platform(tmp_path)
-    snap = snapshot(
-        [
-            row("current", "1.3.2", day(1)),
-            row("old", "1.3.2", day(2)),
-            row("older", "1.0.1", day(3)),
-            row("unsupported-old", "0.4.0", day(4)),
-            row("never", "1.3.2", day(5)),
-        ],
-        [
-            cached("current", "0.6.1"),
-            cached("old", "0.6.0"),
-            cached("older", "0.5.0"),
-            cached("unsupported-old", "0.5.0"),
-            cached("not-in-table", "0.5.0"),
-        ],
-    )
-    older = older_runner(vrf, snap, "0.6.1")
-    assert older.session_ids == ["older", "old"]
-    assert older.as_json() == {"sessions": 2, "versions": {"0.5.0": 1, "0.6.0": 1}}
-    assert older_runner(vrf, snap, None).session_ids == []
 
 
 def test_read_cache_sessions_keeps_the_latest_run(tmp_path):

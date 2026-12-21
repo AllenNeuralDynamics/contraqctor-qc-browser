@@ -1,7 +1,7 @@
 {% extends "base.html" %}
-{% block title %}{{ status }} · contraqctor runner{% endblock %}
+{% block title %}{{ status }} · QC runner{% endblock %}
 {% block main %}
-<h1>{{ "Not found" if status == 404 else "Something went wrong" }}</h1>
-<p class="verdict">{{ detail }}</p>
-<p class="sub"><a href="{{ base }}/">Back to the status page</a></p>
+<h1 class="title">{{ "Not found" if status == 404 else "Something went wrong" }}</h1>
+<p class="muted">{{ detail }}</p>
+<p class="small"><a href="{{ base }}/">Back to the Overview</a></p>
 {% endblock %}

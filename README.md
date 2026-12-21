@@ -185,13 +185,15 @@ work), give each scheduled pass a `--max-runtime` so no single pass holds the ru
 
 `qc-runner-service` (in the same package, `runner/src/qc_runner/service/`) is a small web service around the runner:
 
-- the status page of its platform at `/p/<platform>`: a headline (catching up, up to date, paused or failing) with
-  Pause/Resume, Retry all flagged and Run now; the progress over the sessions this runner can read; the workers (the
-  session each one runs, for how long, and the peak memory of its last session); the sessions missing after 24 hours;
-  the flagged sessions; the daily Teams report (the notifications toggle, "Send a test" and a preview of the card);
-  the recent runs; the backlog; the versions; and the settings in effect, with the `claude mcp add` line;
-- a pass every `QC_RUNNER_INTERVAL_MINUTES` (15 by default), when none is going and runs are not paused; the page shows
-  when the sessions were last checked and when the next check is;
+- four pages for its platform, in the QC viewer's style: the **Overview** at `/p/<platform>` (whether a pass is
+  running, idle or paused, with Run now, Pause/Resume and the Teams report Off/On switch; the progress over the
+  sessions this runner can read; what needs attention: the flagged sessions, each with Retry, and the sessions that
+  newly failed QC, with a link to the viewer; the workers, live; the recent runs), the **Queue** (the sessions to go,
+  filtered by new, retrying or queued by hand, and a form to run a session again), **Runs** (each run with its
+  sessions and the end of its log) and **Settings** (a preview of the Teams card with "Send a test message", the
+  settings in effect with where each comes from, and the `claude mcp add` line);
+- a pass every `QC_RUNNER_INTERVAL_MINUTES` (15 by default), when none is going and runs are not paused; the Overview
+  shows when the next pass is;
 - a daily Microsoft Teams report at `QC_RUNNER_REPORT_TIME` (`08:00[America/Los_Angeles]` by default), sent only when
   a session newly failed QC or was newly flagged since the last report sent;
 - a read-only MCP endpoint at `/mcp`.
@@ -200,10 +202,10 @@ A deployment runs one platform: the single entry of its platform registry, confi
 `runner/.env.example`). Each run is a `qc-runner run` subprocess, so a crash cannot take the service down. A scheduled
 pass that found nothing pending, or that another process's run lock kept from starting, leaves no row in the run
 history; a manual run is recorded as skipped when the S3 run lock is held. The automatic passes run with `--back-off`, so
-broken sessions never block the older ones; the status page lists the flagged sessions with a Retry button each and a
+broken sessions never block the older ones; the Overview lists the flagged sessions with a Retry button each and a
 "Retry all flagged" one. The Teams notifications are off by default: the daily report is evaluated every day but sent
-only once they are turned on (status page toggle; its period then starts no earlier than that). "Send a test" works
-either way. The state (runs, notification settings, the re-run queue) is a SQLite file in `--data-dir`.
+only once they are turned on (the Overview's Teams report switch; its period then starts no earlier than that). "Send
+a test message" (Settings) works either way. The state (runs, notification settings, the re-run queue) is a SQLite file in `--data-dir`.
 The same data is served as JSON under `/api/` (see `/api/docs`).
 
 **It has no login, so it must only be reachable from the internal network.** It binds to `127.0.0.1` unless `--host`
@@ -235,7 +237,7 @@ Notifications go to a Teams channel through a Workflows webhook:
 4. Give that URL to the service in `QC_RUNNER_TEAMS_WEBHOOK` (the variable named by the platform's
    `notifications.webhook_env`), for example in the untracked `.env` file next to the compose file.
 
-The URL is a secret: it is never logged or shown. Use **Send a test** on the status page to check it; a test is
+The URL is a secret: it is never logged or shown. Use **Send a test message** on the Settings page to check it; a test is
 always sent, whatever the day's problems.
 
 ### Deployment
@@ -246,7 +248,7 @@ commit on `main`. A deployment pins one of those tags in `QC_RUNNER_TAG`; it nev
 
 **Configuration.** Everything is read from the `.env` file next to `runner/compose.service.yaml` (git-ignored; start
 from [`runner/.env.example`](runner/.env.example)), once at start: restart the container to apply a change. The
-status page's Settings section shows the values in effect.
+Settings page shows the values in effect and where each comes from.
 
 | Variable | Default | What it is |
 |---|---|---|
@@ -304,12 +306,12 @@ world-readable, as they are on the VM. The raw bucket needs no credentials.
 3. Route `/qc-runner/` and `/qc-runner/mcp` of the reverse proxy to the container's port 8080 without stripping the
    prefix (the service serves both under its base path).
 4. Set `HOST_AWS_DIR` to the AWS folder of the VM user and `AWS_PROFILE=IAmAnywhere`.
-5. `docker compose up -d`, open `https://<vm host>/qc-runner/`, turn the Teams notifications on when the webhook is
-   set, and use "Send a test".
+5. `docker compose up -d`, open `https://<vm host>/qc-runner/`, turn the Teams report on when the webhook is
+   set, and use "Send a test message".
 
 To upgrade, change `QC_RUNNER_TAG` and run `docker compose up -d` again.
 
-**Connecting an assistant.** The Settings section of the status page shows the line, for example:
+**Connecting an assistant.** The Settings page shows the line, for example:
 
 ```
 claude mcp add --transport http contraqctor-runner https://<vm host>/qc-runner/mcp
@@ -331,10 +333,10 @@ claude mcp add --transport http contraqctor-runner https://<vm host>/qc-runner/m
 5. `docker compose -f runner/compose.service.yaml cp qc-runner-service:/data/run-20.log .` and
    `cd runner && uv run python scripts/measure.py ../run-20.log` for the p50, p95 and maximum time and memory per
    session; adjust `QC_RUNNER_WORKER_MEMORY_GB` and the compose `mem_limit` if they call for it.
-6. "Send a test" on the status page, and check the card in the test channel.
+6. "Send a test message" on the Settings page, and check the card in the test channel.
 7. `claude mcp add --transport http contraqctor-runner http://127.0.0.1:8080/mcp`, then ask for the backlog status.
 
 **Recovering after an outage.** If the runner itself was broken (expired credentials, an output it could not write, a
 broken pipeline), sessions that are fine may have been flagged after their 3 retries. Fix the cause first, then
-click "Retry all flagged" on the status page: it runs them again and clears their flags. Sessions that are still
+click "Retry all flagged" on the Overview: it runs them again and clears their flags. Sessions that are still
 broken are flagged again after 4 more failures.

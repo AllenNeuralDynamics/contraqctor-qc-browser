@@ -1,24 +1,32 @@
-// Progress polling while a run goes.
+// The pages' small script: the Copy buttons, and the live updates while a pass goes.
 (function () {
   "use strict";
 
-  var base = document.body.getAttribute("data-base") || "";
+  // Copy buttons: data-copy names the element whose text is copied.
+  document.querySelectorAll("[data-copy]").forEach(function (button) {
+    button.addEventListener("click", function () {
+      var source = document.getElementById(button.getAttribute("data-copy"));
+      if (!source || !navigator.clipboard) return;
+      navigator.clipboard.writeText(source.textContent).then(function () {
+        button.textContent = "Copied";
+        window.setTimeout(function () { button.textContent = "Copy"; }, 2000);
+      });
+    });
+  });
 
-  // While a run goes (or the sessions are being read), poll the status every few seconds: update the headline, the
-  // progress bar and the workers in place, and reload once the run ends or the sessions are ready. The page is built
-  // with textContent and createElement only, never by parsing HTML built from data.
+  // While a pass goes (or the sessions are being read), poll the status every few seconds: update the progress and
+  // the workers in place, and reload once the pass ends or the sessions are ready. When idle, the Overview checks less
+  // often and reloads when a pass starts. The rows are built with textContent and createElement only, never by
+  // parsing HTML built from data.
   var body = document.body;
+  var base = body.getAttribute("data-base") || "";
   var platform = body.getAttribute("data-platform");
   var watch = body.getAttribute("data-watch");
   if (!platform || !watch) return;
-  var progress = document.getElementById("progress");
+  var every = watch === "idle" ? 15000 : 4000;
 
   function number(value) {
     return Number(value).toLocaleString("en-US");
-  }
-
-  function plural(count, word) {
-    return number(count) + " " + word + (count === 1 ? "" : "s");
   }
 
   // Same formats as views.duration and views.megabytes.
@@ -29,7 +37,7 @@
     var minutes = Math.floor((total % 3600) / 60);
     var secs = total % 60;
     var two = function (value) { return (value < 10 ? "0" : "") + value; };
-    return hours ? hours + ":" + two(minutes) + ":" + two(secs) : minutes + ":" + two(secs);
+    return hours ? hours + "h" + two(minutes) + "m" + two(secs) + "s" : minutes + "m" + two(secs) + "s";
   }
 
   function megabytes(value) {
@@ -37,33 +45,27 @@
     return value < 1024 ? number(value) + " MB" : (value / 1024).toFixed(1) + " GB";
   }
 
-  function cell(text, className) {
-    var td = document.createElement("td");
-    if (className) td.className = className;
-    td.textContent = text;
-    return td;
+  function span(text, className) {
+    var element = document.createElement("span");
+    if (className) element.className = className;
+    element.textContent = text;
+    return element;
   }
 
-  function showState(status) {
-    var state = document.getElementById("state");
-    if (!state || !status.state) return;
-    state.className = "state " + (status.state_tone || "");
-    state.textContent = status.state + ".";
+  function setText(id, text) {
+    var element = document.getElementById(id);
+    if (element) element.textContent = text;
   }
 
   function showProgress(status) {
-    var bar = document.getElementById("progress-bar");
-    var label = document.getElementById("progress-label");
     var cover = status.coverage;
-    if (!cover || !cover.readable) return;
-    if (bar) bar.style.width = (100 * cover.done / cover.readable).toFixed(1) + "%";
-    if (label) {
-      var text = number(cover.done) + " of " + plural(cover.readable, "session") + " this runner can read " +
-        (cover.done === 1 ? "is" : "are") + " QC'd";
-      var left = status.backlog ? status.backlog.sessions : 0;
-      if (left) text += "; " + number(left) + " left" + (status.pace ? ", " + status.pace : "");
-      label.textContent = text + ".";
+    if (cover && cover.readable) {
+      var bar = document.getElementById("progress-bar");
+      if (bar) bar.style.width = (100 * cover.done / cover.readable).toFixed(1) + "%";
+      setText("n-done", number(cover.done));
     }
+    if (status.backlog) setText("n-left", number(status.backlog.sessions));
+    setText("n-pace", status.pace || "");
   }
 
   function showWorkers(running) {
@@ -71,32 +73,37 @@
     if (!rows || !running || !running.workers) return;
     var fresh = document.createDocumentFragment();
     running.workers.forEach(function (worker) {
-      var tr = document.createElement("tr");
-      var first = document.createElement("td");
-      var dot = document.createElement("span");
-      dot.className = "dot" + (worker.session_id ? "" : " off");
-      dot.setAttribute("aria-hidden", "true");
-      first.appendChild(dot);
-      first.appendChild(document.createTextNode(String(worker.slot)));
-      tr.appendChild(first);
+      var row = document.createElement("div");
+      row.className = "row";
+      row.appendChild(span("worker " + worker.slot, "muted"));
       if (worker.session_id) {
-        tr.appendChild(cell(worker.session_id, "mono"));
-        tr.appendChild(cell(duration(worker.seconds), "n"));
+        row.appendChild(span(worker.session_id, "mono"));
+        row.appendChild(span(worker.acquired || "-", "muted"));
+        row.appendChild(span(duration(worker.seconds), "mono"));
       } else {
-        tr.appendChild(cell("Idle", "muted"));
-        tr.appendChild(cell("", ""));
+        row.appendChild(span("idle", "muted"));
+        row.appendChild(span(""));
+        row.appendChild(span(""));
       }
-      var peak = cell(megabytes(worker.last_peak_mb), "n");
-      peak.title = "Peak memory of the last session this worker finished";
-      tr.appendChild(peak);
-      fresh.appendChild(tr);
+      var memory = span("", "mem");
+      memory.title = "Peak memory of the last session this worker finished";
+      if (worker.memory_share !== null && worker.memory_share !== undefined) {
+        var bar = span("", "bar");
+        bar.setAttribute("aria-hidden", "true");
+        var fill = span("");
+        fill.style.width = Math.round(100 * worker.memory_share) + "%";
+        bar.appendChild(fill);
+        memory.appendChild(bar);
+      }
+      memory.appendChild(span(worker.last_peak_mb === null ? "" : "last " + megabytes(worker.last_peak_mb), "small muted"));
+      row.appendChild(memory);
+      fresh.appendChild(row);
     });
     rows.replaceChildren(fresh);
-    var highest = document.getElementById("workers-peak");
-    if (highest) {
-      highest.textContent = running.peak_mb === null || running.peak_mb === undefined
-        ? "" : "Highest peak of a session in this run: " + megabytes(running.peak_mb) + ".";
-    }
+  }
+
+  function reload() {
+    window.location.replace(window.location.pathname + window.location.search.replace(/[?&]note=[^&]*/, ""));
   }
 
   function poll() {
@@ -105,18 +112,21 @@
       .then(function (status) {
         if (!status) return;
         if (watch === "run") {
-          if (!status.running) { window.location.replace(window.location.pathname); return; }
-          if (progress) progress.textContent = status.verdict;
-          showState(status);
+          var run = document.getElementById("progress");
+          var shown = run ? Number(run.getAttribute("data-run")) : null;
+          if (!status.running || (shown && status.running.run_id !== shown)) { reload(); return; }
           showProgress(status);
           showWorkers(status.running);
         } else if (watch === "stats" && (status.stats.ready || status.stats.error)) {
-          window.location.replace(window.location.pathname + window.location.search.replace(/[?&]note=[^&]*/, ""));
+          reload();
+          return;
+        } else if (watch === "idle" && status.running) {
+          reload();
           return;
         }
-        window.setTimeout(poll, 4000);
+        window.setTimeout(poll, every);
       })
-      .catch(function () { window.setTimeout(poll, 8000); });
+      .catch(function () { window.setTimeout(poll, 2 * every); });
   }
-  window.setTimeout(poll, 4000);
+  window.setTimeout(poll, every);
 })();

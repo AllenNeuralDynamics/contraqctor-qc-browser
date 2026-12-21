@@ -147,6 +147,45 @@ _STARTED = re.compile(r"^started (\S+)$")
 _PEAK = re.compile(r"\bpeak_rss_mb=(\d+)")
 
 
+_COUNTS = re.compile(r"\b(passed|failed|warning|skipped|error)=(\d+)")
+SEVERITY = ("runner-error", "timed-out", "failed", "error", "warning", "passed", "unsupported")
+"""The order of a run's session results: the problems first."""
+
+
+@dataclass(frozen=True)
+class SessionResult:
+    """What a run's log says about one session: its ``status`` (``passed``, ``failed``, ``warning``, ``error``,
+    ``runner-error``, ``timed-out`` or ``unsupported``), its check counts, and the runner error's text or the
+    unsupported version in ``detail``."""
+
+    session_id: str
+    status: str
+    counts: dict[str, int] = field(default_factory=dict)
+    detail: str = ""
+
+
+def session_results(lines: Iterable[str]) -> list[SessionResult]:
+    """The sessions of a run's log with their results, problems first (then in the order they ended)."""
+    found: dict[str, SessionResult] = {}
+    for line in lines:
+        match = _MESSAGE.search(line.rstrip("\r\n"))
+        if match is None:
+            continue
+        message = match.group(1)
+        if result := _SESSION.match(message):
+            counts = {name: int(value) for name, value in _COUNTS.findall(message)}
+            found[result.group(1)] = SessionResult(result.group(1), result.group(2), counts)
+        elif result := _RUNNER_ERROR.match(message):
+            found[result.group(1)] = SessionResult(result.group(1), "runner-error", detail=result.group(2).strip())
+        elif result := _UNSUPPORTED.match(message):
+            found[result.group(1)] = SessionResult(result.group(1), "unsupported", detail=result.group(2))
+        elif result := _TIMED_OUT.match(message):
+            for session_id in result.group(1).split():
+                found[session_id] = SessionResult(session_id, "timed-out")
+    position = {session_id: index for index, session_id in enumerate(found)}
+    return sorted(found.values(), key=lambda item: (SEVERITY.index(item.status), position[item.session_id]))
+
+
 @dataclass
 class Worker:
     """A worker of the run as the log shows it: ``qc-runner run`` starts a session when one of its ``--workers`` is

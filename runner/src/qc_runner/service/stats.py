@@ -1,5 +1,4 @@
-"""What the status page shows about the sessions: the backlog, the coverage, and the sessions QC'd by an older
-runner.
+"""What the pages show about the sessions: the backlog and the coverage.
 
 Finding the sessions (a metadata database query) and reading the cache over HTTP take tens of seconds, so both are read
 into a :class:`Snapshot` that :class:`Snapshots` keeps for a few minutes and refreshes in the background.
@@ -15,7 +14,6 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.parquet as pq
 from contraqctor.qc.results import read_manifest
-from packaging.version import InvalidVersion, Version
 
 from qc_runner.discover import SessionRow, _as_path, _newest_per_session, local_session_path
 from qc_runner.platforms import Platform, filter_supported
@@ -352,49 +350,6 @@ def coverage(platform: Platform, snapshot: Snapshot) -> Coverage:
             readable += 1
             done += session_id in snapshot.cache
     return Coverage(sessions, readable, done)
-
-
-@dataclass
-class OlderRunner:
-    """Sessions whose latest QC was made by another contraqctor version than the running runner's."""
-
-    session_ids: list[str]
-    versions: dict[str, int]
-
-    def as_json(self) -> dict[str, Any]:
-        return {"sessions": len(self.session_ids), "versions": self.versions}
-
-
-def _older(cached: str | None, current: Version) -> bool:
-    """Whether a cached contraqctor version is older than the running one; an unparsable one counts as older."""
-    try:
-        return Version(str(cached)) < current
-    except InvalidVersion:
-        return True
-
-
-def older_runner(platform: Platform, snapshot: Snapshot, contraqctor_version: str | None) -> OlderRunner:
-    """The supported sessions of the table whose cached ``contraqctor_version`` is older than ``contraqctor_version``.
-
-    Newer ones (QC'd before the runner was rolled back) are not flagged: re-running them would not bring them up to
-    date."""
-    ids: list[str] = []
-    versions: dict[str, int] = {}
-    try:
-        current = Version(contraqctor_version) if contraqctor_version is not None else None
-    except InvalidVersion:
-        current = None
-    if current is None:
-        return OlderRunner(ids, versions)
-    rows = filter_supported(platform, snapshot.rows)[0]
-    for row in sorted(rows, key=_newest_first, reverse=True):
-        cached = snapshot.cache.get(row.session_id)
-        if cached is None or not _older(cached.contraqctor_version, current):
-            continue
-        ids.append(row.session_id)
-        name = cached.contraqctor_version or "unknown"
-        versions[name] = versions.get(name, 0) + 1
-    return OlderRunner(ids, versions)
 
 
 def unsupported_versions(platform: Platform, snapshot: Snapshot) -> dict[str, int]:

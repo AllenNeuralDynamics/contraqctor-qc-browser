@@ -1,6 +1,7 @@
-"""The web service: the status page of the deployment's platform (its headline, progress, workers, missing and
-flagged sessions, the daily Teams report's preview with "Send a test", recent runs and settings), run detail
-pages, the Run now / Retry / Pause buttons, and a JSON API with the same data.
+"""The web service: the pages of the deployment's platform (Overview: its state, progress, what needs attention, the
+workers and the recent runs; Queue: the sessions to go; Runs and each run; Settings: the daily Teams report's preview
+with "Send a test message", the settings in effect and the MCP line), the Run now / Retry / Pause buttons, and a JSON
+API with the same data.
 
 There is no login: it is for the internal network only. Every POST checks that it comes from the same origin and
 carries the form token of the page.
@@ -29,24 +30,24 @@ from fastapi.templating import Jinja2Templates
 from qc_runner import config as env
 from qc_runner.config import Config, deployment_platform
 from qc_runner.platforms import PLATFORMS_FILE_ENV, ConfigError, Platform, config_path, load_platforms
-from qc_runner.runner_errors import flagged, read_runner_errors
+from qc_runner.runner_errors import MAX_AUTO_RETRIES, flagged, read_runner_errors
 from qc_runner.service import views
 from qc_runner.service.events import Events
 from qc_runner.service.mcp_server import create_mcp
-from qc_runner.service.mcp_tools import Tools
+from qc_runner.service.mcp_tools import Tools, session_viewer_url
 from qc_runner.service.notify import Notifier
-from qc_runner.service.pins import Pins, runner_pins
+from qc_runner.service.pins import COMMIT_ENV, Pins, runner_pins
 from qc_runner.service.report import (
-    IN_QUEUE,
-    PAUSED,
     VERSIONS_BASELINE,
-    WAITING,
+    DailyReport,
     Reporter,
     known_versions,
     missing_sessions,
+    viewer_link,
 )
 from qc_runner.service.runs import (
     LAST_CHECKED,
+    TAIL_LINES,
     Busy,
     NothingToRetry,
     Paused,
@@ -54,24 +55,27 @@ from qc_runner.service.runs import (
     Scheduler,
     left_running_note,
     lock_holder,
+    session_results,
 )
 from qc_runner.service.stats import (
+    QUEUED,
+    RUNNER_ERROR,
     Snapshot,
     Snapshots,
     backlog,
     coverage,
     load_snapshot,
-    older_runner,
 )
-from qc_runner.service.store import MANUAL, RETRY, RUNNING, STOPPED, Store, now
+from qc_runner.service.store import MANUAL, RETRY, RUNNING, STOPPED, Run, Store, now
 
 logger = logging.getLogger(__name__)
 
 HERE = Path(__file__).parent
-BACKLOG_ON_PAGE = 50
-MISSING_ON_PAGE = 50
 BACKLOG_PER_PAGE = 100
 RUNS_ON_PAGE = 20
+RUNS_PER_PAGE = 50
+RECENT_RUNS = 5
+QUEUE_KINDS = ("new", "retrying", "queued")
 DEFAULT_BROWSER_URL = "https://allenneuraldynamics.github.io/contraqctor-qc-browser/"
 NOTES = {
     "started": "Run started.",
@@ -79,10 +83,12 @@ NOTES = {
     "busy": "A run is going; wait for it to end.",
     "nothing-to-retry": "The last run left nothing to retry.",
     "not-started": "The run did not start; see Recent runs.",
-    "queued": "Queued for the next run.",
-    "test-sent": "Test report sent.",
-    "test-failed": "The test report could not be sent; see the channel line.",
-    "test-no-data": "The test report could not be made: the sessions could not be read yet.",
+    "queued": "Queued: the next pass runs it again.",
+    "no-session": "Give the id of the session to queue.",
+    "unknown-session": "No session with that id was found; nothing was queued.",
+    "test-sent": "Test message sent.",
+    "test-failed": "The test message could not be sent; see Settings.",
+    "test-no-data": "The test message could not be made: the sessions could not be read yet.",
     "paused": "Paused: no run starts until it is resumed. The daily report is still sent.",
     "resumed": "Resumed: the automatic passes start again.",
     "flagged-retry-started": "Retry of the flagged sessions started; each is flagged again only after 4 more failures.",
@@ -270,7 +276,8 @@ class Service:
             last = None
         if progress is not None:
             last = self.store.last_run(platform.id, completed=True)
-        next_run = self.scheduler.due(platform.id) if self.settings.scheduler else None
+        next_due = self.scheduler.due(platform.id) if self.settings.scheduler else None
+        next_run = next_due
         if next_run is not None and progress is not None:
             next_run = None  # the next pass waits for this one
         checked = self.store.setting(platform.id, LAST_CHECKED)
@@ -279,10 +286,9 @@ class Service:
         parts = views.verdict(waiting, last, progress, self.clock, stats["error"])
         paused = self.store.paused(platform.id)
         pace = None
-        if progress is not None and waiting:
-            active = self.manager.active(platform.id)
-            if active is not None:
-                pace = views.pace(waiting, progress["done"], now() - active.started)
+        active = self.manager.active(platform.id) if progress is not None else None
+        if active is not None and waiting:
+            pace = views.pace(waiting, progress["done"], now() - active.started)
         snapshot = stats["snapshot"]
         return {
             "stats": stats,
@@ -290,9 +296,10 @@ class Service:
             "progress": progress,
             "last": last,
             "next_run": next_run,
+            "next_due": next_due,
+            "active": active,
             "last_checked": last_checked,
             "verdict": parts,
-            "sub": views.sub_line(last, next_run, self.clock, last_checked),
             "retry_ids": self.manager.retry_ids(platform.id),
             "flagged": self.flagged(platform, stats["snapshot"]) if stats["ready"] else [],
             "pins": self.pins(platform),
@@ -323,16 +330,112 @@ class Service:
         oldest = datetime.datetime.min.replace(tzinfo=datetime.UTC)
         return sorted(items, key=lambda item: (item["last"] or oldest, item["session_id"]), reverse=True)
 
-    def report_preview(self, platform: Platform, snapshot: Snapshot | None) -> Any:
-        """Today's daily report as it would be sent now (the card), or None while the sessions cannot be read."""
+    def report_now(self, platform: Platform, snapshot: Snapshot | None) -> DailyReport | None:
+        """Today's daily report as it would be made now, or None while the sessions cannot be read."""
         if snapshot is None:
             return None
         try:
-            report = self.reporter.build(platform.id, now(), snapshot)
-            return self.reporter.message(report) if report is not None else None
+            return self.reporter.build(platform.id, now(), snapshot)
+        except Exception:
+            logger.exception("Could not make the daily report of %s for the page.", platform.id)
+            return None
+
+    def report_preview(self, platform: Platform, snapshot: Snapshot | None) -> Any:
+        """Today's daily report as it would be sent now (the card), or None while the sessions cannot be read."""
+        report = self.report_now(platform, snapshot)
+        if report is None:
+            return None
+        try:
+            return self.reporter.message(report)
         except Exception:
             logger.exception("Could not make the preview of the daily report of %s.", platform.id)
             return None
+
+    def failed_qc(self, platform: Platform, snapshot: Snapshot | None) -> dict[str, Any] | None:
+        """The sessions QC'd since the last daily report sent with failed checks or errors (not runner problems):
+        how many, since when, and the viewer showing them; None when there are none (or no sessions yet)."""
+        report = self.report_now(platform, snapshot)
+        if report is None or not report.failed_ids:
+            return None
+        viewer = platform.viewer_url or self.settings.browser_url
+        return {
+            "count": len(report.failed_ids),
+            "since": report.since,
+            "link": viewer_link(platform, report, viewer),
+        }
+
+    def viewer_url(self, platform: Platform) -> str | None:
+        return platform.viewer_url or self.settings.browser_url or None
+
+    def session_link(self, platform: Platform, session_id: str) -> str | None:
+        """The viewer showing one session."""
+        return session_viewer_url(self.viewer_url(platform), platform, session_id)
+
+    def working(self, progress: dict[str, Any] | None, snapshot: Snapshot | None) -> list[dict[str, Any]]:
+        """The workers of the going pass (see :meth:`RunManager.progress`), each with its session's acquisition day
+        (``acquired``, local ``YYYY-MM-DD``, or None) and the share of the memory cap its last session peaked at
+        (``memory_share``, 0 to 1, or None)."""
+        if progress is None:
+            return []
+        acquired = _acquired(snapshot)
+        cap_mb = self.manager.worker_memory_gb * 1024 if self.manager.worker_memory_gb else None
+        workers = []
+        for worker in progress["workers"]:
+            session_id, peak = worker["session_id"], worker["last_peak_mb"]
+            day = acquired.get(session_id) if session_id else None
+            share = min(peak / cap_mb, 1.0) if peak is not None and cap_mb else None
+            workers.append({**worker, "acquired": self.clock.date(day) if day else None, "memory_share": share})
+        return workers
+
+    def queue(self, platform: Platform, snapshot: Snapshot) -> list[dict[str, Any]]:
+        """The backlog as the Queue page lists it: each session's ``kind`` (``new``, ``retrying`` or ``queued``),
+        and for a retrying one the try it is at, its last error and when it is tried next."""
+        notifier = self.events.notifier(platform.id)
+        rows = []
+        for item in self.backlog(platform, snapshot):
+            kind = {QUEUED: "queued", RUNNER_ERROR: "retrying"}.get(item.reason, "new")
+            entry = snapshot.runner_errors.get(item.session_id) if kind == "retrying" else None
+            rows.append(
+                {
+                    "session_id": item.session_id,
+                    "acquired": item.date,
+                    "kind": kind,
+                    "attempt": min(max(entry.attempts, 1), MAX_AUTO_RETRIES) if entry is not None else None,
+                    "error": notifier.scrub(entry.reason) if entry is not None and entry.reason else None,
+                    "next_try": entry.retry_at() if entry is not None else None,
+                }
+            )
+        return rows
+
+    def run_sessions(self, platform: Platform, run: Run, log_lines: list[str]) -> list[dict[str, Any]]:
+        """The sessions of a run as its log gives them, problems first, each with its acquisition day, its viewer
+        link and, for a runner error still waiting for its automatic retry, which retry and when."""
+        snapshot = self.snapshots.last_good(platform.id)
+        acquired = _acquired(snapshot)
+        errors = snapshot.runner_errors if snapshot is not None else {}
+        notifier = self.events.notifier(platform.id)
+        sessions = []
+        for result in session_results(log_lines):
+            entry = errors.get(result.session_id)
+            retry = None
+            if result.status in ("runner-error", "timed-out") and entry is not None:
+                retry = {
+                    "flagged": entry.flagged,
+                    "attempt": min(max(entry.attempts, 1), MAX_AUTO_RETRIES),
+                    "at": entry.retry_at(),
+                }
+            sessions.append(
+                {
+                    "session_id": result.session_id,
+                    "status": result.status,
+                    "counts": result.counts,
+                    "detail": notifier.scrub(result.detail or run.failure_reasons.get(result.session_id, "")),
+                    "acquired": acquired.get(result.session_id),
+                    "link": self.session_link(platform, result.session_id),
+                    "retry": retry,
+                }
+            )
+        return sessions
 
     def mcp_url(self, request: Request) -> str:
         """The MCP endpoint's address: under the public URL when there is one, else as this page was reached."""
@@ -341,10 +444,11 @@ class Service:
         return f"{str(request.base_url).rstrip('/')}{self.settings.base_path}/mcp"
 
     def effective_settings(self, platform: Platform, environ: Any = None) -> list[dict[str, str]]:
-        """The configuration in effect, by variable: each value as the service uses it, marked ``(default)`` or
-        ``(registry)`` when the variable is not set and the value comes from the defaults or the platform registry.
-        The Teams webhook is only said to be set or not; the metadata query is shown as JSON (not a secret), but
-        only here, never in an error."""
+        """The configuration in effect: each setting's ``label``, its variable (``name``, none for what only the
+        platform registry gives), the value the service uses, and where it comes from (``source``): ``.env`` when the
+        variable is set, else ``platforms.yaml`` (the registry) or ``default``; ``image`` for what the image was built
+        with. The Teams webhook is only said to be set or not; the metadata query is shown as JSON (not a secret),
+        but only here, never in an error."""
         environ = os.environ if environ is None else environ
         config = self.settings.config or Config()
         notifier = self.events.notifier(platform.id)
@@ -352,59 +456,66 @@ class Service:
         report_time = self.settings.config.report_time.text if self.settings.config else self.settings.report_time
         query = json.dumps(platform.query_filter, separators=(",", ":")) if platform.query_filter else "-"
 
-        def value(name: str, text: str, source: str = "default") -> str:
-            return text if (environ.get(name) or "").strip() else f"{text} ({source})"
+        def source(name: str, otherwise: str = "default") -> str:
+            return ".env" if (environ.get(name) or "").strip() else otherwise
 
+        viewer_source = "platforms.yaml" if platform.viewer_url else "default"
         rows = [
+            ("Platform registry", PLATFORMS_FILE_ENV, str(self.platforms_path), ".env"),
+            ("Platform", "", f"{platform.id} ({platform.name})", "platforms.yaml"),
+            ("Pipeline", "", platform.pipeline, "platforms.yaml"),
+            ("Results to", env.OUTPUT, platform.output, source(env.OUTPUT, "platforms.yaml")),
+            ("Sessions query", env.QUERY, query, source(env.QUERY, "platforms.yaml")),
             (
-                PLATFORMS_FILE_ENV,
-                str(self.platforms_path),
-                f"platform {platform.id} ({platform.name})",
-            ),
-            (env.OUTPUT, value(env.OUTPUT, platform.output, "registry"), "results and the cache"),
-            (
+                "Workers",
                 env.WORKERS,
-                value(env.WORKERS, str(self.manager.workers(platform.id)), "registry"),
-                "sessions processed at once",
+                str(self.manager.workers(platform.id)),
+                source(env.WORKERS, "platforms.yaml"),
             ),
-            (env.QUERY, value(env.QUERY, query, "registry"), "the metadata-DB filter that finds the sessions"),
             (
+                "Every",
                 env.INTERVAL_MINUTES,
-                value(env.INTERVAL_MINUTES, f"{interval}") if interval else "off",
-                "minutes between the starts of two passes" if interval else "no automatic pass",
+                f"{interval} min" if interval else "off (no automatic pass)",
+                source(env.INTERVAL_MINUTES),
             ),
             (
+                "Longest pass",
                 env.MAX_RUNTIME_HOURS,
-                value(env.MAX_RUNTIME_HOURS, f"{config.max_runtime_hours:g}"),
-                "a pass starts no new session after this many hours",
+                f"{config.max_runtime_hours:g} h (no new session after it)",
+                source(env.MAX_RUNTIME_HOURS),
             ),
             (
-                env.REPORT_TIME,
-                value(env.REPORT_TIME, report_time),
-                "when the daily report is due; its zone is the local day",
-            ),
-            (env.TEAMS_WEBHOOK, "set" if notifier.configured else "not set", "a secret: never shown"),
-            (
-                env.VIEWER_URL,
-                value(env.VIEWER_URL, platform.viewer_url or self.settings.browser_url, "registry or default"),
-                "",
-            ),
-            (env.PUBLIC_URL, self.settings.public_url or "not set", "links in the daily report"),
-            (env.BASE_PATH, self.settings.base_path or "not set (served at /)", ""),
-            (
+                "Memory per session",
                 env.WORKER_MEMORY_GB,
-                value(env.WORKER_MEMORY_GB, f"{config.worker_memory_gb:g}"),
-                "per-session memory cap, in GB",
+                f"{config.worker_memory_gb:g} GB",
+                source(env.WORKER_MEMORY_GB),
+            ),
+            ("mount-s3 memory", env.MOUNT_MEMORY_MB, f"{config.mount_memory_mb} MiB", source(env.MOUNT_MEMORY_MB)),
+            ("Daily report at", env.REPORT_TIME, report_time, source(env.REPORT_TIME)),
+            (
+                "Teams webhook",
+                env.TEAMS_WEBHOOK,
+                "set" if notifier.configured else "not set",
+                source(env.TEAMS_WEBHOOK, ""),
             ),
             (
-                env.MOUNT_MEMORY_MB,
-                value(env.MOUNT_MEMORY_MB, f"{config.mount_memory_mb}"),
-                "mount-s3 memory target, in MiB",
+                "QC viewer",
+                env.VIEWER_URL,
+                platform.viewer_url or self.settings.browser_url,
+                source(env.VIEWER_URL, viewer_source),
             ),
-            ("AWS_PROFILE", environ.get("AWS_PROFILE") or "not set", "the profile of the output credentials"),
-            ("AWS_CONFIG_FILE", environ.get("AWS_CONFIG_FILE") or "not set", "in HOST_AWS_DIR, at the same path"),
+            ("Public address", env.PUBLIC_URL, self.settings.public_url or "not set", source(env.PUBLIC_URL, "")),
+            ("Base path", env.BASE_PATH, self.settings.base_path or "not set (served at /)", source(env.BASE_PATH, "")),
+            ("AWS profile", "AWS_PROFILE", environ.get("AWS_PROFILE") or "not set", source("AWS_PROFILE", "")),
+            (
+                "AWS config file",
+                "AWS_CONFIG_FILE",
+                environ.get("AWS_CONFIG_FILE") or "not set",
+                source("AWS_CONFIG_FILE", ""),
+            ),
+            ("Image", COMMIT_ENV, self.pins(platform).runner_commit or "unknown", "image"),
         ]
-        return [{"name": name, "value": text, "note": note} for name, text, note in rows]
+        return [{"label": label, "name": name, "value": value, "source": where} for label, name, value, where in rows]
 
     def channel(self, platform: Platform) -> dict[str, Any]:
         notifier = self.events.notifier(platform.id)
@@ -429,6 +540,13 @@ class Service:
             "report_time": self.settings.report_time,
             "today": self.store.report(platform.id, today),
         }
+
+
+def _acquired(snapshot: Snapshot | None) -> dict[str, datetime.datetime]:
+    """When each session found was acquired."""
+    if snapshot is None:
+        return {}
+    return {row.session_id: row.date for row in snapshot.rows if row.date is not None}
 
 
 def _hostname(value: str | None) -> str | None:
@@ -503,13 +621,15 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
     env.globals.update(
         clock=service.clock,
         plural=views.plural,
-        result=views.result,
+        outcome=views.outcome,
+        triggers=views.TRIGGERS,
         platforms=service.platforms,
         base=base,
         browser_url=settings.browser_url,
         viewer_url=next(iter(service.platforms.values())).viewer_url or settings.browser_url,
         duration=views.duration,
         megabytes=views.megabytes,
+        max_retries=MAX_AUTO_RETRIES,
         csrf_token=service.csrf_token,
         dry_run=settings.dry_run,
     )
@@ -528,12 +648,20 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
 
     # Pages.
 
+    def page_links(platform: Platform) -> dict[str, str]:
+        return {
+            "overview": f"{base}/p/{platform.id}",
+            "queue": f"{base}/p/{platform.id}/backlog",
+            "runs": f"{base}/p/{platform.id}/runs",
+            "settings": f"{base}/p/{platform.id}/settings",
+        }
+
     @app.get("/", include_in_schema=False)
     def home() -> RedirectResponse:
         return RedirectResponse(f"{base}/p/{next(iter(service.platforms))}", status_code=307)
 
     @app.get("/p/{platform_id}", response_class=HTMLResponse, include_in_schema=False)
-    def status_page(request: Request, platform_id: str, note: str | None = None, refresh: bool = False):
+    def overview_page(request: Request, platform_id: str, note: str | None = None, refresh: bool = False):
         platform = service.platform(platform_id)
         if refresh:
             service.snapshots.expire(platform_id)
@@ -543,39 +671,63 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
         snapshot = status["stats"]["snapshot"]
         return render(
             request,
-            "status.html",
+            "overview.html",
+            page="overview",
+            links=page_links(platform),
             platform=platform,
             status=status,
-            backlog_items=(status["items"] or [])[:BACKLOG_ON_PAGE],
-            missing_items=status["missing"][:MISSING_ON_PAGE],
-            missing_waiting=(IN_QUEUE, WAITING, PAUSED),
-            runs=service.store.runs(platform_id, RUNS_ON_PAGE),
+            workers=service.working(status["progress"], snapshot),
+            failed=service.failed_qc(platform, snapshot),
+            runs=service.store.runs(platform_id, RECENT_RUNS),
             channel=service.channel(platform),
-            preview=service.report_preview(platform, snapshot),
-            effective=service.effective_settings(platform),
-            mcp_line=f"claude mcp add --transport http contraqctor-runner {service.mcp_url(request)}",
             worker_memory_gb=service.manager.worker_memory_gb,
             note=NOTES.get(note or ""),
         )
 
     @app.get("/p/{platform_id}/backlog", response_class=HTMLResponse, include_in_schema=False)
-    def backlog_page(request: Request, platform_id: str, page: int = 1):
+    def queue_page(request: Request, platform_id: str, show: str = "all", page: int = 1):
         platform = service.platform(platform_id)
         stats = service.stats(platform)
-        items = service.backlog(platform, stats["snapshot"]) if stats["ready"] else []
-        pages = max(math.ceil(len(items) / BACKLOG_PER_PAGE), 1)
+        rows = service.queue(platform, stats["snapshot"]) if stats["ready"] else []
+        counts = {kind: sum(row["kind"] == kind for row in rows) for kind in QUEUE_KINDS}
+        show = show if show in QUEUE_KINDS else "all"
+        shown = rows if show == "all" else [row for row in rows if row["kind"] == show]
+        pages = max(math.ceil(len(shown) / BACKLOG_PER_PAGE), 1)
         page_number = min(max(page, 1), pages)
         start = (page_number - 1) * BACKLOG_PER_PAGE
         return render(
             request,
-            "backlog.html",
+            "queue.html",
+            page="queue",
+            links=page_links(platform),
             platform=platform,
             stats=stats,
-            items=items[start : start + BACKLOG_PER_PAGE],
-            total=len(items),
+            total=len(rows),
+            counts=counts,
+            show=show,
+            rows=shown[start : start + BACKLOG_PER_PAGE],
+            shown=len(shown),
             page_number=page_number,
             pages=pages,
             first=start + 1,
+        )
+
+    @app.get("/p/{platform_id}/runs", response_class=HTMLResponse, include_in_schema=False)
+    def runs_page(request: Request, platform_id: str, page: int = 1):
+        platform = service.platform(platform_id)
+        total = service.store.count_runs(platform_id)
+        pages = max(math.ceil(total / RUNS_PER_PAGE), 1)
+        page_number = min(max(page, 1), pages)
+        return render(
+            request,
+            "runs.html",
+            page="runs",
+            links=page_links(platform),
+            platform=platform,
+            runs=service.store.runs(platform_id, RUNS_PER_PAGE, (page_number - 1) * RUNS_PER_PAGE),
+            total=total,
+            page_number=page_number,
+            pages=pages,
         )
 
     @app.get("/p/{platform_id}/runs/{run_id}", response_class=HTMLResponse, include_in_schema=False)
@@ -584,22 +736,38 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
         run = service.store.run(run_id, platform_id)
         if run is None:
             raise HTTPException(404, f"No run {run_id} of {platform_id}.")
+        path = Path(settings.data_dir) / "logs" / f"run-{run_id}.log"
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines() if path.exists() else []
         log = run.log_tail
-        if run.status == "running":
-            path = Path(settings.data_dir) / "logs" / f"run-{run_id}.log"
-            log = (
-                "\n".join(path.read_text(encoding="utf-8", errors="replace").splitlines()[-400:])
-                if path.exists()
-                else ""
-            )
+        if run.status == RUNNING:
+            log = "\n".join(lines[-TAIL_LINES:])
         return render(
             request,
             "run.html",
+            page="runs",
+            links=page_links(platform),
             platform=platform,
             run=run,
             log=log,
-            progress=service.manager.progress(platform_id),
-            command=service.manager.command(platform),
+            sessions=service.run_sessions(platform, run, lines or run.log_tail.splitlines()),
+            progress=service.manager.progress(platform_id) if run.status == RUNNING else None,
+        )
+
+    @app.get("/p/{platform_id}/settings", response_class=HTMLResponse, include_in_schema=False)
+    def settings_page(request: Request, platform_id: str):
+        platform = service.platform(platform_id)
+        snapshot = service.stats(platform)["snapshot"]
+        return render(
+            request,
+            "settings.html",
+            page="settings",
+            links=page_links(platform),
+            platform=platform,
+            channel=service.channel(platform),
+            preview=service.report_preview(platform, snapshot),
+            zone=str(service.clock.tz) if service.clock.tz is not None else "local time",
+            effective=service.effective_settings(platform),
+            mcp_line=f"claude mcp add --transport http contraqctor-runner {service.mcp_url(request)}",
         )
 
     # Actions.
@@ -631,14 +799,25 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
         return back(platform_id, "retry-started" if run.status == "running" else "not-started")
 
     @app.post("/p/{platform_id}/requeue", include_in_schema=False)
-    def requeue(request: Request, platform_id: str, csrf: Annotated[str, Form()] = ""):
+    def requeue(
+        request: Request,
+        platform_id: str,
+        csrf: Annotated[str, Form()] = "",
+        session_id: Annotated[str, Form()] = "",
+    ):
+        """Queues one session found by the platform's query (QC'd or not) for the next pass."""
         check(request, csrf)
-        platform = service.platform(platform_id)
+        service.platform(platform_id)
+        session_id = session_id.strip()
+        if not session_id:
+            return back(platform_id, "no-session")
         snapshot = service.snapshots.load(platform_id)
         if snapshot is None or snapshot.error:
             raise HTTPException(503, "The sessions could not be read; try again.")
-        older = older_runner(platform, snapshot, service.pins(platform).contraqctor_version)
-        service.store.queue(platform_id, older.session_ids)
+        if session_id not in {row.session_id for row in snapshot.rows}:
+            return back(platform_id, "unknown-session")
+        service.store.queue(platform_id, [session_id])
+        logger.info("Queued %s of %s for the next pass.", session_id, platform_id)
         return back(platform_id, "queued")
 
     @app.post("/p/{platform_id}/pause", include_in_schema=False)
@@ -743,7 +922,12 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
             "verdict": views.plain(status["verdict"]),
             "coverage": status["coverage"].as_json() if status["coverage"] is not None else None,
             "missing_after_24h": len(status["missing"]),
-            "running": status["progress"],
+            "running": {
+                **status["progress"],
+                "workers": service.working(status["progress"], status["stats"]["snapshot"]),
+            }
+            if status["progress"] is not None
+            else None,
             "last_run": status["last"].as_json() if status["last"] is not None else None,
             "next_run": _time(status["next_run"]),
             "last_checked": _time(status["last_checked"]),
@@ -797,7 +981,7 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
         @root.get("/", include_in_schema=False)
         @root.get(base, include_in_schema=False)
         def to_base() -> RedirectResponse:
-            return RedirectResponse(f"{base}/", status_code=307)
+            return RedirectResponse(f"{base}/p/{next(iter(service.platforms))}", status_code=307)
 
     root.mount(base or "/", app)
     return root

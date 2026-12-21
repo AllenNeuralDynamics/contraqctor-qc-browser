@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf %}
+{% block title %}Queue · {{ platform.name }} · QC runner{% endblock %}
+{% block watch %}{% if not stats.ready and not stats.error %}stats{% endif %}{% endblock %}
+{% block main %}
+<div class="section-head">
+  <h1 class="headline">{% if stats.ready %}{{ plural(total, "session") }} to go{% else %}Queue{% endif %}</h1>
+  {% if stats.ready %}<span class="muted small">newest first · sessions read {{ clock.ago(stats.updated) }}</span>{% endif %}
+</div>
+{% if stats.ready %}
+<nav class="chips" aria-label="Show">
+  {% for key, label, count in (("all", "All", total), ("new", "New", counts.new), ("retrying", "Retrying", counts.retrying), ("queued", "Queued by hand", counts.queued)) %}
+  <a class="chip{% if show == key %} on{% endif %}" href="{{ links.queue }}{% if key != 'all' %}?show={{ key }}{% endif %}"{% if show == key %} aria-current="true"{% endif %}>{{ label }} {{ "{:,}".format(count) }}</a>
+  {% endfor %}
+</nav>
+{% if rows %}
+<div class="rows queue">
+  {% for row in rows %}
+  <div class="row">
+    <span class="mono">{{ row.session_id }}</span>
+    <span class="muted">{{ clock.date(row.acquired) }}</span>
+    {% if row.kind == "retrying" %}
+    <span><span class="s-error">retrying</span>{% if row.attempt %} · try {{ row.attempt }} of {{ max_retries }}{% endif %}{% if row.error %} · last error: {{ row.error }}{% else %} · failed in the last pass{% endif %}</span>
+    <span class="muted small">{% if row.next_try and row.next_try > clock.now() %}next try {{ clock.short(row.next_try) }}{% else %}next pass{% endif %}</span>
+    {% elif row.kind == "queued" %}
+    <span>queued by hand</span>
+    <span class="muted small">next pass</span>
+    {% else %}
+    <span>new</span>
+    <span></span>
+    {% endif %}
+  </div>
+  {% endfor %}
+</div>
+{% if pages > 1 %}
+<nav class="pager" aria-label="Pages">
+  {% set filter = "show=" ~ show ~ "&" if show != "all" else "" %}
+  {% if page_number > 1 %}<a href="{{ links.queue }}?{{ filter }}page={{ page_number - 1 }}">Newer</a>{% endif %}
+  <span class="muted">{{ "{:,}".format(first) }} to {{ "{:,}".format(first + rows | length - 1) }} of {{ "{:,}".format(shown) }}</span>
+  {% if page_number < pages %}<a href="{{ links.queue }}?{{ filter }}page={{ page_number + 1 }}">Older</a>{% endif %}
+</nav>
+{% endif %}
+{% else %}
+<p class="empty">{{ "Nothing to go." if show == "all" else "None." }}</p>
+{% endif %}
+{% elif stats.error %}
+<p class="s-failed">{{ stats.error }}</p>
+{% else %}
+<p class="muted">Reading the sessions; this takes about half a minute.</p>
+{% endif %}
+
+<form class="requeue" method="post" action="{{ links.overview }}/requeue">{{ csrf() }}
+  <label class="muted" for="requeue-id">Run a session again:</label>
+  <input id="requeue-id" type="text" name="session_id" placeholder="session id" required autocomplete="off" spellcheck="false">
+  <button class="btn" type="submit">Queue it</button>
+</form>
+{% endblock %}
