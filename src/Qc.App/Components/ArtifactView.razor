@@ -26,13 +26,15 @@
         @switch (kind)
         {
             case ArtifactKind.Image:
+                @* a click opens the image in the lightbox (js/lightbox.js) with the other images of the check; a link
+                   still opens the file itself in a new tab with a modified or middle click *@
                 @if (Linkable)
                 {
-                    <a href="@uri" target="_blank" rel="noopener noreferrer"><img src="@uri" alt="@Artifact.Name" loading="lazy" @onerror="Failed" /></a>
+                    <a class="a-zoom" href="@uri" target="_blank" rel="noopener noreferrer" aria-haspopup="dialog" title="Enlarge @Artifact.Name"><img src="@uri" alt="@Artifact.Name" loading="lazy" @onerror="Failed" /></a>
                 }
                 else
                 {
-                    <img src="@uri" alt="@Artifact.Name" loading="lazy" @onerror="Failed" />
+                    <button type="button" class="a-zoom" aria-haspopup="dialog" title="Enlarge @Artifact.Name"><img src="@uri" alt="@Artifact.Name" loading="lazy" @onerror="Failed" /></button>
                 }
                 break;
             case ArtifactKind.Video:
