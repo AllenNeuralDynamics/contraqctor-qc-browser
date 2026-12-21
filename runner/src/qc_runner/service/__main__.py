@@ -17,9 +17,7 @@ DATA_ENV = "QC_RUNNER_SERVICE_DATA"
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="qc-runner-service", description=__doc__, allow_abbrev=False)
-    parser.add_argument(
-        "--platforms", type=Path, help="platform registry (default: $QC_RUNNER_PLATFORMS_FILE or the packaged one)"
-    )
+    parser.add_argument("--platforms", type=Path, help="platform registry (default: $QC_RUNNER_PLATFORMS_FILE)")
     parser.add_argument(
         "--data-dir",
         type=Path,

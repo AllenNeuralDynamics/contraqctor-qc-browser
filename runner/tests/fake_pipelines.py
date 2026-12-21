@@ -95,7 +95,7 @@ def sleeps_then_writes(session, output):
 
 
 def infers_0_5_0(session):
-    """A version inference that finds 0.5.0, which the packaged VR Foraging rules mark unsupported."""
+    """A version inference that finds 0.5.0, which the example VR Foraging registry's rules mark unsupported."""
     return "0.5.0"
 
 

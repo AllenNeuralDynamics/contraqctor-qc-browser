@@ -1,7 +1,7 @@
 """The runner's deployment configuration, read from the environment (the ``.env`` file of the deployment).
 
-A deployment runs one platform: the single entry of the platform registry (the packaged ``platforms.yaml``, or the
-file named by ``QC_RUNNER_PLATFORMS_FILE``). The registry holds what is tied to code: pipeline, contract, version
+A deployment runs one platform: the single entry of the platform registry (the file named by
+``QC_RUNNER_PLATFORMS_FILE``; none is packaged). The registry holds what is tied to code: pipeline, contract, version
 rules, display name and the default metadata query. The environment holds the deployment values: where the results
 go, how many sessions run at once, the metadata query, how often a pass starts, when the daily report is sent (and so
 the time zone of the "local day") and the service's URL.

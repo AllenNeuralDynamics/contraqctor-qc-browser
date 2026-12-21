@@ -41,8 +41,9 @@ services:
     volumes:
       - qc-runner-service:/data
       - ${HOST_AWS_DIR:?set HOST_AWS_DIR to the host folder with the AWS config}:${HOST_AWS_DIR}:ro
-      # With QC_RUNNER_PLATFORMS_FILE=/config/platforms.yaml in .env, a custom platform registry:
-      # - ./platforms.yaml:/config/platforms.yaml:ro
+      # The platform registry (QC_RUNNER_PLATFORMS_FILE=/config/platforms.yaml in .env; copy it from the
+      # aind-behavior-vm-infra repo, services/qc-runner/platforms.yaml):
+      - ./platforms.yaml:/config/platforms.yaml:ro
     restart: unless-stopped
     # tini forwards docker stop to the service; give a running pass time to write its batch.
     stop_grace_period: 60s

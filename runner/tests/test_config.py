@@ -8,10 +8,11 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
+from service_fakes import EXAMPLE_REGISTRY
 
 from qc_runner import config as config_module
 from qc_runner.config import ConfigError, deployment_platform, load_config, parse_report_time
-from qc_runner.platforms import DEFAULT_CONFIG, load_platforms
+from qc_runner.platforms import load_platforms
 
 ENV_EXAMPLE = Path(__file__).parents[1] / ".env.example"
 DEFAULT_QUERY = (
@@ -23,7 +24,7 @@ DEFAULT_QUERY = (
 
 
 def registry():
-    return load_platforms(DEFAULT_CONFIG)
+    return load_platforms(EXAMPLE_REGISTRY)
 
 
 def test_defaults():
@@ -174,7 +175,7 @@ def test_registry_workers_are_kept_unless_the_environment_sets_them():
 def test_the_developer_environment_is_cleared(monkeypatch):
     import os
 
-    assert not [name for name in os.environ if name.startswith("QC_RUNNER_")]
+    assert [name for name in os.environ if name.startswith("QC_RUNNER_")] == ["QC_RUNNER_PLATFORMS_FILE"]
 
 
 def test_the_service_runs_the_registry_platform_with_the_config(tmp_path):
@@ -194,7 +195,7 @@ def test_the_service_runs_the_registry_platform_with_the_config(tmp_path):
 def test_the_service_refuses_a_registry_of_two_platforms(tmp_path):
     from qc_runner.service.app import Service, Settings
 
-    text = DEFAULT_CONFIG.read_text(encoding="utf-8")
+    text = EXAMPLE_REGISTRY.read_text(encoding="utf-8")
     entry = text[text.index("  - id: vr-foraging") :].replace("id: vr-foraging", "id: other", 1)
     two = tmp_path / "platforms.yaml"
     two.write_text(text + entry, encoding="utf-8")

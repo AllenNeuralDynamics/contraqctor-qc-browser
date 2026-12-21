@@ -6,7 +6,7 @@ Usage: ``python -m qc_runner.child [--infer-version MODULE:FUNCTION --platform I
 
 With ``--infer-version``, the session's acquisition version is read first, by calling ``FUNCTION(session folder)``
 (``FUNCTION`` may be dotted, ``module:object.method``). If the platform ``ID`` of the registry (``--platforms``, else
-``$QC_RUNNER_PLATFORMS_FILE``, else the packaged one) does not support it, the child prints
+``$QC_RUNNER_PLATFORMS_FILE``, no default) does not support it, the child prints
 ``QC-RUNNER-UNSUPPORTED <version>`` on stdout and exits with code 3 without running the pipeline or writing anything.
 A version that cannot be inferred (None, not a PEP 440 version, or the inference raising) is unknown, and the
 pipeline runs. If the registry, the platform or the inference function cannot be loaded, the child reports it on

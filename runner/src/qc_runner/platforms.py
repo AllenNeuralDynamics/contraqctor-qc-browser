@@ -1,8 +1,9 @@
 """The platform registry: how each platform's sessions are found, which pipeline and contract read them, and which
 acquisition versions its pipeline reads.
 
-The registry is a YAML file (the packaged ``platforms.yaml`` by default, or the file named by
-``QC_RUNNER_PLATFORMS_FILE``) with a ``platforms`` list. It holds what is tied to code; the deployment values (output,
+The registry is a YAML file (named by ``--platforms`` or ``QC_RUNNER_PLATFORMS_FILE``; none is packaged, see
+``runner/examples/platforms.vr-foraging.yaml``) with a ``platforms`` list. It holds what is tied to code; the
+deployment values (output,
 workers, the metadata query, how often passes start) come from the environment (:mod:`qc_runner.config`). The service
 runs the registry's single platform; ``qc-runner run`` can pick one of several.
 ``qc-runner run`` uses it to leave out the sessions acquired with an unsupported version; the service uses it for its
@@ -27,7 +28,6 @@ from qc_runner.discover import SessionRow
 logger = logging.getLogger(__name__)
 
 PLATFORMS_FILE_ENV = "QC_RUNNER_PLATFORMS_FILE"
-DEFAULT_CONFIG = Path(__file__).with_name("platforms.yaml")
 DEFAULT_QUERY = "qc_runner.discover:read_session_table"
 DEFAULT_METADATA_DB = "metadata_index_v2"
 UNKNOWN = "Unknown"
@@ -243,8 +243,18 @@ def _platform(entry: Any, index: int) -> Platform:
 
 
 def config_path(path: str | os.PathLike | None = None) -> Path:
-    """The registry file: ``path``, else ``$QC_RUNNER_PLATFORMS_FILE``, else the packaged ``platforms.yaml``."""
-    return Path(path or os.environ.get(PLATFORMS_FILE_ENV) or DEFAULT_CONFIG)
+    """The registry file: ``path``, else ``$QC_RUNNER_PLATFORMS_FILE``.
+
+    Raises:
+        ConfigError: If neither is set (no registry is packaged).
+    """
+    chosen = path or os.environ.get(PLATFORMS_FILE_ENV)
+    if not chosen:
+        raise ConfigError(
+            f"No platform registry: set {PLATFORMS_FILE_ENV} or pass --platforms "
+            "(example: runner/examples/platforms.vr-foraging.yaml)."
+        )
+    return Path(chosen)
 
 
 def load_platforms(path: str | os.PathLike | None = None) -> dict[str, Platform]:

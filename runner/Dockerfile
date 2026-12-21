@@ -72,5 +72,6 @@ EXPOSE 8080
 # run lock even if the service could not stop it first (the service also stops it on shutdown).
 ENTRYPOINT ["tini", "-g", "--", "/app/docker-entrypoint.sh"]
 # One pass of the registry's platform; its pipeline, output (QC_RUNNER_OUTPUT when set) and mount come from the
-# registry and the environment, as for the service's passes.
+# registry and the environment, as for the service's passes. The image packages no registry: mount one and set
+# QC_RUNNER_PLATFORMS_FILE (or pass --platforms).
 CMD ["run"]

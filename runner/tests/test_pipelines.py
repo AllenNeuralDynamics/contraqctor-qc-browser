@@ -88,7 +88,7 @@ def test_cli_run_no_pipelines_installed_returns_2(fake_registry, capsys):
 def test_cli_run_without_pipeline_takes_the_registry_platform_pipeline(fake_registry, capsys):
     fake_registry({"fake": fake_run_qc})
 
-    # The packaged registry's only platform runs vr_foraging, which is not installed here.
+    # The registry's only platform runs vr_foraging, which is not installed here.
     assert main(["run"]) == 1
     assert "Unknown pipeline 'vr_foraging'" in capsys.readouterr().err
 

@@ -8,14 +8,15 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from service_fakes import EXAMPLE_REGISTRY
 
 from qc_runner import child
 from qc_runner.cli import main
 from qc_runner.discover import SessionRow, read_session_table
 from qc_runner.platforms import (
-    DEFAULT_CONFIG,
     PLATFORMS_FILE_ENV,
     ConfigError,
+    config_path,
     filter_supported,
     load_object,
     load_platforms,
@@ -46,8 +47,8 @@ REAL_COUNTS = {
 }  # fmt: skip
 
 
-def test_the_packaged_config_has_vr_foraging_with_the_brief_rules():
-    platforms = load_platforms(DEFAULT_CONFIG)
+def test_the_example_registry_has_vr_foraging_with_the_brief_rules():
+    platforms = load_platforms(EXAMPLE_REGISTRY)
     assert list(platforms) == ["vr-foraging"]
     vrf = platforms["vr-foraging"]
     assert vrf.name == "VR Foraging"
@@ -100,20 +101,20 @@ def test_the_packaged_config_has_vr_foraging_with_the_brief_rules():
     ],
 )
 def test_version_rules_match_the_release_part(version, label, supported):
-    vrf = load_platforms(DEFAULT_CONFIG)["vr-foraging"]
+    vrf = load_platforms(EXAMPLE_REGISTRY)["vr-foraging"]
     assert vrf.label(version) == label
     assert vrf.is_supported(version) is supported
 
 
 def test_unknown_versions_are_supported_only_with_version_inference():
-    vrf = load_platforms(DEFAULT_CONFIG)["vr-foraging"]
+    vrf = load_platforms(EXAMPLE_REGISTRY)["vr-foraging"]
     inferring = dataclasses.replace(vrf, version_inference="fake_pipelines:infers_1_3_6")
     assert not vrf.is_supported(None) and inferring.is_supported(None)
     assert not inferring.is_supported("c4a1" + "0" * 36)
 
 
 def test_the_rules_leave_out_every_real_session_before_1_0():
-    vrf = load_platforms(DEFAULT_CONFIG)["vr-foraging"]
+    vrf = load_platforms(EXAMPLE_REGISTRY)["vr-foraging"]
     unsupported = sum(count for version, count in REAL_COUNTS.items() if not vrf.is_supported(version))
     assert unsupported == 6055
     by_minor: dict[str, int] = {}
@@ -196,7 +197,7 @@ def test_a_registry_query_filter_is_a_mapping_or_json_and_old_keys_are_refused(t
 
 
 def test_platform_for_prefers_the_session_table():
-    platforms = load_platforms(DEFAULT_CONFIG)
+    platforms = load_platforms(EXAMPLE_REGISTRY)
     vrf = platforms["vr-foraging"]
     assert platform_for(platforms, "vr_foraging") is vrf
     assert platform_for(platforms, "vr_foraging", "elsewhere.parquet") is vrf
@@ -208,7 +209,7 @@ def _row(session_id: str, version: str | None) -> SessionRow:
 
 
 def test_filter_supported_splits_rows():
-    vrf = load_platforms(DEFAULT_CONFIG)["vr-foraging"]
+    vrf = load_platforms(EXAMPLE_REGISTRY)["vr-foraging"]
     kept, left_out = filter_supported(vrf, [_row("a", "1.3.2"), _row("b", "0.5.2"), _row("c", None)])
     # c has no version and vr-foraging infers none: left out too.
     assert [row.session_id for row in kept] == ["a"]
@@ -304,3 +305,41 @@ def test_run_takes_the_platform_output_from_the_environment(tmp_path, platform_c
 def test_run_without_a_platform_needs_the_table_and_output(tmp_path, capsys):
     assert main(["run", "--pipeline", "writes", "--dry-run"]) == 1
     assert "--output and --session-table required" in capsys.readouterr().err
+
+
+def test_config_path_without_a_file_or_the_variable_is_an_error_naming_the_variable(monkeypatch):
+    monkeypatch.delenv("QC_RUNNER_PLATFORMS_FILE")
+    with pytest.raises(ConfigError, match="QC_RUNNER_PLATFORMS_FILE") as raised:
+        config_path()
+
+    assert str(raised.value) == (
+        "No platform registry: set QC_RUNNER_PLATFORMS_FILE or pass --platforms "
+        "(example: runner/examples/platforms.vr-foraging.yaml)."
+    )
+
+
+def test_config_path_prefers_the_argument_over_the_variable(monkeypatch, tmp_path):
+    monkeypatch.setenv("QC_RUNNER_PLATFORMS_FILE", str(tmp_path / "env.yaml"))
+
+    assert config_path(tmp_path / "arg.yaml") == tmp_path / "arg.yaml"
+    assert config_path() == tmp_path / "env.yaml"
+
+
+def test_the_cli_without_a_registry_exits_cleanly(capsys, monkeypatch):
+    monkeypatch.delenv("QC_RUNNER_PLATFORMS_FILE")
+    from qc_runner.cli import main
+
+    assert main(["run"]) != 0
+
+    err = capsys.readouterr().err
+    assert "QC_RUNNER_PLATFORMS_FILE" in err and "Traceback" not in err
+
+
+def test_the_service_without_a_registry_exits_cleanly(capsys, tmp_path, monkeypatch):
+    monkeypatch.delenv("QC_RUNNER_PLATFORMS_FILE")
+    from qc_runner.service.__main__ import main
+
+    assert main(["--data-dir", str(tmp_path), "--no-scheduler"]) == 1
+
+    err = capsys.readouterr().err
+    assert "QC_RUNNER_PLATFORMS_FILE" in err and "Traceback" not in err

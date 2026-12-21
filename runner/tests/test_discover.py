@@ -15,6 +15,7 @@ from contraqctor.qc.results import (
     read_manifest,
     write_results,
 )
+from service_fakes import EXAMPLE_REGISTRY
 
 from qc_runner.discover import (
     SessionRow,
@@ -332,9 +333,9 @@ def _record(name="900001_2026-01-05_10-00-00", start="2026-01-05T10:00:00Z", cod
 
 
 def _db_platform(**changes):
-    from qc_runner.platforms import DEFAULT_CONFIG, load_platforms
+    from qc_runner.platforms import load_platforms
 
-    base = load_platforms(DEFAULT_CONFIG)["vr-foraging"]
+    base = load_platforms(EXAMPLE_REGISTRY)["vr-foraging"]
     return dataclasses.replace(base, **changes)
 
 

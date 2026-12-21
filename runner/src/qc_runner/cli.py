@@ -36,7 +36,7 @@ processed, compacts and exits. At the end,
 the sessions that timed out or hit runner errors are listed for ``--retry``.
 
 The platform of the pass is the entry of the platform registry (``--platforms``, else ``$QC_RUNNER_PLATFORMS_FILE``,
-else the packaged ``platforms.yaml``) named by ``--platform``, or the one whose pipeline is ``--pipeline``, or, with
+no registry is packaged) named by ``--platform``, or the one whose pipeline is ``--pipeline``, or, with
 neither, the registry's only platform (as the service runs it), with the deployment values of the environment applied
 (``QC_RUNNER_OUTPUT``, ``QC_RUNNER_WORKERS``, ``QC_RUNNER_QUERY`` and so on, see :mod:`qc_runner.config`), exactly as
 the service applies them. ``--pipeline`` defaults to the platform's pipeline, ``--output`` to its output
@@ -207,9 +207,7 @@ def _parser() -> argparse.ArgumentParser:
         "--compact-parts", type=int, default=50, help="compact the cache when a table has more parts (default 50)"
     )
     run.add_argument("--dry-run", action="store_true", help="print the pending sessions and exit")
-    run.add_argument(
-        "--platforms", metavar="YAML", help="platform registry (default: $QC_RUNNER_PLATFORMS_FILE or the packaged one)"
-    )
+    run.add_argument("--platforms", metavar="YAML", help="platform registry (default: $QC_RUNNER_PLATFORMS_FILE)")
     run.add_argument("--platform", help="id of the platform in the config (default: the one with this --pipeline)")
     run.add_argument(
         "--query",

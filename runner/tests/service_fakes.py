@@ -8,10 +8,12 @@ from pathlib import Path
 from contraqctor.qc.results import ResultsFile, append_to_cache
 
 from qc_runner.discover import SessionRow
-from qc_runner.platforms import DEFAULT_CONFIG, Platform, load_platforms
+from qc_runner.platforms import Platform, load_platforms
 from qc_runner.service.notify import Message, Notifier
 from qc_runner.service.pins import Pins
 from qc_runner.service.stats import CachedSession, Snapshot
+
+EXAMPLE_REGISTRY = Path(__file__).resolve().parents[1] / "examples" / "platforms.vr-foraging.yaml"
 
 UTC = datetime.UTC
 MOUNT = "s3://aind-open-data/"
@@ -33,7 +35,7 @@ def day(number: int, hour: int = 10) -> datetime.datetime:
 
 def platform(tmp_path: Path, **changes) -> Platform:
     """The packaged VR Foraging platform, with a local output folder."""
-    base = load_platforms(DEFAULT_CONFIG)["vr-foraging"]
+    base = load_platforms(EXAMPLE_REGISTRY)["vr-foraging"]
     defaults = {
         "output": str(tmp_path / "out"),
         "session_table": str(tmp_path / "session.parquet"),

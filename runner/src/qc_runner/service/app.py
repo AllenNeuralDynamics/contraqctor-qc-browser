@@ -370,7 +370,7 @@ class Service:
         rows = [
             (
                 PLATFORMS_FILE_ENV,
-                value(PLATFORMS_FILE_ENV, str(self.platforms_path), "packaged"),
+                str(self.platforms_path),
                 f"platform {platform.id} ({platform.name})",
             ),
             (env.OUTPUT, value(env.OUTPUT, platform.output, "registry"), "results and the cache"),
