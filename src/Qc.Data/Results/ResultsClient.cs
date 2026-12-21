@@ -71,6 +71,39 @@ public sealed class ResultsClient
         return file with { Results = file.Results.Where(r => !string.IsNullOrWhiteSpace(r.Key)).ToList() };
     }
 
+    /// <summary>
+    /// The latest run of the session <paramref name="sessionId"/> (from <paramref name="lookup"/>, the cache) and its
+    /// results. While the cache is asked, the results are already read from the usual folder, <c>&lt;root&gt;&lt;session
+    /// id&gt;/</c> (the runner writes a session to its asset name, which is usually its id); they are used only when
+    /// the cache names that same folder, else the folder it names is read. On a page opened directly this overlaps the
+    /// results with loading the cache.
+    /// </summary>
+    /// <returns>The session and its results; both null when the session is not in the cache.</returns>
+    /// <exception cref="HttpRequestException">The results could not be read; the message has their address.</exception>
+    /// <exception cref="System.Text.Json.JsonException">The file is not a valid results file.</exception>
+    public async Task<(Qc.Core.Matrix.SessionColumn? Column, ResultsFile? File)> SessionAsync(
+        string sessionId, Func<CancellationToken, Task<Qc.Core.Matrix.SessionColumn?>> lookup, CancellationToken ct = default)
+    {
+        var early = GetAsync(sessionId, null, ct);
+        // observed here, so a guess that fails is never an unobserved exception
+        _ = early.ContinueWith(t => t.Exception, TaskScheduler.Default);
+
+        var column = await lookup(ct);
+        if (column is null) return (null, null);
+        if (Folder(column.AssetName, column.Location) == Folder(sessionId, null))
+        {
+            try
+            {
+                return (column, await early);
+            }
+            catch (HttpRequestException)
+            {
+                // read again below: the failure may have been passing
+            }
+        }
+        return (column, await GetAsync(column.AssetName, column.Location, ct));
+    }
+
     /// <summary>The results of an asset as JSON, exactly as stored (for the agent, which reads every field).</summary>
     /// <exception cref="HttpRequestException">The file could not be read; the message has its address.</exception>
     /// <exception cref="System.Text.Json.JsonException">The file is not JSON.</exception>

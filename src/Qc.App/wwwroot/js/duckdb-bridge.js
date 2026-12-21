@@ -130,7 +130,9 @@
      */
     async function localParts(urls, scope) {
         try {
-            const { db } = await load();
+            // the parts download while the engine starts (on a first load it is itself a large download)
+            const engine = load();
+            engine.catch(() => { });
             const store = await openStore();
             const names = {}, missing = [];
             const todo = urls.filter(url => {
@@ -146,12 +148,14 @@
                     if (!got) continue;
                     if (got.missing) { missing.push(url); continue; }
                     const name = localName(url);
+                    const { db } = await engine;
                     await db.registerFileBuffer(name, got.bytes);
                     registered.set(url, name);
                     names[url] = name;
                 }
             };
             await Promise.all(Array.from({ length: Math.min(CONCURRENCY, todo.length) }, worker));
+            const { db } = await engine;
 
             const keep = new Set(urls);
             for (const [url, name] of [...registered]) {
@@ -167,5 +171,10 @@
         }
     }
 
-    window.qcDuckDb = { query, localParts };
+    /** Starts the engine, so it loads while other work (reading the manifest) goes on; a failure shows on the first query. */
+    async function warmUp() {
+        try { await load(); } catch (e) { /* reported by the query */ }
+    }
+
+    window.qcDuckDb = { query, localParts, warmUp };
 })();

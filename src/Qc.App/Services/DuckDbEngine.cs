@@ -26,6 +26,19 @@ public sealed class DuckDbEngine(IJSRuntime js) : IQueryEngine
     }
 
     /// <inheritdoc />
+    public async Task WarmUpAsync(CancellationToken ct)
+    {
+        try
+        {
+            await js.InvokeVoidAsync("qcDuckDb.warmUp", ct);
+        }
+        catch (JSException)
+        {
+            // the first query reports it
+        }
+    }
+
+    /// <inheritdoc />
     /// <remarks>
     /// The bridge downloads the parts (six at a time), keeps them in the browser's Cache Storage and registers them
     /// with DuckDB. When it cannot (no engine, a host without CORS for fetch), nothing is local and DuckDB reads the

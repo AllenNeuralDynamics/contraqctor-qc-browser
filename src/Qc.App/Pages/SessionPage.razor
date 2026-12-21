@@ -237,15 +237,14 @@
         ShowSections();
         try
         {
-            var found = await Cache.SessionAsync(id);
+            // the results are read while the cache is asked where they are (see ResultsClient.SessionAsync)
+            var (found, results) = await Results.SessionAsync(id, ct => Cache.SessionAsync(id, ct));
             if (loaded != id) return;
-            if (found is null)
+            if (found is null || results is null)
             {
                 error = $"Session {id} is not in the QC cache at {Cache.ManifestUri}.";
                 return;
             }
-            var results = await Results.GetAsync(found.AssetName, found.Location);
-            if (loaded != id) return;
             (column, file, sections) = (found, results, ResultDisplay.Sections(results.Results));
             ShowSections();
             reveal = Key is not null;

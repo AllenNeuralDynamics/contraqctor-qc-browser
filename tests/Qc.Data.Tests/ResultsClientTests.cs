@@ -34,6 +34,68 @@ public class ResultsClientTests
         Assert.Equal(["Qc.test_0", "Qc.test_1"], file.Results.Select(r => r.Key));
     }
 
+    private static Qc.Core.Matrix.SessionColumn Session(string id, string asset, string? location) =>
+        new(id, id + "_run", asset, null, null, null, null, location);
+
+    [Fact]
+    public async Task SessionReadsTheUsualFolderWhileTheCacheIsAskedAndUsesItWhenTheCacheAgrees()
+    {
+        var http = new FakeHandler().Respond(Root + "s1/results.json", ResultsWithKeys("Qc.test_0"));
+        var client = new ResultsClient(new HttpClient(http), new Uri(Root));
+        var asked = new TaskCompletionSource<Qc.Core.Matrix.SessionColumn?>();
+
+        var reading = client.SessionAsync("s1", _ => asked.Task);
+        // the results are requested before the cache answers
+        Assert.Equal(Root + "s1/results.json", Assert.Single(http.Requests).AbsoluteUri);
+        asked.SetResult(Session("s1", "s1", "s1/"));
+        var (column, file) = await reading;
+
+        Assert.Equal("s1", column!.AssetName);
+        Assert.Equal(["Qc.test_0"], file!.Results.Select(r => r.Key));
+        Assert.Single(http.Requests);
+    }
+
+    [Fact]
+    public async Task SessionReadsTheFolderTheCacheNamesWhenItIsAnotherOne()
+    {
+        var http = new FakeHandler().Respond(Root + "asset_1/contraqctor_qc/results.json", ResultsWithKeys("Qc.test_1"));
+        var client = new ResultsClient(new HttpClient(http), new Uri(Root));
+
+        var (column, file) = await client.SessionAsync("s1", _ => Task.FromResult<Qc.Core.Matrix.SessionColumn?>(Session("s1", "asset_1", "asset_1/contraqctor_qc")));
+
+        Assert.Equal("asset_1", column!.AssetName);
+        Assert.Equal(["Qc.test_1"], file!.Results.Select(r => r.Key));
+        Assert.Equal([Root + "s1/results.json", Root + "asset_1/contraqctor_qc/results.json"], http.Requests.Select(r => r.AbsoluteUri));
+    }
+
+    [Fact]
+    public async Task SessionReadsAgainWhenTheEarlyReadFailed()
+    {
+        var http = new FakeHandler();
+        var client = new ResultsClient(new HttpClient(http), new Uri(Root));
+
+        var (_, file) = await client.SessionAsync("s1", _ =>
+        {
+            // the file appears after the first request
+            http.Respond(Root + "s1/results.json", ResultsWithKeys("Qc.test_0"));
+            return Task.FromResult<Qc.Core.Matrix.SessionColumn?>(Session("s1", "s1", null));
+        });
+
+        Assert.Equal(["Qc.test_0"], file!.Results.Select(r => r.Key));
+        Assert.Equal(2, http.Requests.Count);
+    }
+
+    [Fact]
+    public async Task SessionIsNullWhenTheCacheDoesNotHaveIt()
+    {
+        var client = new ResultsClient(new HttpClient(new FakeHandler()), new Uri(Root));
+
+        var (column, file) = await client.SessionAsync("s1", _ => Task.FromResult<Qc.Core.Matrix.SessionColumn?>(null));
+
+        Assert.Null(column);
+        Assert.Null(file);
+    }
+
     [Fact]
     public async Task GetUsesAbsoluteUrisFromTheRootNotTheBaseAddress()
     {

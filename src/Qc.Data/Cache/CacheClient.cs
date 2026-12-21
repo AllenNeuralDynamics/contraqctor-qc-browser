@@ -86,6 +86,8 @@ public sealed class CacheClient
             // stays false when anything below fails, so the next call loads again
             loaded = false;
             manifest = null;
+            // the engine starts while the manifest is read; its failures show on the queries below
+            _ = engine.WarmUpAsync(ct).ContinueWith(t => t.Exception, TaskScheduler.Default);
             var read = await ReadManifestAsync(ct);
             if (read is not null)
             {

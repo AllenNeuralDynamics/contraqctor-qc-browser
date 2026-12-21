@@ -38,6 +38,14 @@ internal sealed class FakeEngine(Func<string, IReadOnlyList<Dictionary<string, o
 
     public List<(IReadOnlyList<Uri> Parts, Uri Scope)> LocalRequests { get; } = [];
 
+    public int WarmUps { get; private set; }
+
+    public Task WarmUpAsync(CancellationToken ct)
+    {
+        WarmUps++;
+        return Task.CompletedTask;
+    }
+
     public Func<IReadOnlyList<Uri>, IReadOnlyDictionary<string, string>>? Local { get; set; }
 
     public Task<IReadOnlyDictionary<string, string>> LocalPartsAsync(IReadOnlyList<Uri> parts, Uri scope, CancellationToken ct)

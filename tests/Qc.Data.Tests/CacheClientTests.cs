@@ -86,6 +86,16 @@ public class CacheClientTests
     }
 
     [Fact]
+    public async Task LoadStartsTheEngineBeforeTheManifestIsRead()
+    {
+        var (client, _, engine) = Create(withManifest: false);
+
+        await client.LoadAsync();
+
+        Assert.Equal(1, engine.WarmUps);
+    }
+
+    [Fact]
     public async Task APartMissingWhileMakingItLocalReloadsTheManifestOnce()
     {
         var failures = 1;

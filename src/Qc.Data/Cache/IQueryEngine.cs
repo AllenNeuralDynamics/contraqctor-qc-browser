@@ -12,6 +12,12 @@ public interface IQueryEngine
     Task<IReadOnlyList<Dictionary<string, object?>>> QueryAsync(string sql, CancellationToken ct);
 
     /// <summary>
+    /// Starts the engine without waiting for it, so it loads while other work goes on; a failure to start shows on the
+    /// first query. The default does nothing.
+    /// </summary>
+    Task WarmUpAsync(CancellationToken ct) => Task.CompletedTask;
+
+    /// <summary>
     /// Makes the cache parts at <paramref name="parts"/> readable without HTTP where it can (the app downloads each
     /// part whole, in parallel, keeps it in the browser and registers it with DuckDB), and answers the name to read
     /// each such part by, keyed by its absolute address. A part left out is read by its address, as before.
