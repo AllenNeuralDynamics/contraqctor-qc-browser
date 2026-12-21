@@ -51,6 +51,34 @@ public class CacheSqlTests
     }
 
     [Fact]
+    public void LatestViewsReadsLocalPartsByTheirNameAndOthersByAddress()
+    {
+        var local = new Dictionary<string, string>
+        {
+            ["https://data.example.org/qc/cache/sessions/a.parquet"] = "qc-parts/data.example.org/qc/cache/sessions/a.parquet",
+            ["https://data.example.org/qc/cache/results/a.parquet"] = "qc-parts/it's.parquet",
+        };
+
+        var sql = CacheSql.LatestViews(
+            ManifestWith(["sessions/a.parquet", "sessions/b.parquet"], ["results/a.parquet"], ["metrics/a.parquet"]), CacheRoot, local);
+
+        Assert.Contains("read_parquet(['qc-parts/data.example.org/qc/cache/sessions/a.parquet', 'https://data.example.org/qc/cache/sessions/b.parquet']", sql);
+        Assert.Contains("read_parquet(['qc-parts/it''s.parquet']", sql);
+        Assert.Contains("read_parquet(['https://data.example.org/qc/cache/metrics/a.parquet']", sql);
+    }
+
+    [Fact]
+    public void PartAddressesListsEveryPartOnce()
+    {
+        var addresses = CacheSql.PartAddresses(
+            ManifestWith(["sessions/a.parquet", "sessions/a.parquet"], ["results/a.parquet"], ["metrics/a.parquet"]), CacheRoot);
+
+        Assert.Equal(
+            ["https://data.example.org/qc/cache/sessions/a.parquet", "https://data.example.org/qc/cache/results/a.parquet", "https://data.example.org/qc/cache/metrics/a.parquet"],
+            addresses.Select(a => a.AbsoluteUri));
+    }
+
+    [Fact]
     public void LatestViewsBreaksTiesOnCreatedByRunId()
     {
         // two runs of a session created at the same instant: the greater run_id wins, every time

@@ -1,7 +1,12 @@
 // Bridge to DuckDB-WASM, the engine that reads the QC results cache (adapted from catalog-browser's duckdb-bridge.js).
 // The runtime is vendored by scripts/vendor-duckdb.mjs into lib/duckdb and loaded lazily, on the first query.
-// The SQL (from Qc.Core's CacheSql) names the Parquet parts by absolute http(s) address; DuckDB reads them with HTTP
-// requests, using range requests where the host allows them (the host must allow CORS, as S3 does when configured).
+// Before the views are defined, localParts downloads the cache's Parquet parts whole, six at a time, from this thread,
+// keeps them in the browser's Cache Storage (parts are immutable and uniquely named, so a kept part never goes stale)
+// and registers them with DuckDB, so DuckDB reads them from memory instead of with one synchronous HTTP request after
+// another (HEAD, footer, columns: hundreds of round trips for a cache of many parts). The SQL (from Qc.Core's
+// CacheSql) names a registered part by its local name, and any other part by its absolute http(s) address, which
+// DuckDB then reads with HTTP requests, using range requests where the host allows them (the host must allow CORS, as
+// S3 does when configured).
 // Everything crosses to .NET as JSON text: { ok: true, columns, rows } or { ok: false, error }.
 // Values are JSON null, numbers, strings, booleans or arrays of these (list columns); timestamps are ISO 8601 strings
 // in UTC, and integers too large for a double are strings.
@@ -67,5 +72,100 @@
         }
     }
 
-    window.qcDuckDb = { query };
+    // ---- cache parts held locally ----
+
+    const STORE = 'qc-cache-parts-v1';
+    const CONCURRENCY = 6;
+    /** Parts registered with DuckDB in this page: absolute address -> local name. */
+    const registered = new Map();
+
+    // The address as a plain path, so names keep the order of the addresses (the views prefer the first part by name)
+    // and hold nothing DuckDB would read as a protocol or a glob.
+    const localName = url => {
+        const u = new URL(url);
+        return ('qc-parts/' + u.host + u.pathname).replace(/[^A-Za-z0-9._\/-]/g, '_');
+    };
+
+    async function openStore() {
+        try { return 'caches' in self ? await caches.open(STORE) : null; } catch (e) { return null; }
+    }
+
+    /** The bytes of a part: from the store, else downloaded (and stored); { missing } on 404; null when it cannot be had. */
+    async function download(url, store) {
+        if (store) {
+            try {
+                const kept = await store.match(url);
+                if (kept) return { bytes: new Uint8Array(await kept.arrayBuffer()) };
+            } catch (e) { /* read it again */ }
+        }
+        let response;
+        try {
+            response = await fetch(url, { mode: 'cors', credentials: 'omit' });
+        } catch (e) {
+            return null; // no CORS for fetch, or offline: DuckDB reads it over HTTP
+        }
+        if (response.status === 404) return { missing: true };
+        if (!response.ok) return null;
+        const buffer = await response.arrayBuffer();
+        if (store) {
+            // a copy: registering the part hands its buffer to the worker
+            store.put(url, new Response(buffer.slice(0), { headers: { 'content-type': 'application/octet-stream' } })).catch(() => { });
+        }
+        return { bytes: new Uint8Array(buffer) };
+    }
+
+    /** Removes the stored parts of the cache at `scope` that are not in `keep`. */
+    async function evict(store, scope, keep) {
+        try {
+            for (const request of await store.keys()) {
+                if (request.url.startsWith(scope) && !keep.has(request.url)) await store.delete(request);
+            }
+        } catch (e) { /* tried again on the next load */ }
+    }
+
+    /**
+     * Makes the parts at `urls` (the cache folder `scope` lists them all) local: answers
+     * { ok, names: { url: local name }, missing: [url] }; a part neither named nor missing is read over HTTP.
+     * Parts of `scope` registered or stored before that are not in `urls` any more are dropped.
+     */
+    async function localParts(urls, scope) {
+        try {
+            const { db } = await load();
+            const store = await openStore();
+            const names = {}, missing = [];
+            const todo = urls.filter(url => {
+                if (!registered.has(url)) return true;
+                names[url] = registered.get(url);
+                return false;
+            });
+            let next = 0;
+            const worker = async () => {
+                while (next < todo.length) {
+                    const url = todo[next++];
+                    const got = await download(url, store);
+                    if (!got) continue;
+                    if (got.missing) { missing.push(url); continue; }
+                    const name = localName(url);
+                    await db.registerFileBuffer(name, got.bytes);
+                    registered.set(url, name);
+                    names[url] = name;
+                }
+            };
+            await Promise.all(Array.from({ length: Math.min(CONCURRENCY, todo.length) }, worker));
+
+            const keep = new Set(urls);
+            for (const [url, name] of [...registered]) {
+                if (url.startsWith(scope) && !keep.has(url)) {
+                    registered.delete(url);
+                    db.dropFile(name).catch(() => { });
+                }
+            }
+            if (store) evict(store, scope, keep);
+            return JSON.stringify({ ok: true, names, missing });
+        } catch (e) {
+            return JSON.stringify({ ok: false, error: String((e && e.message) || e), names: {}, missing: [] });
+        }
+    }
+
+    window.qcDuckDb = { query, localParts };
 })();

@@ -18,6 +18,11 @@ the cache and results), `src/Qc.App` (the UI), with xUnit tests in `tests/`. It 
 A session's results folder is the `location` column of the cache's `sessions` table, relative to that root: `<asset
 name>` (so `<root><asset name>/results.json`), or `<asset name>/contraqctor_qc` for results written before the folder
 was flattened, which still read. A session without a location is read from `<root><asset name>/`.
+The cache's `manifest.json` is read without the browser's HTTP cache on every load; the Parquet parts it lists are
+downloaded whole (six at a time), kept in the browser's Cache Storage (`qc-cache-parts-v1`; a part is immutable and
+uniquely named, and one the manifest no longer lists is evicted) and handed to DuckDB-WASM in memory. Without Cache
+Storage (outside a secure context) they are downloaded on each page load; a part that cannot be fetched at all (for
+example without CORS) is read by DuckDB over HTTP instead.
 
 ```
 dotnet build QcBrowser.slnx

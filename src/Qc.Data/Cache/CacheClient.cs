@@ -10,7 +10,8 @@ namespace Qc.Data.Cache;
 
 /// <summary>
 /// Reads the QC results cache at <c>&lt;root&gt;cache/</c>: its <c>manifest.json</c> over HTTP, and its
-/// Parquet parts through an <see cref="IQueryEngine"/>. Only the latest run of each session is seen
+/// Parquet parts through an <see cref="IQueryEngine"/>, which is first asked to hold the parts locally
+/// (<see cref="IQueryEngine.LocalPartsAsync"/>). Only the latest run of each session is seen
 /// (see <see cref="CacheSql.LatestViews"/>).
 /// </summary>
 public sealed class CacheClient
@@ -88,7 +89,9 @@ public sealed class CacheClient
             var read = await ReadManifestAsync(ct);
             if (read is not null)
             {
-                await engine.QueryAsync(CacheSql.LatestViews(read, cacheRoot), ct);
+                // the parts are downloaded whole and kept (they never change); a part that could not be is read over HTTP
+                var local = await engine.LocalPartsAsync(CacheSql.PartAddresses(read, cacheRoot), cacheRoot, ct);
+                await engine.QueryAsync(CacheSql.LatestViews(read, cacheRoot, local), ct);
             }
             manifest = read;
             loaded = true;

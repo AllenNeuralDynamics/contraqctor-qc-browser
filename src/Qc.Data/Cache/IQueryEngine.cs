@@ -10,6 +10,18 @@ public interface IQueryEngine
     /// </summary>
     /// <exception cref="QueryEngineException">The engine is missing or the query failed.</exception>
     Task<IReadOnlyList<Dictionary<string, object?>>> QueryAsync(string sql, CancellationToken ct);
+
+    /// <summary>
+    /// Makes the cache parts at <paramref name="parts"/> readable without HTTP where it can (the app downloads each
+    /// part whole, in parallel, keeps it in the browser and registers it with DuckDB), and answers the name to read
+    /// each such part by, keyed by its absolute address. A part left out is read by its address, as before.
+    /// Parts are immutable and uniquely named, so one kept from an earlier load is used again without a request;
+    /// kept parts under <paramref name="scope"/> (the cache folder) that are not in <paramref name="parts"/> are
+    /// dropped. The default makes nothing local.
+    /// </summary>
+    /// <exception cref="QueryEngineException">A part is missing (the message says 404), so the manifest is stale.</exception>
+    Task<IReadOnlyDictionary<string, string>> LocalPartsAsync(IReadOnlyList<Uri> parts, Uri scope, CancellationToken ct) =>
+        Task.FromResult<IReadOnlyDictionary<string, string>>(new Dictionary<string, string>());
 }
 
 /// <summary>The query engine is missing or a query failed; the message says why.</summary>

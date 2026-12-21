@@ -28,10 +28,23 @@ internal sealed class FakeHandler : HttpMessageHandler
     }
 }
 
-/// <summary>A query engine that records the SQL it runs and answers from a callback.</summary>
+/// <summary>
+/// A query engine that records the SQL it runs and answers from a callback; <see cref="Local"/>, when set, answers
+/// <see cref="IQueryEngine.LocalPartsAsync"/> (else nothing is local).
+/// </summary>
 internal sealed class FakeEngine(Func<string, IReadOnlyList<Dictionary<string, object?>>>? answer = null) : IQueryEngine
 {
     public List<string> Queries { get; } = [];
+
+    public List<(IReadOnlyList<Uri> Parts, Uri Scope)> LocalRequests { get; } = [];
+
+    public Func<IReadOnlyList<Uri>, IReadOnlyDictionary<string, string>>? Local { get; set; }
+
+    public Task<IReadOnlyDictionary<string, string>> LocalPartsAsync(IReadOnlyList<Uri> parts, Uri scope, CancellationToken ct)
+    {
+        LocalRequests.Add((parts, scope));
+        return Task.FromResult(Local?.Invoke(parts) ?? new Dictionary<string, string>());
+    }
 
     public Task<IReadOnlyList<Dictionary<string, object?>>> QueryAsync(string sql, CancellationToken ct)
     {

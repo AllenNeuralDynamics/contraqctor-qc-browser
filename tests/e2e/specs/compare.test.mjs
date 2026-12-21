@@ -2,7 +2,7 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
-import { launch, openApp, FIXTURES } from '../helpers.mjs';
+import { launch, openApp, appUrl, FIXTURES } from '../helpers.mjs';
 
 const PARSE = 'EventsQc.test_parse_events @ events';
 const CAMERA = 'CameraQc.test_frame_rate @ cameras[*]';
@@ -106,22 +106,42 @@ describe('compare sessions', () => {
 
   it('making another session the reference while the sessions are still being read shows the new order once read', async () => {
     // two sessions read first, so the cache's views and the session search are ready
-    const { page, context, problems } = await openApp(browser, `compare?ref=${A}&s=${B}&${ROOT_R}`, { wait: READY });
-    // then hold the cache's results (DuckDB reads them over HTTP) so adding a third session stays in flight
-    let release, arrived;
-    const held = new Promise(resolve => { release = resolve; });
-    const reached = new Promise(resolve => { arrived = resolve; });
-    await context.route('**/cache/results/*.parquet', async route => { arrived(); await held; await route.continue(); });
+    const context = await browser.newContext({ timezoneId: 'UTC' });
+    // the cache's parts are in memory once loaded, so hold the queries for results instead, once asked to
+    await context.addInitScript(() => {
+      let bridge;
+      Object.defineProperty(window, 'qcDuckDb', {
+        configurable: true,
+        get: () => bridge,
+        set: real => {
+          bridge = { ...real, query: async sql => {
+            if (window.qcHold && /FROM results/.test(sql)) { window.qcArrived(); await window.qcHold; }
+            return real.query(sql);
+          } };
+        },
+      });
+    });
+    const page = await context.newPage();
+    const problems = [];
+    page.on('pageerror', e => problems.push('pageerror: ' + e.message));
+    await page.goto(appUrl() + `compare?ref=${A}&s=${B}&${ROOT_R}`);
+    await page.waitForSelector(READY, { timeout: 90000 });
+    await page.evaluate(() => {
+      window.qcReached = new Promise(resolve => { window.qcArrived = resolve; });
+      window.qcHold = new Promise(resolve => { window.qcRelease = resolve; });
+    });
+    const release = () => page.evaluate(() => window.qcRelease());
+    const reached = page.evaluate(() => window.qcReached);
     await page.fill('#pick-add', 'rig-b');
     await page.waitForSelector('#pick-add-list [role=option]');
     await page.press('#pick-add', 'ArrowDown');
     await page.press('#pick-add', 'Enter');
-    await Promise.race([reached, new Promise((_, reject) => setTimeout(() => reject(new Error('the results were not read over HTTP again')), 30000))]);
+    await Promise.race([reached, new Promise((_, reject) => setTimeout(() => reject(new Error('the results were not queried again')), 30000))]);
     assert.equal(await page.locator('.compare-page .state.loading').count(), 1);
     await page.click(`.compare-list li[data-session="${C}"] .make-ref`);
     await page.waitForFunction(id => decodeURIComponent(location.search).startsWith(`?ref=${id}&`), C);
     assert.equal(await page.locator('.compare-page .state.loading').count(), 1, 'still reading, nothing built from other rows');
-    release();
+    await release();
     await page.waitForSelector(GRID, { timeout: 90000 });
     assert.deepEqual(await heads(page), [C, A, B]);
     assert.equal(await page.locator('#blazor-error-ui').isVisible(), false);

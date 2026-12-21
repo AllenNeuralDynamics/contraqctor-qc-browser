@@ -64,6 +64,44 @@ public class CacheClientTests
     }
 
     [Fact]
+    public async Task LoadAsksTheEngineForLocalPartsAndReadsThemByName()
+    {
+        var (client, _, engine) = Create();
+        engine.Local = parts => parts.Where(p => !p.AbsolutePath.Contains("metrics", StringComparison.Ordinal))
+            .ToDictionary(p => p.AbsoluteUri, p => "qc-parts" + p.AbsolutePath);
+
+        var manifest = await client.LoadAsync();
+
+        var (parts, scope) = Assert.Single(engine.LocalRequests);
+        Assert.Equal(Root + "cache/", scope.AbsoluteUri);
+        Assert.Equal(
+            [Root + "cache/sessions/part-1.parquet", Root + "cache/results/part-1.parquet", Root + "cache/metrics/part-1.parquet"],
+            parts.Select(p => p.AbsoluteUri));
+        var sql = Assert.Single(engine.Queries);
+        Assert.Contains("'qc-parts/qc/cache/sessions/part-1.parquet'", sql);
+        Assert.Contains("'qc-parts/qc/cache/results/part-1.parquet'", sql);
+        // a part the engine could not make local is read over HTTP
+        Assert.Contains("'https://data.example.org/qc/cache/metrics/part-1.parquet'", sql);
+        Assert.Equal(CacheSql.LatestViews(manifest!, new Uri(Root + "cache/"), engine.Local(parts)), sql);
+    }
+
+    [Fact]
+    public async Task APartMissingWhileMakingItLocalReloadsTheManifestOnce()
+    {
+        var failures = 1;
+        var (client, http, engine) = Create();
+        engine.Local = _ => failures-- > 0
+            ? throw new QueryEngineException("HTTP Error: 404 (Not Found) https://data.example.org/qc/cache/results/part-1.parquet")
+            : new Dictionary<string, string>();
+
+        Assert.Empty(await client.SessionsAsync(AnyFilter));
+
+        Assert.Equal(2, http.Requests.Count);
+        Assert.Equal(2, engine.LocalRequests.Count);
+        Assert.Single(engine.Queries, q => q.StartsWith("CREATE OR REPLACE VIEW", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task LoadAppendsTheMissingSlashToTheRoot()
     {
         var http = new FakeHandler().Respond(ManifestUrl, ManifestText);

@@ -66,11 +66,21 @@ public static class CacheSql
     /// whole table.
     /// </remarks>
     /// <param name="cacheRoot">Address of the cache folder (holding <c>manifest.json</c>), ending in <c>/</c>.</param>
+    /// <param name="local">
+    /// The name to read a part by instead of its address (a file the engine holds), keyed by the part's absolute
+    /// address; a part without one is read by its address. Names must sort like the addresses within a table, since
+    /// the views prefer the first part by name.
+    /// </param>
     /// <exception cref="InvalidDataException">A part path is not a relative path inside the cache.</exception>
-    public static string LatestViews(Manifest manifest, Uri cacheRoot)
+    public static string LatestViews(Manifest manifest, Uri cacheRoot, IReadOnlyDictionary<string, string>? local = null)
     {
-        string Parts(string table) => string.Join(", ",
-            manifest.Tables.GetValueOrDefault(table, []).Select(p => Literal(RelativePath.Resolve(cacheRoot, p).AbsoluteUri)));
+        string Read(string part)
+        {
+            var address = RelativePath.Resolve(cacheRoot, part).AbsoluteUri;
+            return Literal(local is not null && local.TryGetValue(address, out var name) ? name : address);
+        }
+
+        string Parts(string table) => string.Join(", ", manifest.Tables.GetValueOrDefault(table, []).Select(Read));
 
         bool Empty(string table) => manifest.Tables.GetValueOrDefault(table, []).Count == 0;
 
@@ -94,6 +104,11 @@ public static class CacheSql
 
         return sql.ToString();
     }
+
+    /// <summary>The absolute addresses of the parts <paramref name="manifest"/> lists (every table), each once.</summary>
+    /// <exception cref="InvalidDataException">A part path is not a relative path inside the cache.</exception>
+    public static IReadOnlyList<Uri> PartAddresses(Manifest manifest, Uri cacheRoot) =>
+        manifest.Tables.Values.SelectMany(parts => parts).Select(p => RelativePath.Resolve(cacheRoot, p)).Distinct().ToList();
 
     /// <summary>
     /// A page of sessions matching <paramref name="filter"/>, newest first, with the columns
