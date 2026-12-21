@@ -57,12 +57,12 @@ def hangs_with_grandchild(session, output):
 
 
 def allocates(session, output):
-    """Starts a grandchild that idles, writes both pids to ``<session>/pids``, then holds 400 MB (touched, so it is
+    """Starts a grandchild that idles, writes both pids to ``<session>/pids``, then holds 1 GiB (touched, so it is
     resident) and hangs."""
     grandchild = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
     with open(f"{session}/pids", "w") as file:
         file.write(f"{os.getpid()} {grandchild.pid}\n")
-    held = b"x" * (400 * 1024 * 1024)
+    held = b"x" * (1024 * 1024 * 1024)
     time.sleep(600)
     return held
 

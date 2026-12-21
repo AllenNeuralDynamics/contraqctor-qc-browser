@@ -562,11 +562,11 @@ def test_one_worker_failure_does_not_stop_others(run, raw, out, monkeypatch, cap
     (raw / "a_2" / "allocate").write_text("")
 
     with caplog.at_level(logging.INFO, logger="qc_runner"):
-        assert run("--workers", "2", "--worker-memory-gb", "0.3") == 0
+        assert run("--workers", "2", "--worker-memory-gb", "0.75") == 0
 
     assert processed_session_ids(out / "cache") == {"s1", "s3"}
     lines = [record.getMessage() for record in caplog.records]
-    assert any(line.startswith("s2 runner-error: stopped at 0.3 GB") for line in lines)
+    assert any(line.startswith("s2 runner-error: stopped at 0.75 GB") for line in lines)
     assert "To run them again: --retry s2" in lines
     assert (out / "a_2" / "results.json").exists()  # the error results, which the next pass replaces
 
