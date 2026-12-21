@@ -327,6 +327,78 @@ def test_queue_a_session_to_run_again(app):
     assert app.service.store.queued("vr-foraging") == {}
 
 
+def _write_back_off(app, session_id, attempts=1):
+    """Records a runner error of ``session_id`` a minute ago: it is in its back-off (15 minutes and more)."""
+    cache = Path(app.platform.cache)
+    cache.mkdir(parents=True, exist_ok=True)
+    recent = (datetime.datetime.now(datetime.UTC) - datetime.timedelta(minutes=1)).isoformat()
+    entry = {"attempts": attempts, "last": recent, "reason": "stopped at 1.25 GB", "flagged": False}
+    (cache / "runner-errors.json").write_text(json.dumps({session_id: entry}), encoding="utf-8")
+    app.data["runner_errors"] = read_runner_errors(app.platform.cache)
+    app.service.snapshots.load(app.platform.id, fresh=True)
+
+
+def _named_retries(command):
+    """The ids a ``qc-runner run`` command names with ``--retry`` (a manual retry: run even if held, record reset)."""
+    if "--retry" not in command:
+        return []
+    start = command.index("--retry") + 1
+    return [arg for arg in command[start:] if not arg.startswith("--")][: len(command) - start]
+
+
+def test_requeue_a_flagged_session_retries_it(tmp_path):
+    app = App(tmp_path)
+    _write_runner_errors(app, {"s-new": (4, True)})
+    response = app.post("/p/vr-foraging/requeue", {"session_id": "s-new"})
+    assert response.headers["location"] == "/p/vr-foraging?note=requeue-retried"
+    run = app.service.store.last_run("vr-foraging")
+    app.service.manager.wait(run.id, 10)
+    # Exactly as its Retry: a retry run of that session, without --back-off (the CLI clears its flag).
+    assert app.service.store.run(run.id).trigger == "retry" and _retried_ids(app) == ["s-new"]
+    assert (
+        "Retried: the session was flagged; it runs now and its flag is cleared."
+        in app.client.get("/p/vr-foraging?note=requeue-retried").text
+    )
+    assert app.service.store.queued("vr-foraging") == {}
+
+
+def test_requeue_a_flagged_session_while_a_pass_goes_runs_it_next_pass(tmp_path):
+    gate = threading.Event()
+    app = App(tmp_path, popen=FakePopen(RUN_OUTPUT, gate=gate))
+    _write_runner_errors(app, {"s-new": (4, True)})
+    assert app.post("/p/vr-foraging/run").status_code == 303
+    response = app.post("/p/vr-foraging/requeue", {"session_id": "s-new"})
+    assert response.headers["location"] == "/p/vr-foraging?note=queued-flagged"
+    assert set(app.service.store.queued("vr-foraging")) == {"s-new"}
+    # The Queue lists it although it is flagged.
+    assert ">s-new</span>" in app.client.get("/p/vr-foraging/backlog?show=queued").text
+    gate.set()
+    app.service.manager.wait(1, 10)
+    _, run = app.run_and_wait()
+    command, _ = app.popen.calls[-1]
+    # The next pass runs with --back-off, which holds flagged sessions back, so it names this one with --retry: run
+    # and reset (flag cleared) like a manual retry.
+    assert "--back-off" in command and _named_retries(command) == ["s-new"]
+    assert run.retry_ids == ["s-new"]
+
+
+def test_requeue_a_session_in_back_off_runs_it_next_pass(tmp_path):
+    app = App(tmp_path)
+    _write_back_off(app, "s-rc", attempts=2)
+    response = app.post("/p/vr-foraging/requeue", {"session_id": "s-rc"})
+    assert response.headers["location"] == "/p/vr-foraging?note=queued-back-off"
+    assert "without waiting for its automatic retry" in app.client.get("/p/vr-foraging?note=queued-back-off").text
+    _, run = app.run_and_wait()
+    command, _ = app.popen.calls[-1]
+    assert "--back-off" in command and _named_retries(command) == ["s-rc"] and run.retry_ids == ["s-rc"]
+    # A session queued by hand that nothing holds back is only in the retry file (the CLI reset s-rc's record).
+    _write_runner_errors(app, {})
+    app.post("/p/vr-foraging/requeue", {"session_id": "s-done"})
+    app.run_and_wait()
+    command, _ = app.popen.calls[-1]
+    assert "--retry" not in command and "--retry-file" in command
+
+
 def test_the_queue_pages(tmp_path):
     rows = [row(f"s{index:03d}", "1.3.2", day(1) + datetime.timedelta(minutes=index)) for index in range(120)]
     app = App(tmp_path, rows=rows, cache=[])
@@ -677,12 +749,13 @@ def test_settings_hide_secrets(tmp_path, monkeypatch):
             f'        <dd class="src"><span class="sr-only">from </span>{source}</dd>'
         )
 
-    assert shown("Teams webhook", "QC_RUNNER_TEAMS_WEBHOOK", "set", ".env") in settings
+    assert shown("Teams webhook", "QC_RUNNER_TEAMS_WEBHOOK", "set", "environment") in settings
+    assert ">.env<" not in settings  # .env and the compose file cannot be told apart
     # The query is not a secret: it is shown, as JSON.
     query = json.dumps(test_platform.query_filter, separators=(",", ":"))
     assert str(escape(query)) in settings
     assert shown("Daily report at", "QC_RUNNER_REPORT_TIME", "08:00[America/Los_Angeles]", "default") in settings
-    assert shown("AWS profile", "AWS_PROFILE", "SyntheticProfile", ".env") in settings
+    assert shown("AWS profile", "AWS_PROFILE", "SyntheticProfile", "environment") in settings
     assert shown("Image", "QC_RUNNER_COMMIT", "abc1234", "image") in settings
     assert "<dt>Pipeline</dt>\n        <dd>vr_foraging</dd>" in settings
     # The variables left unset show the value in effect and where it comes from (never "-").
@@ -791,17 +864,17 @@ def test_workers_rows_from_active_run(tmp_path):
         workers = html[html.index('id="work-h"') : html.index('id="runs-h"')]
         assert workers.count('<div class="row">') == 2  # one row per worker
         assert "1.25 GB each" in workers and "Idle: no pass is going." not in workers
+        # No memory figure: the log only has the peak of the session a worker finished before, not of this one.
+        assert "600 MB" not in workers and 'class="bar"' not in workers
         assert '<span class="mono">s-worker-c</span>' in workers and '<span class="mono">s-worker-b</span>' in workers
         assert "2026-01-03" in workers  # s-worker-c's acquisition day, from the sessions found
-        # The last peak against the memory cap: 600 MB of 1.25 GB.
-        assert '<span style="width:47%"></span>' in workers and "last 600 MB" in workers
         # The hooks app.js fills in while the run goes.
         for hook in ('id="workers-rows"', 'id="progress-bar"', 'id="n-done"', 'id="n-left"', 'id="n-pace"'):
             assert hook in html, hook
         # The API carries everything the table needs (app.js rebuilds the rows from it every few seconds).
         status = app.client.get("/api/p/vr-foraging/status").json()
         running = status["running"]
-        keys = {"slot", "session_id", "seconds", "last_peak_mb", "acquired", "memory_share"}
+        keys = {"slot", "session_id", "seconds", "last_peak_mb", "acquired"}
         assert [set(w) for w in running["workers"]] == [keys] * 2
         assert running["workers"][0]["acquired"] == "2026-01-03" and running["workers"][1]["acquired"] is None
         assert [(w["slot"], w["session_id"], w["last_peak_mb"]) for w in running["workers"]] == [

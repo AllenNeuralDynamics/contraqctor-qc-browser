@@ -32,6 +32,7 @@ import pyarrow.parquet as pq
 from qc_runner.discover import REQUIRED_COLUMNS, TABLE_VERSION_COLUMN
 from qc_runner.lock import LOCK_FILE, store_for
 from qc_runner.platforms import Platform
+from qc_runner.runner_errors import held_back, read_runner_errors
 from qc_runner.service.stats import Snapshots
 from qc_runner.service.store import (
     FAILED,
@@ -458,9 +459,12 @@ class RunManager:
         retry_file: str | None = None,
         session_table: str | None = None,
         trigger: str = SCHEDULED,
+        retry: Sequence[str] = (),
     ) -> list[str]:
         """The ``qc-runner run`` command line of a run. The ids to re-run go in ``retry_file``, never on the command
-        line, which has a length limit (32k characters on Windows). A retry run has no ``--back-off``."""
+        line, which has a length limit (32k characters on Windows). A retry run has no ``--back-off``. ``retry`` are
+        the few queued sessions the back-off would hold (flagged, or waiting for their automatic retry): named with
+        ``--retry``, the pass runs them and resets their record, as a manual retry does."""
         command = [self.python, "-m", "qc_runner.cli", "run", "--pipeline", platform.pipeline]
         table = session_table or platform.session_table
         if table:
@@ -481,6 +485,8 @@ class RunManager:
             command.append("--back-off")
         if retry_file:
             command += ["--retry-file", retry_file]
+        if retry:
+            command += ["--retry", *retry]
         if self.dry_run:
             command.append("--dry-run")
         return command
@@ -599,6 +605,14 @@ class RunManager:
             except OSError:
                 logger.warning("Could not delete %s.", path)
 
+    def _held_queued(self, platform: Platform, trigger: str, ids: Sequence[str]) -> list[str]:
+        """The sessions queued by hand that ``--back-off`` would leave out (flagged, or in back-off): a session
+        queued by hand runs on the next pass, so these are named with ``--retry`` (a manual retry)."""
+        if trigger == RETRY or not ids or not (self.back_off or "--back-off" in platform.run_args):
+            return []
+        held = held_back(read_runner_errors(platform.cache), now())
+        return sorted(set(ids) & held)
+
     def _retry_file(self, run_id: int, ids: Sequence[str]) -> str | None:
         """Writes the ids to re-run, one per line, for ``qc-runner run --retry-file``."""
         if not ids:
@@ -664,7 +678,11 @@ class RunManager:
             log_path.parent.mkdir(parents=True, exist_ok=True)
             table = self._retry_table(platform, run.id, retry_ids) if run.trigger == RETRY else None
             command = self.command(
-                platform, retry_file=self._retry_file(run.id, retry_ids), session_table=table, trigger=run.trigger
+                platform,
+                retry_file=self._retry_file(run.id, retry_ids),
+                session_table=table,
+                trigger=run.trigger,
+                retry=self._held_queued(platform, run.trigger, retry_ids),
             )
             env = self._environment()
             process = self.popen(

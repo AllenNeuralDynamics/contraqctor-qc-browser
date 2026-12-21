@@ -117,13 +117,10 @@ input[type="text"] { font: var(--t-small) var(--sans); color: var(--ink); backgr
 .row > * { min-width: 0; overflow-wrap: anywhere; }
 .attn .row { grid-template-columns: 1.2em 11em 10em 1fr auto; }
 .detail .row { grid-template-columns: 1.2em 11em 6.5em 1fr auto; }
-.work .row { grid-template-columns: 5.5em 11em 6.5em 5.5em 1fr; }
+.work .row { grid-template-columns: 5.5em 11em 6.5em 1fr; }
 .runs .row { grid-template-columns: 3.5em 7.5em 5.5em 5.5em 1fr auto; }
 .queue .row { grid-template-columns: 11em 6.5em 1fr auto; }
 .empty { padding: 10px 4px; color: var(--muted); font-size: var(--t-small); border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); }
-.mem { display: flex; align-items: center; gap: 8px; }
-.mem .bar { flex: 1; max-width: 160px; height: 6px; margin: 0; }
-.mem .bar > span { background: #5b7fa8; }
 .pill { font-size: 12px; padding: 1px 8px; border-radius: 10px; background: var(--hover); color: var(--muted); white-space: nowrap; }
 .pill.run { background: #e7f0ea; color: var(--passed); }
 .pill.fail { background: #f7e5e3; color: var(--failed); }
@@ -160,7 +157,6 @@ dl.kv dd.src { color: var(--faint); font: 12px var(--sans); word-break: normal; 
     header.top { padding: 10px 16px; gap: 8px 18px; }
     main.page { padding: 18px 16px 40px; }
     .row { display: flex; flex-wrap: wrap; gap: 2px 12px; }
-    .row > .mem { flex-basis: 100%; }
     dl.kv { grid-template-columns: 1fr; gap: 2px; }
     dl.kv dd { margin-bottom: 0; }
     dl.kv .src { margin-bottom: 8px; }

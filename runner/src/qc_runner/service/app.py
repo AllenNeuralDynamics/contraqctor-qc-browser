@@ -84,6 +84,10 @@ NOTES = {
     "nothing-to-retry": "The last run left nothing to retry.",
     "not-started": "The run did not start; see Recent runs.",
     "queued": "Queued: the next pass runs it again.",
+    "queued-back-off": "Queued: the next pass runs it again without waiting for its automatic retry; its runner-error "
+    "count starts again from 0.",
+    "queued-flagged": "Queued: the session was flagged; the next pass runs it again and clears its flag.",
+    "requeue-retried": "Retried: the session was flagged; it runs now and its flag is cleared.",
     "no-session": "Give the id of the session to queue.",
     "unknown-session": "No session with that id was found; nothing was queued.",
     "test-sent": "Test message sent.",
@@ -373,18 +377,15 @@ class Service:
 
     def working(self, progress: dict[str, Any] | None, snapshot: Snapshot | None) -> list[dict[str, Any]]:
         """The workers of the going pass (see :meth:`RunManager.progress`), each with its session's acquisition day
-        (``acquired``, local ``YYYY-MM-DD``, or None) and the share of the memory cap its last session peaked at
-        (``memory_share``, 0 to 1, or None)."""
+        (``acquired``, local ``YYYY-MM-DD``, or None)."""
         if progress is None:
             return []
         acquired = _acquired(snapshot)
-        cap_mb = self.manager.worker_memory_gb * 1024 if self.manager.worker_memory_gb else None
         workers = []
         for worker in progress["workers"]:
-            session_id, peak = worker["session_id"], worker["last_peak_mb"]
+            session_id = worker["session_id"]
             day = acquired.get(session_id) if session_id else None
-            share = min(peak / cap_mb, 1.0) if peak is not None and cap_mb else None
-            workers.append({**worker, "acquired": self.clock.date(day) if day else None, "memory_share": share})
+            workers.append({**worker, "acquired": self.clock.date(day) if day else None})
         return workers
 
     def queue(self, platform: Platform, snapshot: Snapshot) -> list[dict[str, Any]]:
@@ -445,10 +446,11 @@ class Service:
 
     def effective_settings(self, platform: Platform, environ: Any = None) -> list[dict[str, str]]:
         """The configuration in effect: each setting's ``label``, its variable (``name``, none for what only the
-        platform registry gives), the value the service uses, and where it comes from (``source``): ``.env`` when the
-        variable is set, else ``platforms.yaml`` (the registry) or ``default``; ``image`` for what the image was built
-        with. The Teams webhook is only said to be set or not; the metadata query is shown as JSON (not a secret),
-        but only here, never in an error."""
+        platform registry gives), the value the service uses, and where it comes from (``source``): ``environment``
+        when the variable is set (from ``.env`` or the compose file: the service cannot tell), else
+        ``platforms.yaml`` (the registry) or ``default``; ``image`` for what the image was built with. The Teams
+        webhook is only said to be set or not; the metadata query is shown as JSON (not a secret), but only here,
+        never in an error."""
         environ = os.environ if environ is None else environ
         config = self.settings.config or Config()
         notifier = self.events.notifier(platform.id)
@@ -457,11 +459,11 @@ class Service:
         query = json.dumps(platform.query_filter, separators=(",", ":")) if platform.query_filter else "-"
 
         def source(name: str, otherwise: str = "default") -> str:
-            return ".env" if (environ.get(name) or "").strip() else otherwise
+            return "environment" if (environ.get(name) or "").strip() else otherwise
 
         viewer_source = "platforms.yaml" if platform.viewer_url else "default"
         rows = [
-            ("Platform registry", PLATFORMS_FILE_ENV, str(self.platforms_path), ".env"),
+            ("Platform registry", PLATFORMS_FILE_ENV, str(self.platforms_path), source(PLATFORMS_FILE_ENV)),
             ("Platform", "", f"{platform.id} ({platform.name})", "platforms.yaml"),
             ("Pipeline", "", platform.pipeline, "platforms.yaml"),
             ("Results to", env.OUTPUT, platform.output, source(env.OUTPUT, "platforms.yaml")),
@@ -807,7 +809,7 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
     ):
         """Queues one session found by the platform's query (QC'd or not) for the next pass."""
         check(request, csrf)
-        service.platform(platform_id)
+        platform = service.platform(platform_id)
         session_id = session_id.strip()
         if not session_id:
             return back(platform_id, "no-session")
@@ -816,8 +818,24 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
             raise HTTPException(503, "The sessions could not be read; try again.")
         if session_id not in {row.session_id for row in snapshot.rows}:
             return back(platform_id, "unknown-session")
+        # Read now, not from the snapshot: a flag or a back-off may be minutes newer.
+        recorded = read_runner_errors(platform.cache)
+        entry = recorded.get(session_id)
+        if entry is not None and entry.flagged:
+            # As its Retry: run it now (which clears the flag); while a pass goes or runs are paused, the next pass
+            # runs it (named with --retry, which clears the flag too).
+            try:
+                run = service.manager.start(platform_id, RETRY, ids=[session_id])
+            except (Busy, Paused):
+                run = None
+            if run is not None and run.status == RUNNING:
+                return back(platform_id, "requeue-retried")
+            service.store.queue(platform_id, [session_id])
+            return back(platform_id, "queued-flagged")
         service.store.queue(platform_id, [session_id])
         logger.info("Queued %s of %s for the next pass.", session_id, platform_id)
+        if entry is not None and entry.held_at(now()):
+            return back(platform_id, "queued-back-off")
         return back(platform_id, "queued")
 
     @app.post("/p/{platform_id}/pause", include_in_schema=False)

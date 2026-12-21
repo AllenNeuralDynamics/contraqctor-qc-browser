@@ -29,7 +29,7 @@
     return Number(value).toLocaleString("en-US");
   }
 
-  // Same formats as views.duration and views.megabytes.
+  // Same format as views.duration.
   function duration(seconds) {
     if (seconds === null || seconds === undefined) return "-";
     var total = Math.max(Math.floor(seconds), 0);
@@ -38,11 +38,6 @@
     var secs = total % 60;
     var two = function (value) { return (value < 10 ? "0" : "") + value; };
     return hours ? hours + "h" + two(minutes) + "m" + two(secs) + "s" : minutes + "m" + two(secs) + "s";
-  }
-
-  function megabytes(value) {
-    if (value === null || value === undefined) return "-";
-    return value < 1024 ? number(value) + " MB" : (value / 1024).toFixed(1) + " GB";
   }
 
   function span(text, className) {
@@ -85,18 +80,6 @@
         row.appendChild(span(""));
         row.appendChild(span(""));
       }
-      var memory = span("", "mem");
-      memory.title = "Peak memory of the last session this worker finished";
-      if (worker.memory_share !== null && worker.memory_share !== undefined) {
-        var bar = span("", "bar");
-        bar.setAttribute("aria-hidden", "true");
-        var fill = span("");
-        fill.style.width = Math.round(100 * worker.memory_share) + "%";
-        bar.appendChild(fill);
-        memory.appendChild(bar);
-      }
-      memory.appendChild(span(worker.last_peak_mb === null ? "" : "last " + megabytes(worker.last_peak_mb), "small muted"));
-      row.appendChild(memory);
       fresh.appendChild(row);
     });
     rows.replaceChildren(fresh);

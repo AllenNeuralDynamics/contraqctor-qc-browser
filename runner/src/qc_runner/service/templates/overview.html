@@ -66,10 +66,11 @@
 <section class="section attn" aria-labelledby="attn-h">
   <div class="section-head">
     <h2 id="attn-h">Needs attention</h2>
+    {% if status.flagged and (running or paused) %}<span class="muted small" id="retry-why">{{ "Retry is off while paused" if paused else "Retry is off until the pass going now ends" }}</span>{% endif %}
     <span class="spacer"></span>
     {% if status.flagged %}
     <form class="inline" method="post" action="{{ links.overview }}/flagged/retry">{{ csrf() }}
-      <button class="btn" type="submit"{% if running or paused %} disabled title="{{ 'Paused' if paused else 'A pass is going' }}"{% endif %}>Retry all flagged</button>
+      <button class="btn" type="submit"{% if running or paused %} disabled aria-describedby="retry-why"{% endif %}>Retry all flagged</button>
     </form>
     {% endif %}
   </div>
@@ -82,7 +83,7 @@
       <span class="muted">{{ clock.date(item.acquired) }}</span>
       <span class="muted">Flagged after {{ item.attempts }} tries · {{ item.reason or "no reason recorded" }}</span>
       <form class="inline" method="post" action="{{ links.overview }}/flagged/{{ item.session_id | urlencode }}/retry">{{ csrf() }}
-        <button class="btn" type="submit" aria-label="Retry {{ item.session_id }}"{% if running or paused %} disabled{% endif %}>Retry</button>
+        <button class="btn" type="submit" aria-label="Retry {{ item.session_id }}"{% if running or paused %} disabled aria-describedby="retry-why"{% endif %}>Retry</button>
       </form>
     </div>
     {% endfor %}
@@ -120,10 +121,6 @@
       {% else %}
       <span class="muted">idle</span><span></span><span></span>
       {% endif %}
-      <span class="mem" title="Peak memory of the last session this worker finished{% if worker_memory_gb %}, against the {{ '%g' | format(worker_memory_gb) }} GB cap{% endif %}">
-        {%- if worker.memory_share is not none %}<span class="bar" aria-hidden="true"><span style="width:{{ '%.0f' | format(worker.memory_share * 100) }}%"></span></span>{% endif -%}
-        <span class="small muted">{% if worker.last_peak_mb is not none %}last {{ megabytes(worker.last_peak_mb) }}{% endif %}</span>
-      </span>
     </div>
     {% endfor %}
   </div>

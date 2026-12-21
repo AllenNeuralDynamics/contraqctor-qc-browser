@@ -292,8 +292,8 @@ def backlog(
 
     That is the sessions of the table with no QC in the cache, plus the ``queued`` ones, leaving out (like
     ``qc-runner run``) the unsupported versions and the sessions under no mount. Each says why it waits: queued for a
-    re-run, a runner error (in the last run, ``failing``, or in back-off), or new. The flagged sessions are not in it:
-    no run takes them on until they are retried by hand.
+    re-run, a runner error (in the last run, ``failing``, or in back-off), or new. The flagged sessions are not in it
+    unless queued by hand: no run takes them on until they are retried by hand (a queued one is, by the next pass).
     """
     queued, failing = set(queued), set(failing) | set(snapshot.runner_errors)
     flagged_ids = set(flagged(snapshot.runner_errors))  # held back by the pass, cached or not
@@ -301,7 +301,8 @@ def backlog(
     pending = [
         row
         for row in rows
-        if (row.session_id not in snapshot.cache or row.session_id in queued) and row.session_id not in flagged_ids
+        if (row.session_id not in snapshot.cache or row.session_id in queued)
+        and (row.session_id not in flagged_ids or row.session_id in queued)
     ]
     if not include_unsupported:
         pending, _ = filter_supported(platform, pending)
