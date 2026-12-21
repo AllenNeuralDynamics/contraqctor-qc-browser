@@ -69,7 +69,7 @@ warning. `--max-runtime <hours>` stops a pass from starting new sessions after t
 processed, compacts and exits.
 
 Sessions acquired with a version the platform's pipeline cannot read are left out. The platform registry
-(`runner/src/qc_runner/platforms.yaml`, or the file named by `--platforms` / `QC_RUNNER_PLATFORMS_FILE`) lists each
+(the file named by `--platforms` / `QC_RUNNER_PLATFORMS_FILE`; none is packaged, see `runner/examples/platforms.vr-foraging.yaml`) lists each
 platform's pipeline, output, mount, metadata `query_filter` (a JSON object passed to the metadata database verbatim;
 `--query` or `QC_RUNNER_QUERY` replaces it), `version_code_name` and `supported_versions` rules. A pass uses the
 platform named by `--platform`, else the one whose `pipeline` is `--pipeline`, else the registry's only platform, with
@@ -94,8 +94,8 @@ cd runner
 uv sync
 uv run pytest
 uv run qc-runner pipelines                    # list the installed pipelines
-uv run qc-runner run --pipeline vr_foraging --session-table <url> --output <s3 url or folder> \
-    --mount s3://aind-open-data/=<local mount> --dry-run --limit 3
+uv run qc-runner run --platforms runner/examples/platforms.vr-foraging.yaml --pipeline vr_foraging \
+    --session-table <url> --output <s3 url or folder> --mount s3://aind-open-data/=<local mount> --dry-run --limit 3
 ```
 
 `.github/workflows/runner.yml` lints and tests it on every change under `runner/`.
@@ -120,9 +120,11 @@ container needs `--device /dev/fuse --cap-add SYS_ADMIN`; `pipelines` needs neit
 ```
 docker run --rm ghcr.io/allenneuraldynamics/contraqctor-qc-runner pipelines
 docker run --rm --device /dev/fuse --cap-add SYS_ADMIN \
+    -v ./platforms.yaml:/config/platforms.yaml:ro -e QC_RUNNER_PLATFORMS_FILE=/config/platforms.yaml \
     -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_DEFAULT_REGION=us-west-2 \
     ghcr.io/allenneuraldynamics/contraqctor-qc-runner                      # one pass with the defaults
 docker run --rm --device /dev/fuse --cap-add SYS_ADMIN -v ~/.aws:/home/qcrunner/.aws:ro -e AWS_PROFILE=<profile> \
+    -v ./platforms.yaml:/config/platforms.yaml:ro -e QC_RUNNER_PLATFORMS_FILE=/config/platforms.yaml \
     ghcr.io/allenneuraldynamics/contraqctor-qc-runner run --dry-run --limit 3
 ```
 
@@ -135,9 +137,10 @@ without signing). They come from the standard AWS variables (`AWS_ACCESS_KEY_ID`
   `s3://aind-scratch-data/vr-foraging/vr-foraging-dataset/session.parquet` (`s3:GetObject` on that key);
 - nothing on `aind-open-data`, which is public and read anonymously;
 - on `aind-scratch-data`: `s3:ListBucket` for the output prefix, `s3:GetBucketLocation`, and `s3:GetObject`,
-  `s3:PutObject` and `s3:DeleteObject` on the objects under the output prefix. `PutObject` and `DeleteObject` also
-  cover the run lock and the probe object in `cache/` (the lock's conditional create is a `PutObject` with
-  `If-None-Match`), and compaction deletes the cache parts it retires.
+  and `s3:PutObject` on the objects under the output prefix. `PutObject` also covers the run lock and the probe
+  file in `cache/` (the lock's conditional create is a `PutObject` with `If-None-Match`). `s3:DeleteObject` is not
+  needed and the runner never relies on it: without it, cache compaction leaves the parts it replaced as unreferenced
+  objects (a warning in the log), and a re-run of a session leaves old artifacts that `results.json` no longer lists.
 
 ```json
 {
@@ -156,7 +159,7 @@ without signing). They come from the standard AWS variables (`AWS_ACCESS_KEY_ID`
     },
     {
       "Effect": "Allow",
-      "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+      "Action": ["s3:GetObject", "s3:PutObject"],
       "Resource": "arn:aws:s3:::aind-scratch-data/vr-foraging/contraqctor-qc/*"
     }
   ]
@@ -210,11 +213,11 @@ origin and carry the page's form token.
 
 ```
 cd runner
-uv run qc-runner-service --dry-run                     # http://127.0.0.1:8080, runs only list what they would do
+uv run qc-runner-service --platforms examples/platforms.vr-foraging.yaml --dry-run                     # http://127.0.0.1:8080, runs only list what they would do
 uv run qc-runner-service --platforms my-platforms.yaml --data-dir ./service-data --port 8080  # one platform in it
 ```
 
-To try it against a local output folder, copy `platforms.yaml`, set `output` to the folder (its cache is
+To try it against a local output folder, copy `runner/examples/platforms.vr-foraging.yaml`, set `output` to the folder (its cache is
 `<output>/cache`) and `mount` to a local folder, and pass the copy with `--platforms`.
 
 In Docker, `serve` mounts `aind-open-data` like `run` does (without credentials: the bucket is public) and starts the
@@ -259,7 +262,7 @@ status page's Settings section shows the values in effect.
 | `QC_RUNNER_BASE_PATH` | empty (served at `/`) | the URL prefix behind a reverse proxy that does not strip it |
 | `QC_RUNNER_WORKER_MEMORY_GB` | `1.25` | per-session memory cap |
 | `QC_RUNNER_MOUNT_MEMORY_MB` | `512` | mount-s3's memory target (at least 512) |
-| `QC_RUNNER_PLATFORMS_FILE` | the packaged `platforms.yaml` | a custom platform registry; it must list one platform |
+| `QC_RUNNER_PLATFORMS_FILE` | (required) | the platform registry file; the service needs one with exactly one platform |
 | `QC_RUNNER_TAG` | required | the image tag compose runs (a full commit sha) |
 | `HOST_AWS_DIR` | required | the host's AWS folder, mounted read-only at the same absolute path |
 | `AWS_PROFILE` | required | the profile of the output credentials (`IAmAnywhere` on the VM) |

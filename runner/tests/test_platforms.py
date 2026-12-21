@@ -307,6 +307,12 @@ def test_run_without_a_platform_needs_the_table_and_output(tmp_path, capsys):
     assert "--output and --session-table required" in capsys.readouterr().err
 
 
+NO_REGISTRY = (
+    "No platform registry: set QC_RUNNER_PLATFORMS_FILE or pass --platforms "
+    "(example: runner/examples/platforms.vr-foraging.yaml)."
+)
+
+
 def test_config_path_without_a_file_or_the_variable_is_an_error_naming_the_variable(monkeypatch):
     monkeypatch.delenv("QC_RUNNER_PLATFORMS_FILE")
     with pytest.raises(ConfigError, match="QC_RUNNER_PLATFORMS_FILE") as raised:
@@ -331,8 +337,18 @@ def test_the_cli_without_a_registry_exits_cleanly(capsys, monkeypatch):
 
     assert main(["run"]) != 0
 
-    err = capsys.readouterr().err
-    assert "QC_RUNNER_PLATFORMS_FILE" in err and "Traceback" not in err
+    assert capsys.readouterr().err.strip() == NO_REGISTRY
+
+
+def test_the_cli_with_a_pipeline_but_no_registry_fails_and_runs_nothing(capsys, monkeypatch, tmp_path):
+    monkeypatch.delenv("QC_RUNNER_PLATFORMS_FILE")
+    from qc_runner.cli import main
+
+    code = main(["run", "--pipeline", "vr_foraging", "--output", str(tmp_path / "out"), "--dry-run"])
+
+    assert code != 0
+    assert capsys.readouterr().err.strip() == NO_REGISTRY
+    assert not (tmp_path / "out").exists()
 
 
 def test_the_service_without_a_registry_exits_cleanly(capsys, tmp_path, monkeypatch):

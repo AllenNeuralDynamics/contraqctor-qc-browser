@@ -291,11 +291,8 @@ def _platform(args: argparse.Namespace) -> Platform | None | int:
     try:
         platforms = load_platforms(args.platforms)
     except ConfigError as error:
-        if args.platforms or args.platform:
-            print(error, file=sys.stderr)
-            return RUNNER_FAILED
-        logger.warning("%s; running every session.", error)
-        return None
+        print(error, file=sys.stderr)
+        return RUNNER_FAILED
     if args.platform:
         if args.platform not in platforms:
             print(f"Unknown platform '{args.platform}'. Configured platforms: {', '.join(platforms)}.", file=sys.stderr)
@@ -425,7 +422,7 @@ def _default_pipeline(args: argparse.Namespace) -> int | None:
     try:
         platforms = load_platforms(args.platforms)
     except ConfigError as error:
-        print(f"--pipeline required: {error}", file=sys.stderr)
+        print(error, file=sys.stderr)
         return RUNNER_FAILED
     if args.platform:
         if args.platform not in platforms:

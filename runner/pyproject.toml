@@ -5,7 +5,7 @@ description = "Runs contraqctor QC pipelines on raw sessions and publishes the r
 license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
-    "contraqctor[cache] @ git+https://github.com/AllenNeuralDynamics/contraqctor@bef36c55e1cb0551d36aa68d8536cdbba396fc59",
+    "contraqctor[cache] @ git+https://github.com/AllenNeuralDynamics/contraqctor@c9af0ff631c5b27cf6376943b5ed1f99a629a3ad",
     "aind-behavior-vr-foraging[data] @ git+https://github.com/AllenNeuralDynamics/Aind.Behavior.VrForaging@0894ea4628d3c6548a305e909cd1f02df2346b63#subdirectory=src/packages/aind_behavior_vr_foraging",
     "universal-pathlib",
     "s3fs",
@@ -31,6 +31,10 @@ dev = [
     "pytest",
     "ruff",
 ]
+
+[tool.uv]
+# The VR Foraging package pins an older contraqctor commit by URL; the runner needs the one that never fails on a refused delete.
+override-dependencies = ["contraqctor[cache] @ git+https://github.com/AllenNeuralDynamics/contraqctor@c9af0ff631c5b27cf6376943b5ed1f99a629a3ad"]
 
 [build-system]
 requires = ["hatchling"]

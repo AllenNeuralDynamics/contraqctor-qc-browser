@@ -207,17 +207,30 @@ class NoDeleteFs(RecordingFs):
         super().__init__()
         self.deletes: list[str] = []
 
-    def _refuse(self, name):
-        def method(*args, **kwargs):
-            self.deletes.append(name)
-            raise PermissionError(f"not authorized to perform: s3:DeleteObject ({name})")
 
-        return method
+def _refuse(name):
+    def method(self, *args, **kwargs):
+        self.deletes.append(name)
+        raise PermissionError(f"not authorized to perform: s3:DeleteObject ({name})")
 
-    def __getattr__(self, name):
-        if name in {"rm", "rm_file", "rmdir", "delete"}:
-            return self._refuse(name)
-        raise AttributeError(name)
+    return method
+
+
+# Set on the class, so they replace what RecordingFs inherits (rm_file included).
+for _name in (
+    "rm_file",
+    "_rm_file",
+    "rm",
+    "_rm",
+    "delete",
+    "rmdir",
+    "_rmdir",
+    "unlink",
+    "_rm_files",
+    "_delete_objects",
+    "expire_cache",
+):
+    setattr(NoDeleteFs, _name, _refuse(_name))
 
 
 def test_probe_and_lock_never_delete_anything():
