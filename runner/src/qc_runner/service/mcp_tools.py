@@ -499,7 +499,7 @@ def get_session(
         "raw_data": row.raw_s3_location if row is not None else None,
         "viewer_url": session_viewer_url(viewer, platform, session_id) if record is not None else None,
         # The runner errors recorded since it was last processed; flagged: never retried automatically.
-        "flagged": error is not None and error.flagged,
+        "flagged": snapshot is not None and session_id in snapshot.flagged,
         "attempts": error.attempts if error is not None else 0,
     }
     if record is None:

@@ -29,7 +29,7 @@ import psutil
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from qc_runner.discover import REQUIRED_COLUMNS
+from qc_runner.discover import REQUIRED_COLUMNS, TABLE_VERSION_COLUMN
 from qc_runner.lock import LOCK_FILE, store_for
 from qc_runner.platforms import Platform
 from qc_runner.service.stats import Snapshots
@@ -59,6 +59,8 @@ REASON_CHARS = 200
 """Most characters of a runner error's text kept as the session's failure reason."""
 TERM_GRACE = 15.0
 """Seconds a run is given to stop after SIGTERM (it kills its sessions and releases the lock) before it is killed."""
+STOP_JOIN = 10.0
+"""Seconds :meth:`RunManager.stop_all` waits for a stopped run's thread to record its end."""
 LAST_STARTED = "pass.last_started"
 """Setting: when the last pass of the platform started (scheduled passes are counted from it)."""
 LAST_CHECKED = "pass.last_checked"
@@ -326,7 +328,10 @@ class RunManager:
         self.lock_check = lock_check
         self._active: dict[str, _Active] = {}
         self._threads: dict[int, threading.Thread] = {}
+        """The thread of each going run (dropped when it ends)."""
         self._lock = threading.Lock()
+        self._stopping = False
+        """Set by :meth:`stop_all`: the service is shutting down, no run starts any more."""
 
     # What is going.
 
@@ -379,9 +384,29 @@ class RunManager:
         return list(run.failing_ids) if run is not None else []
 
     def wait(self, run_id: int, timeout: float | None = None) -> None:
-        thread = self._threads.get(run_id)
+        with self._lock:
+            thread = self._threads.get(run_id)
         if thread is not None:
             thread.join(timeout)
+
+    def stop_all(self, join_timeout: float = STOP_JOIN) -> None:
+        """Stops every going run, for the service's shutdown: no run starts any more, and each run's ``qc-runner run``
+        is sent SIGTERM (on which it kills its sessions' QC processes and releases the S3 run lock), killed if it has
+        not ended after ``TERM_GRACE`` seconds, and its thread waited for (at most ``join_timeout`` seconds), so the
+        run is recorded as ended. Without this a container restart would SIGKILL the pass with the lock held, and the
+        next passes would wait for its heartbeat to go stale (``LOCK_STALE_AFTER``). Within compose's
+        ``stop_grace_period`` (60 s): ``TERM_GRACE`` + ``join_timeout`` when the pass ends on SIGTERM."""
+        with self._lock:
+            self._stopping = True
+            going = [(active, self._threads.get(active.run_id)) for active in self._active.values()]
+        for active, thread in going:
+            if active.process is not None:
+                logger.info("Stopping run %s: the service is shutting down.", active.run_id)
+                self._kill(active.process)
+            if thread is not None:
+                thread.join(join_timeout)
+                if thread.is_alive():
+                    logger.warning("Run %s had not ended %g s after it was stopped.", active.run_id, join_timeout)
 
     # Starting a run.
 
@@ -430,7 +455,7 @@ class RunManager:
         Raises:
             Paused: For any run while the platform is paused (checked again under the lock, so a pause that lands
                 while the run is being started still stops it).
-            Busy: For a manual or retry run while this service runs one for the platform.
+            Busy: For a manual or retry run while this service runs one for the platform, or is shutting down.
             NothingToRetry: For a retry run when the last run left nothing to retry.
         """
         platform = self.platforms[platform_id]
@@ -441,7 +466,7 @@ class RunManager:
         with self._lock:
             if self.store.paused(platform_id) is not None:
                 raise Paused("The platform is paused.")
-            busy = platform_id in self._active
+            busy = platform_id in self._active or self._stopping
             if not busy:
                 slot = _Active(None, LogParser())
                 self._active[platform_id] = slot
@@ -553,20 +578,26 @@ class RunManager:
         return {**env, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
 
     def _retry_table(self, platform: Platform, run_id: int, ids: Iterable[str]) -> str | None:
-        """Writes a session table of just the sessions to retry, so the retry run takes on only those."""
+        """Writes a session table of just the sessions to retry, so the retry run takes on only those.
+
+        Each row keeps its version from the metadata, in the platform's ``version_column`` or, for a platform that
+        has none (its versions come from the metadata database), in ``TABLE_VERSION_COLUMN``, which ``qc-runner run``
+        reads from a ``--session-table`` in that case: without it every session would have no version and be left out
+        as unsupported."""
         snapshot = self.snapshots.load(platform.id)
         wanted = set(ids)
         rows = [row for row in (snapshot.rows if snapshot else []) if row.session_id in wanted]
         if not rows:
             logger.warning("Retry run %d: the sessions to retry are not in the session table snapshot.", run_id)
             return None
+        version_column = platform.version_column or TABLE_VERSION_COLUMN
         records = [
             {
                 "session_id": row.session_id,
                 "raw_s3_location": row.raw_s3_location,
                 "data_contract_version": row.data_contract_version,
                 "date": row.date,
-                **({platform.version_column: row.version} if platform.version_column else {}),
+                version_column: row.version,
             }
             for row in rows
         ]
@@ -607,6 +638,8 @@ class RunManager:
                 env=env,
             )
             active.process = process
+            if self._stopping:  # stop_all() came between the start and the Popen: it did not see this process
+                self._kill(process)
             self.store.update_run(run.id, pid=process.pid)
             last_write = 0.0
             with open(log_path, "w", encoding="utf-8") as log:
@@ -694,9 +727,12 @@ class RunManager:
         )
         if status == FINISHED:
             self.store.set_setting(platform.id, LAST_CHECKED, now().isoformat())
-        if not run.dry_run:
+        if not run.dry_run and status == FINISHED and code == 0:
             # The queued sessions this run gave a QC result (or found unsupported) leave the queue now, so the next
-            # pass does not run them again before a snapshot reload would have dropped them.
+            # pass does not run them again before a snapshot reload would have dropped them. Only after a pass that
+            # ran to its end: a session's result line is logged before its batch is appended to the cache, so in a
+            # pass that failed (a cache write, a lost lock, SIGTERM) it may not be in the cache; it stays queued until
+            # a snapshot shows it there (Service._on_snapshot).
             done = (set(parser.processed_ids) | set(parser.unsupported)) & set(self.store.queued(platform.id))
             if done:
                 self.store.dequeue(platform.id, sorted(done))
@@ -724,6 +760,8 @@ class RunManager:
             code,
             "; nothing was pending, so it is not kept" if dropped and status == FINISHED else "",
         )
+        with self._lock:
+            self._threads.pop(run.id, None)
 
 
 def _found_nothing(parser: LogParser) -> bool:

@@ -24,24 +24,33 @@ when a table has more than ``--compact-parts`` parts.
 
 Before the pass, a probe object is written to and deleted from ``<output>/cache``, and the run lock
 ``<output>/cache/runner.lock`` is taken. If another pass holds the lock (its heartbeat is newer than
-``--lock-stale-after``), the pass does nothing and exits 0; an older lock is taken over. The heartbeat is refreshed
+``--lock-stale-after``), the pass does nothing and exits 0; an older lock is taken over. Under the lock, each raw data
+mount is checked (its folder stat'ed and one entry listed): if one cannot be read, or is empty, the pass logs
+``Raw data mount unavailable: ...``, processes nothing and exits 1, so no session is cached as a QC error for want of
+its data. A session that ends in an error while its mount (or its own folder, other than one that does not exist)
+cannot be read is a runner error that is neither cached nor recorded against the session (no back-off, no flag);
+``MAX_CONSECUTIVE_MOUNT_ERRORS`` of them in a row stop the pass (exit 1). The heartbeat is refreshed
 after each session and each batch, and the lock is released at the end. With ``--max-runtime``, no session is
 started once that many hours have passed; the sessions already running finish, and the pass then appends what it
 processed, compacts and exits. At the end,
 the sessions that timed out or hit runner errors are listed for ``--retry``.
 
 The platform of the pass is the entry of the platform registry (``--platforms``, else ``$QC_RUNNER_PLATFORMS_FILE``,
-else the packaged ``platforms.yaml``) named by ``--platform``, or the one whose pipeline is ``--pipeline``, with the
-deployment values of the environment applied (``QC_RUNNER_OUTPUT``, ``QC_RUNNER_WORKERS``, ``QC_RUNNER_QUERY`` and so
-on, see :mod:`qc_runner.config`). ``--output`` defaults to the platform's. The sessions are found through the
+else the packaged ``platforms.yaml``) named by ``--platform``, or the one whose pipeline is ``--pipeline``, or, with
+neither, the registry's only platform (as the service runs it), with the deployment values of the environment applied
+(``QC_RUNNER_OUTPUT``, ``QC_RUNNER_WORKERS``, ``QC_RUNNER_QUERY`` and so on, see :mod:`qc_runner.config`), exactly as
+the service applies them. ``--pipeline`` defaults to the platform's pipeline, ``--output`` to its output
+(``QC_RUNNER_OUTPUT`` when set) and ``--mount`` to its mount, so a bare ``qc-runner run`` in the service's container
+runs and writes what the service's passes do. The sessions are found through the
 platform's ``query`` hook (the metadata database, filtered by the platform's ``query_filter``, which ``--query`` or
 ``QC_RUNNER_QUERY`` replaces); with ``--session-table`` that table is read instead (the service's retry runs pass
-one). Its ``supported_versions`` rules
-leave out the sessions acquired with a version the pipeline cannot read; ``--include-unsupported`` keeps them. A
-session with no known version is run; when the platform has a ``version_inference``, the QC child first infers its
-version from the session, and if that is unsupported it runs nothing (no results folder, no cache row): the pass
-logs ``unsupported: <session_id> <version>`` and records it in ``<output>/cache/runner-unsupported.json``, whose
-versions later passes apply before leaving out unsupported sessions. A pipeline with no platform runs every session.
+one; for a platform without a ``version_column``, its ``version`` column, when present, gives the versions). Its
+``supported_versions`` rules leave out the sessions acquired with a version the pipeline cannot read;
+``--include-unsupported`` keeps them. A session with no known version is run; when the platform has a
+``version_inference``, the QC child first infers its version from the session, and if that is unsupported it runs
+nothing (no results folder, no cache row): the pass logs ``unsupported: <session_id> <version>`` and records it in
+``<output>/cache/runner-unsupported.json``, whose versions later passes apply before leaving out unsupported sessions.
+A pipeline with no platform runs every session.
 
 Each runner error (memory stops included) is recorded with its time and reason in
 ``<output>/cache/runner-errors.json`` at the end of the pass, with its count of failed attempts. With ``--back-off``
@@ -55,14 +64,16 @@ buttons).
 Exit codes: 0 when the pass ran (even if sessions failed QC or some sessions could not be processed, as long as at
 least one session was processed or none was pending) or another pass holds the lock; 1 for a runner failure (unknown
 pipeline, a failed metadata query, an unreadable session table, cache or unsupported sidecar, an output that cannot
-be written, a cache write that fails, ``MAX_CONSECUTIVE_RUNNER_ERRORS`` runner errors in a row, or runner errors with
-no session processed in the whole pass); 2 when no pipelines are installed.
+be written, a raw data mount that cannot be read, a cache write that fails, ``MAX_CONSECUTIVE_RUNNER_ERRORS`` runner
+errors or ``MAX_CONSECUTIVE_MOUNT_ERRORS`` mount errors in a row, or runner errors with no session processed in the
+whole pass); 2 when no pipelines are installed.
 """
 
 import argparse
 import dataclasses
 import datetime
 import logging
+import os
 import signal
 import sys
 import threading
@@ -77,6 +88,7 @@ from contraqctor.qc.results import append_to_cache, compact_cache, read_manifest
 from qc_runner.child import extra_pipelines
 from qc_runner.config import QUERY, apply_env, load_config, parse_query
 from qc_runner.discover import (
+    TABLE_VERSION_COLUMN,
     SessionRow,
     mounted_sessions,
     pending_sessions,
@@ -90,12 +102,17 @@ from qc_runner.process import GB, WATCHDOG_INTERVAL, Processed, process_session
 from qc_runner.runner_errors import MAX_AUTO_RETRIES, held_back, read_runner_errors, record_runner_errors
 from qc_runner.unsupported import add_unsupported, read_unsupported, with_unsupported
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("qc_runner.cli")
+"""Named, not ``__name__``: the service runs this module as ``python -m qc_runner.cli`` (``__name__`` is then
+``__main__``), and its log parser (:class:`qc_runner.service.runs.LogParser`) reads the ``qc_runner.cli`` lines."""
 
 NO_PIPELINES = 2
 RUNNER_FAILED = 1
 MAX_CONSECUTIVE_RUNNER_ERRORS = 5
 """Runner errors in a row after which the pass stops (with exit code 1)."""
+MAX_CONSECUTIVE_MOUNT_ERRORS = 5
+"""Sessions in a row whose error came with an unreadable raw data mount, after which the pass stops (exit code 1)."""
+MOUNT_UNAVAILABLE = "Raw data mount unavailable"
 _clock = time.monotonic
 
 
@@ -138,7 +155,11 @@ def _parser() -> argparse.ArgumentParser:
     # otherwise be followed by the default --output and argparse would keep the default.
     commands.add_parser("pipelines", help="list the installed QC pipelines", allow_abbrev=False)
     run = commands.add_parser("run", help="run a pipeline's QC on the sessions that have none yet", allow_abbrev=False)
-    run.add_argument("--pipeline", required=True, help="entry point name of the pipeline to run")
+    run.add_argument(
+        "--pipeline",
+        help="entry point name of the pipeline to run (default: the pipeline of --platform, else of the registry's "
+        "only platform)",
+    )
     run.add_argument(
         "--session-table", help="URL or path of a session table (Parquet) to read instead of the platform's query"
     )
@@ -151,7 +172,7 @@ def _parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         metavar="s3://BUCKET/=FOLDER",
-        help="local folder a raw bucket is mounted at; repeatable",
+        help="local folder a raw bucket is mounted at; repeatable (default: the platform's mount)",
     )
     run.add_argument("--limit", type=int, help="process at most this many sessions (newest first)")
     run.add_argument("--retry", nargs="+", action="extend", default=[], metavar="ID", help="session_id to re-run")
@@ -397,8 +418,70 @@ def _read_retry_file(args: argparse.Namespace) -> int | None:
     return None
 
 
+def _default_pipeline(args: argparse.Namespace) -> int | None:
+    """Fills in a missing ``--pipeline`` with the pipeline of ``--platform``, else of the registry's only platform
+    (the one the service runs, so a bare ``qc-runner run`` in its container runs what the service runs); returns an
+    exit code if there is none to take."""
+    if args.pipeline:
+        return None
+    try:
+        platforms = load_platforms(args.platforms)
+    except ConfigError as error:
+        print(f"--pipeline required: {error}", file=sys.stderr)
+        return RUNNER_FAILED
+    if args.platform:
+        if args.platform not in platforms:
+            print(f"Unknown platform '{args.platform}'. Configured platforms: {', '.join(platforms)}.", file=sys.stderr)
+            return RUNNER_FAILED
+        platform = platforms[args.platform]
+    elif len(platforms) == 1:
+        platform = next(iter(platforms.values()))
+        args.platform = platform.id
+    else:
+        print(
+            f"--pipeline or --platform required: the platform registry lists {len(platforms)} platforms "
+            f"({', '.join(platforms)}).",
+            file=sys.stderr,
+        )
+        return RUNNER_FAILED
+    args.pipeline = platform.pipeline
+    return None
+
+
+def _folder_problem(folder: str | os.PathLike) -> str | None:
+    """Why a mounted folder cannot be read (its stat, or the listing of one entry, fails, or it is empty), or None."""
+    try:
+        os.stat(folder)
+        with os.scandir(folder) as entries:
+            if next(entries, None) is None:
+                return "it is empty (nothing mounted there?)"
+    except OSError as error:
+        return f"{type(error).__name__}: {error.strerror or error}"
+    return None
+
+
+def _mounts_unavailable(args: argparse.Namespace) -> int | None:
+    """Checks, before a pass, that every raw data mount can be read; if one cannot, logs why and returns the exit
+    code: the pass processes nothing, so no session is cached as a QC error for want of its data."""
+    for prefix, folder in args.mount:
+        problem = _folder_problem(folder)
+        if problem is not None:
+            logger.error(
+                "%s: %s (the mount of %s) cannot be read: %s. No session is processed.",
+                MOUNT_UNAVAILABLE,
+                folder,
+                prefix,
+                problem,
+            )
+            return RUNNER_FAILED
+    return None
+
+
 def _run(args: argparse.Namespace) -> int:
     failed = _read_retry_file(args)
+    if failed is not None:
+        return failed
+    failed = _default_pipeline(args)
     if failed is not None:
         return failed
     pipeline = _select(args.pipeline)
@@ -409,7 +492,10 @@ def _run(args: argparse.Namespace) -> int:
         return platform
     if platform is not None:
         logger.info("Platform %s (%s).", platform.id, platform.name)
+        # The platform's values with the environment's applied (QC_RUNNER_OUTPUT...), as the service passes them.
         args.output = args.output or platform.output
+        if not args.mount:
+            args.mount = list(platform.mounts.items())
     # A platform finds its sessions through its query (a metadata DB query needs no table); without one, the table
     # is read.
     needed = ("output", "session_table") if platform is None else ("output",)
@@ -422,7 +508,16 @@ def _run(args: argparse.Namespace) -> int:
         if platform is None:
             table = read_session_table(args.session_table)
         elif args.session_table:
-            table = read_session_table(dataclasses.replace(platform, session_table=args.session_table))
+            # A platform found in the metadata database has no version column: a table given to it (the service's
+            # retry tables) carries the metadata versions in TABLE_VERSION_COLUMN, read when the table has it.
+            table = read_session_table(
+                dataclasses.replace(
+                    platform,
+                    session_table=args.session_table,
+                    version_column=platform.version_column or TABLE_VERSION_COLUMN,
+                ),
+                version_required=platform.version_column is not None,
+            )
         else:
             table = platform.read_sessions()
         if platform is not None:
@@ -454,6 +549,10 @@ def _run(args: argparse.Namespace) -> int:
     cancel = threading.Event()
     previous = _on_sigterm(cancel)
     try:
+        # Checked under the lock, so a pass that another one holds off is skipped, not failed.
+        failed = _mounts_unavailable(args)
+        if failed is not None:
+            return failed
         # The pending sessions are read under the lock, after any earlier pass has finished appending.
         selected = _selection(args, table, cache, platform)
         if isinstance(selected, int):
@@ -585,17 +684,25 @@ class _Pass:
         self.processed_ids: list[str] = []
         """The sessions appended to the cache, forgotten from the runner-errors sidecar at the end."""
         self.consecutive_errors = 0
+        self.consecutive_mount_errors = 0
+        """Sessions in a row whose error came with an unreadable raw data mount (see :meth:`_mount_problem`)."""
+        self.mounts = [Path(folder) for _, folder in args.mount]
         self.stopped: str | None = None
         self.batch: list[Processed] = []
         self.found: dict[str, str] = {}
         self.in_batch = 0
 
-    def handle(self, row: SessionRow, future: Future) -> bool:
-        """Takes in a finished session; returns False if the pass must stop now (the run lock was lost)."""
+    def handle(self, row: SessionRow, future: Future, path: Path | None = None) -> bool:
+        """Takes in a finished session (``path`` its raw data folder); returns False if the pass must stop now (the
+        run lock was lost)."""
         self.in_batch += 1
         try:
             processed: Processed = future.result()
         except Exception:
+            problem = self._mount_problem(path)
+            if problem is not None:
+                return self._mount_error(row, problem)
+            self.consecutive_mount_errors = 0
             logger.exception("%s runner-error: could not process the session; left out of the cache.", row.session_id)
             self.errors_found[row.session_id] = "could not process the session"
             return self._runner_error(row)
@@ -612,6 +719,10 @@ class _Pass:
             self.memory_stopped.append(row.session_id)
             return _refresh(self.lock, self.cache)
         self.consecutive_errors = 0
+        status = _status(processed) if processed.results is not None else None
+        if status == "error" and (problem := self._mount_problem(path)) is not None:
+            return self._mount_error(row, problem)
+        self.consecutive_mount_errors = 0
         if processed.unsupported_version is not None:
             self.found[row.session_id] = processed.unsupported_version
             logger.info("unsupported: %s %s %s", row.session_id, processed.unsupported_version, _measures(processed))
@@ -622,6 +733,40 @@ class _Pass:
         self.statuses[status] += 1
         logger.info("%s %s %s %s", row.session_id, status, _summary(processed), _measures(processed))
         self.batch.append(processed)
+        return _refresh(self.lock, self.cache)
+
+    def _mount_problem(self, path: Path | None) -> str | None:
+        """Why the raw data of a session that ended in an error cannot be read from its mount (the mount's folder or
+        the session's own, other than a session folder that does not exist), or None: then the error is the
+        session's."""
+        if path is None:
+            return None
+        root = next((mount for mount in self.mounts if path == mount or mount in path.parents), None)
+        if root is not None and (problem := _folder_problem(root)) is not None:
+            return problem
+        try:
+            with os.scandir(path) as entries:
+                next(entries, None)
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        except OSError as error:
+            return f"{type(error).__name__}: {error.strerror or error}"
+        return None
+
+    def _mount_error(self, row: SessionRow, problem: str) -> bool:
+        """A session whose error came with an unreadable raw data mount: not cached and not recorded against the
+        session (no back-off, no flag), as the next pass with the mount back runs it as usual. After
+        ``MAX_CONSECUTIVE_MOUNT_ERRORS`` in a row the pass stops."""
+        self.runner_errors.append(row.session_id)
+        self.consecutive_mount_errors += 1
+        logger.error("%s runner-error: raw data unreadable (%s); left out of the cache.", row.session_id, problem)
+        if self.consecutive_mount_errors >= MAX_CONSECUTIVE_MOUNT_ERRORS and self.stopped is None:
+            self.stopped = "raw-mount"
+            logger.error(
+                "%s: %d sessions in a row could not read their raw data; stopping the pass.",
+                MOUNT_UNAVAILABLE,
+                self.consecutive_mount_errors,
+            )
         return _refresh(self.lock, self.cache)
 
     def _runner_error(self, row: SessionRow) -> bool:
@@ -679,7 +824,7 @@ def _pass(
     memory_cap = int(args.worker_memory_gb * GB)
     state = _Pass(args, cache, lock)
     queue = deque(enumerate(selected))
-    running: dict[Future, tuple[int, SessionRow]] = {}
+    running: dict[Future, tuple[int, SessionRow, Path]] = {}
     submitted: list[Future] = []
     pool = ThreadPoolExecutor(max_workers=args.workers, thread_name_prefix="qc-session")
     completed = False
@@ -709,7 +854,7 @@ def _pass(
                     memory_cap_bytes=memory_cap,
                     cancel=cancel,
                 )
-                running[future] = (order, row)
+                running[future] = (order, row, path)
                 submitted.append(future)
             if not running:
                 break
@@ -717,8 +862,8 @@ def _pass(
             if cancel.is_set():
                 break
             for future in sorted(done, key=lambda item: running[item][0]):
-                _, row = running.pop(future)
-                if not state.handle(row, future):
+                _, row, path = running.pop(future)
+                if not state.handle(row, future, path):
                     return RUNNER_FAILED
                 if state.in_batch >= args.batch_size and not state.flush():
                     return RUNNER_FAILED
@@ -766,7 +911,7 @@ def _report(state: _Pass) -> int:
         logger.warning("Sessions with runner errors (not cached): %s.", " ".join(runner_errors))
     if timed_out or runner_errors:
         logger.warning("To run them again: --retry %s", " ".join(timed_out + runner_errors))
-    if state.stopped == "runner-errors":
+    if state.stopped in ("runner-errors", "raw-mount"):
         return RUNNER_FAILED
     if set(runner_errors) - set(state.memory_stopped) and not statuses.total() and not unsupported:
         logger.error("No session could be processed in the whole pass; the runner itself is failing.")

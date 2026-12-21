@@ -72,11 +72,18 @@ Sessions acquired with a version the platform's pipeline cannot read are left ou
 (`runner/src/qc_runner/platforms.yaml`, or the file named by `--platforms` / `QC_RUNNER_PLATFORMS_FILE`) lists each
 platform's pipeline, output, mount, metadata `query_filter` (a JSON object passed to the metadata database verbatim;
 `--query` or `QC_RUNNER_QUERY` replaces it), `version_code_name` and `supported_versions` rules. A pass uses the
-platform named by `--platform`, else the one whose `pipeline` is `--pipeline`. Each runner error (a memory stop included) is recorded in
+platform named by `--platform`, else the one whose `pipeline` is `--pipeline`, else the registry's only platform, with
+the environment's values applied exactly as the service applies them: `--pipeline`, `--output` (`QC_RUNNER_OUTPUT`
+when set), `--mount` and `--workers` (`QC_RUNNER_WORKERS`) default to the platform's, so a bare `qc-runner run` runs
+what the service's passes run and writes where they write. Before processing, a pass checks that each raw data mount
+can be read (its folder and one entry); if not, it logs "Raw data mount unavailable", processes nothing and exits 1,
+so no session is cached as a QC error for want of its data. A session whose error comes with an unreadable mount is
+not cached or held back, and 5 of them in a row stop the pass. Each runner error (a memory stop included) is recorded in
 `<output>/cache/runner-errors.json` with its attempts; with `--back-off` a session is retried 15, 30 and 60 minutes after
 its 1st, 2nd and 3rd failure, and flagged after the 4th: never retried automatically again. Only a manual retry (a
-`--retry` id, or a run without `--back-off`) clears the flag and resets its attempts. For VR Foraging, sessions from 1.0 on are read natively, 0.6 sessions through the v1 contract, and the
-sessions before 0.6 (3,553 today) are not run. `--include-unsupported` runs them anyway.
+`--retry` id, or a run without `--back-off`) clears the flag and resets its attempts. For VR Foraging, the registry's
+query (or `QC_RUNNER_QUERY`) finds only the sessions acquired with 1.0 or later, and its `supported_versions` rules
+run those; a session of another version is left out unless `--include-unsupported`.
 
 It is a Python 3.12 project managed with [uv](https://docs.astral.sh/uv/) (`runner/`). QC pipelines are found through
 the `contraqctor.qc_pipelines` entry point group; VrForaging's `aind-behavior-vr-foraging[data]` registers
@@ -100,16 +107,12 @@ Every push to `main` that touches `runner/` publishes `ghcr.io/allenneuraldynami
 run on `main`. Pull requests only build and smoke-check the image, without permission to publish. The image runs
 `tini` as PID 1, so `docker stop` reaches the runner and leftover pipeline processes are reaped. The entrypoint mounts
 the raw bucket as root and then runs everything else as the unprivileged user `qcrunner` (uid/gid 10001; see
-[Deployment](#deployment)). With no arguments, the image runs the VrForaging pass against S3:
+[Deployment](#deployment)). With no arguments, the image runs `run`: one VrForaging pass of the registry's platform,
+whose sessions are found in the metadata database and whose results go to `QC_RUNNER_OUTPUT` when it is set, else to
+the registry's output (`s3://aind-scratch-data/vr-foraging/contraqctor-qc`).
 
-```
-run --pipeline vr_foraging
-    --session-table https://aind-scratch-data.s3.amazonaws.com/vr-foraging/vr-foraging-dataset/session.parquet
-    --output s3://aind-scratch-data/vr-foraging/contraqctor-qc
-    --mount s3://aind-open-data/=/mnt/aind-open-data
-```
-
-For `run`, the entrypoint fills in any of those four options you leave out, and mounts `aind-open-data` read-only at
+For `run`, the entrypoint adds `--mount s3://aind-open-data/=/mnt/aind-open-data` unless a `--mount` is given, and
+mounts `aind-open-data` read-only at
 `/mnt/aind-open-data` with [Mountpoint for Amazon S3](https://github.com/awslabs/mountpoint-s3)
 (`mount-s3 --read-only --no-sign-request`) unless something is already mounted there. Mountpoint needs FUSE, so the
 container needs `--device /dev/fuse --cap-add SYS_ADMIN`; `pipelines` needs neither.
@@ -275,7 +278,10 @@ docker compose -f runner/compose.service.yaml logs -f
 `user_allow_other` in `/etc/fuse.conf`), checks that `qcrunner` can read the mount, and hands the data folder (`/data`)
 to `qcrunner` when it is still owned by root (a volume from an image that ran as root). It then execs the command as
 `qcrunner` (uid/gid 10001) through `setpriv` with no inheritable or bounding capabilities, so uvicorn, the MCP
-endpoint, the scheduler, `qc-runner run` and the QC processes all run unprivileged. On stop, nothing unmounts the
+endpoint, the scheduler, `qc-runner run` and the QC processes all run unprivileged. On `docker stop` (or a restart),
+tini (`-g`) sends SIGTERM to the service and to the pass it runs, and the service stops the pass before it exits
+(SIGTERM, then a kill after 15 s): the pass kills its QC processes and releases the S3 run lock, so the next pass need
+not wait hours for the lock to go stale. That fits in the compose `stop_grace_period` of 60 s. Nothing unmounts the
 bucket: when tini exits after `docker stop`, the kernel kills the rest of the container, mount-s3 included, and drops
 the container's mount namespace with the mount in it. Nothing is mounted on the host, so no stale mount is left, and a
 restarted container mounts afresh. `docker compose -f runner/compose.service.yaml top` shows the processes and their
@@ -313,7 +319,8 @@ claude mcp add --transport http contraqctor-runner https://<vm host>/qc-runner/m
    `QC_RUNNER_INTERVAL_MINUTES=` (no automatic pass while testing), `QC_RUNNER_TEAMS_WEBHOOK=<a test channel's
    webhook>`, and `HOST_AWS_DIR` / `AWS_PROFILE` for credentials that can write that prefix.
 2. `docker compose -f runner/compose.service.yaml up`, then open http://127.0.0.1:8080.
-3. A dry run (lists what a pass would do):
+3. `qc-runner run` takes the pipeline, the output (`QC_RUNNER_OUTPUT`), the query and the mount from the registry
+   and `.env`, as the service's passes do, so no option is needed. A dry run (lists what a pass would do):
    `docker compose -f runner/compose.service.yaml exec -u qcrunner qc-runner-service qc-runner run --platform vr-foraging --dry-run --limit 20`
 4. A real run of 20 sessions, with its log kept:
    `docker compose -f runner/compose.service.yaml exec -u qcrunner qc-runner-service sh -c 'qc-runner run --platform vr-foraging --limit 20 > /data/run-20.log 2>&1'`;

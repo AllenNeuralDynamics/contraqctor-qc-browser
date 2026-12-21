@@ -67,6 +67,10 @@ ENV PATH=/app/.venv/bin:$PATH \
 
 WORKDIR /app
 EXPOSE 8080
-# tini runs as PID 1: it forwards signals (docker stop) and reaps the processes the pipelines leave behind.
-ENTRYPOINT ["tini", "--", "/app/docker-entrypoint.sh"]
-CMD ["run", "--pipeline", "vr_foraging", "--output", "s3://aind-scratch-data/vr-foraging/contraqctor-qc", "--mount", "s3://aind-open-data/=/mnt/aind-open-data"]
+# tini runs as PID 1: it reaps the processes the pipelines leave behind and forwards signals (docker stop) to the
+# whole process group of its child (-g), so a `qc-runner run` the service started gets SIGTERM too and releases the
+# run lock even if the service could not stop it first (the service also stops it on shutdown).
+ENTRYPOINT ["tini", "-g", "--", "/app/docker-entrypoint.sh"]
+# One pass of the registry's platform; its pipeline, output (QC_RUNNER_OUTPUT when set) and mount come from the
+# registry and the environment, as for the service's passes.
+CMD ["run"]

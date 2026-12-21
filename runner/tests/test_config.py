@@ -201,3 +201,15 @@ def test_the_service_refuses_a_registry_of_two_platforms(tmp_path):
     settings = Settings(data_dir=tmp_path / "data", scheduler=False, config=load_config({}), platforms_path=two)
     with pytest.raises(ConfigError, match="QC_RUNNER_PLATFORMS_FILE"):
         Service(settings, notifiers={})
+
+
+def test_env_example_tag_is_a_placeholder_not_a_real_commit():
+    tags = [line for line in ENV_EXAMPLE.read_text(encoding="utf-8").splitlines() if line.startswith("QC_RUNNER_TAG=")]
+    assert tags == ["QC_RUNNER_TAG=<full commit sha>"]  # compose fails loudly until it is set
+
+
+def test_the_image_signals_the_process_group_and_runs_the_registry_platform_by_default():
+    dockerfile = (Path(__file__).parents[1] / "Dockerfile").read_text(encoding="utf-8")
+    assert 'ENTRYPOINT ["tini", "-g", "--", "/app/docker-entrypoint.sh"]' in dockerfile
+    # No --output in the default command: QC_RUNNER_OUTPUT (or the registry's output) decides where results go.
+    assert 'CMD ["run"]' in dockerfile

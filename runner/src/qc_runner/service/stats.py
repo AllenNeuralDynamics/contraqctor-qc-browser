@@ -125,8 +125,13 @@ class Snapshot:
 
     @property
     def flagged(self) -> dict[str, RunnerError]:
-        """The sessions flagged after too many runner errors: never retried automatically."""
-        return flagged(self.runner_errors)
+        """The sessions flagged after too many runner errors: never retried automatically. One in the cache is not:
+        it was QC'd since (its flag is stale until the next pass forgets it in the sidecar)."""
+        return {
+            session_id: entry
+            for session_id, entry in flagged(self.runner_errors).items()
+            if session_id not in self.cache
+        }
 
     def session_versions(self) -> dict[str, str | None]:
         """The version of every session found (an inferred unsupported one where the metadata has none)."""
@@ -293,7 +298,7 @@ def backlog(
     no run takes them on until they are retried by hand.
     """
     queued, failing = set(queued), set(failing) | set(snapshot.runner_errors)
-    flagged_ids = set(snapshot.flagged)
+    flagged_ids = set(flagged(snapshot.runner_errors))  # held back by the pass, cached or not
     rows = _newest_per_session(snapshot.rows)
     pending = [
         row

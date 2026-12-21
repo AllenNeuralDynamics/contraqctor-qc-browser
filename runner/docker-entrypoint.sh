@@ -1,12 +1,13 @@
 #!/bin/bash
 # Entrypoint of the QC runner image: `docker run <image> <qc-runner arguments>`.
 #
-# For `run`, it fills in the default --pipeline, --output and --mount that are not given (so
-# `docker run <image> run --dry-run --limit 3` works; the sessions are found in the metadata database through the
+# For `run`, it fills in the default --mount when none is given (so `docker run <image> run --dry-run --limit 3`
+# works; `qc-runner run` takes the pipeline and the output from the registry's platform with the environment applied,
+# QC_RUNNER_OUTPUT included, as the service does; the sessions are found in the metadata database through the
 # platform's query, or read from a --session-table when one is given), and mounts s3://aind-open-data read-only at
 # /mnt/aind-open-data with Mountpoint, unless something is already mounted there (for example a bind mount of a
 # host-side mount). `run --help`/`-h` and other subcommands (`pipelines`) run as given, without a mount. qc-runner
-# rejects abbreviated options, so an option given as `--out` cannot be followed by the default `--output` here.
+# rejects abbreviated options, so an option given as `--mou` cannot be followed by the default `--mount` here.
 #
 # `serve <qc-runner-service arguments>` mounts the bucket the same way and starts the runner service, whose runs
 # are `qc-runner run` subprocesses that read the sessions through that mount.
@@ -156,8 +157,6 @@ run_args() {
         done
         return 1
     }
-    has --pipeline || args+=(--pipeline vr_foraging)
-    has --output || args+=(--output s3://aind-scratch-data/vr-foraging/contraqctor-qc)
     has --mount || args+=(--mount "s3://aind-open-data/=$MOUNT_POINT")
 }
 

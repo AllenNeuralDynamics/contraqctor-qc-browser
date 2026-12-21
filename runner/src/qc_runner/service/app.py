@@ -6,6 +6,7 @@ There is no login: it is for the internal network only. Every POST checks that i
 carries the form token of the page.
 """
 
+import asyncio
 import datetime
 import hmac
 import json
@@ -481,6 +482,9 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
                 yield
         finally:
             service.scheduler.stop()
+            # A going pass is stopped (SIGTERM: it kills its sessions and releases the S3 run lock) before the
+            # service exits; otherwise the container's end would SIGKILL it with the lock held for hours.
+            await asyncio.to_thread(service.manager.stop_all)
 
     base = settings.base_path
     # ``root`` carries the lifespan, the host guard and the redirects outside the prefix; ``app`` holds every route

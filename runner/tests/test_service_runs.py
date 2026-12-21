@@ -157,8 +157,9 @@ def test_retry_runs_only_the_failing_sessions(tmp_path):
     assert open(ids).read().split() == ["s3", "s4"]
     written = pq.read_table(table).to_pylist()
     assert sorted(item["session_id"] for item in written) == ["s3", "s4"]
-    # The platform finds its sessions in the metadata DB (no version column): the retry run infers unknown versions.
-    assert "dataset_version" not in written[0]
+    # The platform finds its sessions in the metadata DB (no version column): the table carries the metadata versions
+    # in its "version" column, which qc-runner run reads (else every session would be left out as unsupported).
+    assert {item["session_id"]: item["version"] for item in written} == {"s3": "1.3.2", "s4": "1.2.0"}
     assert run.trigger == RETRY and run.failing_ids == []
     assert harness.manager.retry_ids("vr-foraging") == []
 

@@ -85,13 +85,26 @@ def test_cli_run_no_pipelines_installed_returns_2(fake_registry, capsys):
     assert "no pipelines" in capsys.readouterr().err.lower()
 
 
-def test_cli_run_requires_pipeline(fake_registry):
+def test_cli_run_without_pipeline_takes_the_registry_platform_pipeline(fake_registry, capsys):
     fake_registry({"fake": fake_run_qc})
 
-    with pytest.raises(SystemExit) as exc:
-        main(["run"])
+    # The packaged registry's only platform runs vr_foraging, which is not installed here.
+    assert main(["run"]) == 1
+    assert "Unknown pipeline 'vr_foraging'" in capsys.readouterr().err
 
-    assert exc.value.code != 0
+
+def test_cli_run_without_pipeline_or_platform_on_a_registry_of_several_fails(fake_registry, tmp_path, capsys):
+    fake_registry({"fake": fake_run_qc})
+    config = tmp_path / "platforms.yaml"
+    config.write_text(
+        "platforms:\n"
+        "  - {id: one, name: One, pipeline: fake, output: o}\n"
+        "  - {id: two, name: Two, pipeline: fake, output: o}\n",
+        encoding="utf-8",
+    )
+
+    assert main(["run", "--platforms", str(config)]) == 1
+    assert "--pipeline or --platform required" in capsys.readouterr().err
 
 
 class BrokenEntryPoint(FakeEntryPoint):

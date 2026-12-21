@@ -122,13 +122,14 @@ def test_an_unreadable_mount_stops_before_the_service_starts(entrypoint):
     assert "service:" not in result.stdout
 
 
-def test_run_fills_in_the_defaults_and_drops_to_qcrunner(entrypoint):
+def test_run_fills_in_the_mount_and_drops_to_qcrunner(entrypoint):
     result = entrypoint.run("run", "--dry-run")
     assert result.returncode == 0, result.stderr
     mount = f"{entrypoint.path(entrypoint.dir)}/mnt"
+    # No --pipeline or --output: qc-runner takes them from the registry's platform with QC_RUNNER_OUTPUT applied, as
+    # the service does, so a bare run never writes to the registry's output when the environment says otherwise.
     assert result.stdout.strip() == (
-        "cli: run --dry-run --pipeline vr_foraging --output s3://aind-scratch-data/vr-foraging/contraqctor-qc "
-        f"--mount s3://aind-open-data/={mount} HOME=/home/qcrunner USER=qcrunner"
+        f"cli: run --dry-run --mount s3://aind-open-data/={mount} HOME=/home/qcrunner USER=qcrunner"
     )
     assert len(entrypoint.calls("mount-s3")) == 1
     assert entrypoint.calls("setpriv")[-1].startswith(DROP)

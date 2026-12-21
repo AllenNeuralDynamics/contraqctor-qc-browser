@@ -1,6 +1,6 @@
 # The platform registry: what is tied to code (pipeline, contract, version rules, how sessions are found).
-# `qc-runner run` picks the platform whose `pipeline` is the `--pipeline` it is given (or the one named by
-# `--platform`) and leaves out the sessions whose version is not supported. `qc-runner-service` runs the registry's
+# `qc-runner run` picks the platform named by `--platform`, else the one whose `pipeline` is the `--pipeline` it is
+# given, else the registry's only one, and leaves out the sessions whose version is not supported. `qc-runner-service` runs the registry's
 # single platform: a registry the service reads must list exactly one. The deployment values (QC_RUNNER_OUTPUT,
 # QC_RUNNER_WORKERS, QC_RUNNER_QUERY, QC_RUNNER_VIEWER_URL, QC_RUNNER_TEAMS_WEBHOOK) come from the environment (see
 # runner/.env.example) and override the values here. Point QC_RUNNER_PLATFORMS_FILE (or --platforms) at a copy of this

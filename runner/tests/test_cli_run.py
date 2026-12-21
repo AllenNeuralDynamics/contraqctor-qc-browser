@@ -1040,3 +1040,129 @@ def test_five_broken_newest_sessions_do_not_block_the_older_ones(run, table, raw
     assert run("--back-off", "--workers", "1") == 0
     assert started == ["s2", "s1"]  # the next pass moves past them to the older sessions
     assert processed_session_ids(out / "cache") == {"s1", "s2"}
+
+
+# Final fix wave: retry tables of a platform without a version column, a bare run in the service's container, and the
+# raw data mount's health.
+
+
+def _versioned_table(path: Path, rows: list[tuple[str, str | None]], column: str | None = "version") -> Path:
+    """A session table of ``(session_id, version)`` rows (``sN`` at ``a_N``), with the versions in ``column``."""
+    records = []
+    for session_id, version in rows:
+        record = {
+            "session_id": session_id,
+            "raw_s3_location": f"s3://aind-open-data/a_{session_id[1:]}",
+            "data_contract_version": "1",
+            "date": datetime.datetime(2026, 1, int(session_id[1:]), tzinfo=UTC),
+        }
+        if column is not None:
+            record[column] = version
+        records.append(record)
+    pq.write_table(pa.Table.from_pylist(records), path)
+    return path
+
+
+def _registry(path: Path, body: str) -> Path:
+    path.write_text(
+        "platforms:\n  - id: p\n    name: P\n    pipeline: writes\n" + body + "    supported_versions:\n"
+        "      - {versions: '>=1.0', label: 'Yes', supported: true}\n"
+        "      - {versions: '<1.0', label: 'No', supported: false}\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_a_retry_table_for_a_platform_without_a_version_column_runs_its_sessions(tmp_path, raw, out):
+    # Found in the metadata database: no version_column, no version_inference (as vr-foraging).
+    config = _registry(tmp_path / "registry.yaml", "    output: o\n    query: qc_runner.discover:query_metadata_db\n")
+    table = _versioned_table(tmp_path / "retry.parquet", [("s1", "1.3.0"), ("s2", "1.0.0"), ("s3", "0.5.0")])
+    base = ["run", "--platforms", str(config), "--platform", "p", "--output", str(out)]
+    mount = ["--mount", f"s3://aind-open-data/={raw}"]
+    assert main([*base, *mount, "--session-table", str(table), "--retry", "s1", "s2"]) == 0
+    assert processed_session_ids(out / "cache") == {"s1", "s2"}  # s3's version is unsupported
+
+    # A table with no version column at all is read too (its sessions have no version, so none is supported here).
+    bare = _versioned_table(tmp_path / "bare.parquet", [("s3", None)], column=None)
+    assert main([*base, *mount, "--session-table", str(bare), "--dry-run"]) == 0
+
+
+def test_a_bare_run_takes_the_pipeline_output_and_mount_from_the_registry_and_the_environment(
+    tmp_path, raw, monkeypatch, capsys
+):
+    table = _versioned_table(tmp_path / "s.parquet", [("s1", "1.1.0"), ("s2", "1.2.0")], column="dataset_version")
+    registry_out, env_out = tmp_path / "registry-out", tmp_path / "env-out"
+    config = _registry(
+        tmp_path / "registry.yaml",
+        f"    output: {registry_out.as_posix()}\n    session_table: {table.as_posix()}\n"
+        f"    version_column: dataset_version\n    mount: s3://aind-open-data/={raw.as_posix()}\n",
+    )
+    monkeypatch.setenv("QC_RUNNER_PLATFORMS_FILE", str(config))
+    monkeypatch.setenv("QC_RUNNER_OUTPUT", str(env_out))
+
+    assert main(["run", "--platform", "p", "--dry-run"]) == 0  # the command the container test ran
+    assert "2 sessions pending; listing 2." in capsys.readouterr().out
+    assert main(["run"]) == 0
+    assert processed_session_ids(env_out / "cache") == {"s1", "s2"}
+    assert not registry_out.exists()  # never the registry's output when QC_RUNNER_OUTPUT says otherwise
+
+
+@pytest.mark.parametrize("state", ["missing", "empty"])
+def test_an_unreadable_raw_mount_fails_the_pass_before_any_session(table, out, tmp_path, monkeypatch, caplog, state):
+    mount = tmp_path / "mnt"
+    if state == "empty":
+        mount.mkdir()
+    started = []
+    monkeypatch.setattr(cli, "process_session", lambda row, **kwargs: started.append(row.session_id))
+    args = ["run", "--pipeline", "writes", "--session-table", str(table), "--output", str(out)]
+    with caplog.at_level(logging.INFO, logger="qc_runner"):
+        assert main([*args, "--mount", f"s3://aind-open-data/={mount}"]) == 1
+    assert started == []
+    assert "Raw data mount unavailable" in caplog.text and "No session is processed" in caplog.text
+    assert not (out / "cache" / LOCK_FILE).exists()  # the lock is released
+    assert not list((out / "cache").glob("*.parquet"))  # nothing cached
+
+
+def test_sessions_failing_with_an_unreadable_mount_are_not_cached_and_stop_the_pass(
+    table, raw, out, monkeypatch, caplog
+):
+    from qc_runner.runner_errors import read_runner_errors
+
+    rows = [(f"s{day}", None) for day in range(1, 8)]
+    _versioned_table(table, rows, column=None)
+    for day in range(1, 8):
+        (raw / f"a_{day}").mkdir(parents=True, exist_ok=True)
+    dead = []
+    real_problem = cli._folder_problem
+    monkeypatch.setattr(
+        cli,
+        "_folder_problem",
+        lambda folder: "OSError: Transport endpoint is not connected" if dead else real_problem(folder),
+    )
+    started = []
+
+    def mount_dies(row, **kwargs):
+        started.append(row.session_id)
+        dead.append(True)
+        raise OSError("Input/output error")
+
+    monkeypatch.setattr(cli, "process_session", mount_dies)
+    args = ["run", "--pipeline", "writes", "--session-table", str(table), "--output", str(out), "--workers", "1"]
+    with caplog.at_level(logging.INFO, logger="qc_runner"):
+        assert main([*args, "--mount", f"s3://aind-open-data/={raw}", "--back-off"]) == 1
+    assert len(started) == cli.MAX_CONSECUTIVE_MOUNT_ERRORS  # the pass stopped
+    assert "raw data unreadable" in caplog.text and "Raw data mount unavailable" in caplog.text
+    assert read_runner_errors(str(out / "cache")) == {}  # not held back or flagged: the next pass runs them
+    assert not list((out / "cache").glob("*.parquet"))  # not cached as QC errors
+
+
+def test_a_qc_error_with_a_readable_mount_is_still_cached(run, out, monkeypatch):
+    real = cli.process_session
+
+    def errors(row, **kwargs):
+        return real(row, **{**kwargs, "pipeline": "raises"})
+
+    monkeypatch.setenv(child.EXTRA_PIPELINES_ENV, "writes=fake_pipelines:writes_results,raises=fake_pipelines:raises")
+    monkeypatch.setattr(cli, "process_session", errors)
+    assert run("--limit", "1") == 0
+    assert processed_session_ids(out / "cache") == {"s3"}

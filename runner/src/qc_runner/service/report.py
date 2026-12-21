@@ -107,6 +107,9 @@ class DailyReport:
     platform_name: str = ""
     flagged_ids: list[str] = field(default_factory=list)
     """Every session flagged after too many runner errors (never retried automatically) when the report was made."""
+    newly_flagged_ids: list[str] | None = None
+    """The flagged sessions whose last failure is in the period (at or after ``since``): only these can be new. None
+    (a report stored before it was kept) counts every flagged session."""
 
     def as_json(self) -> dict[str, Any]:
         return {
@@ -120,6 +123,7 @@ class DailyReport:
             "failed_ids": list(self.failed_ids),
             "runner_error_ids": list(self.runner_error_ids),
             "flagged_ids": list(self.flagged_ids),
+            "newly_flagged_ids": list(self.newly_flagged_ids) if self.newly_flagged_ids is not None else None,
             "missing": [item.as_json() for item in self.missing],
             "backlog": self.backlog,
             "backlog_change": self.backlog_change,
@@ -142,6 +146,7 @@ class DailyReport:
             failed_ids=list(data["failed_ids"]),
             runner_error_ids=list(data["runner_error_ids"]),
             flagged_ids=list(data.get("flagged_ids", [])),
+            newly_flagged_ids=list(data["newly_flagged_ids"]) if data.get("newly_flagged_ids") is not None else None,
             missing=[Missing.from_json(item) for item in data["missing"]],
             backlog=data["backlog"],
             backlog_change=data["backlog_change"],
@@ -242,6 +247,12 @@ def build_report(
             if reason.startswith("runner error") and not done_since and session_id not in snapshot.runner_errors:
                 runner_errors[session_id] = None
     flagged_ids = sorted(snapshot.flagged)
+    # A session flagged before the period (before the notifications were turned on, say) is listed, but is not new.
+    newly_flagged = [
+        session_id
+        for session_id in flagged_ids
+        if (last := snapshot.flagged[session_id].last) is not None and _aware(last) >= since
+    ]
 
     paused_since = store.paused(platform.id)
     missing = missing_sessions(platform, snapshot, store, now)
@@ -264,6 +275,7 @@ def build_report(
         failed_ids=failed,
         runner_error_ids=list(runner_errors),
         flagged_ids=flagged_ids,
+        newly_flagged_ids=newly_flagged,
         missing=missing,
         backlog=waiting,
         backlog_change=waiting - previous.backlog if previous is not None else None,
@@ -275,16 +287,18 @@ def build_report(
 
 
 def new_problems(report: DailyReport, previous: DailyReport | None) -> list[str]:
-    """The sessions that make the report worth sending: those that failed QC in its period, or are flagged after too
-    many runner errors, that the ``previous`` (last sent) report did not already list as such. A session that keeps
-    failing, or stays flagged, is in every card that is sent but never causes a send on its own. One still in its
+    """The sessions that make the report worth sending: those that failed QC in its period, or were flagged after too
+    many runner errors in its period (their last failure at or after its ``since``), that the ``previous`` (last sent)
+    report did not already list as such. A session that keeps failing, or stays flagged, is in every card that is sent
+    but never causes a send on its own. One still in its
     runner-error back-off never causes a send either: it is not among the runner errors or the flagged sessions of
     the card, but once it is over a day old it is among the missing sessions, labelled with its runner error
     (``runner error: <text>``, see :func:`missing_sessions`)."""
     told_failed = set(previous.failed_ids) if previous is not None else set()
     told_flagged = set(previous.flagged_ids) if previous is not None else set()
     fresh = [session_id for session_id in report.failed_ids if session_id not in told_failed]
-    fresh += [session_id for session_id in report.flagged_ids if session_id not in told_flagged]
+    flagged = report.newly_flagged_ids if report.newly_flagged_ids is not None else report.flagged_ids
+    fresh += [session_id for session_id in flagged if session_id not in told_flagged]
     return list(dict.fromkeys(fresh))
 
 

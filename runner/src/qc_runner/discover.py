@@ -41,6 +41,9 @@ METADATA_DB_PROJECTION = {
 }
 
 REQUIRED_COLUMNS = ("session_id", "raw_s3_location", "data_contract_version", "date")
+TABLE_VERSION_COLUMN = "version"
+"""The version column of a session table given to a platform that has no ``version_column`` of its own (it finds its
+sessions in the metadata database): the service's retry tables carry each session's metadata version in it."""
 
 
 @dataclass(frozen=True)
@@ -156,12 +159,14 @@ def _row(record: dict[str, Any], version_column: str | None = None) -> SessionRo
     )
 
 
-def read_session_table(source: "Platform | str", version_column: str | None = None) -> list[SessionRow]:
+def read_session_table(
+    source: "Platform | str", version_column: str | None = None, *, version_required: bool = True
+) -> list[SessionRow]:
     """Reads a session table from an ``https://`` or ``s3://`` URL or a local path.
 
     ``source`` is the URL, or a platform, whose ``session_table`` and ``version_column`` are then used (the
-    ``query(platform)`` hook signature). With ``version_column``, that column is read too (it is then required) and
-    kept as each row's ``version``.
+    ``query(platform)`` hook signature). With ``version_column``, that column is read too and kept as each row's
+    ``version``; it is required unless ``version_required`` is False (a table without it then has no versions).
 
     Rows without a ``session_id`` or a ``raw_s3_location`` are dropped, each logged at INFO with its reason and their
     count in one WARNING. Of rows sharing a ``session_id``, only the one with the newest ``date`` is kept.
@@ -179,6 +184,8 @@ def read_session_table(source: "Platform | str", version_column: str | None = No
         data = _as_path(url).read_bytes()
         parquet = pq.ParquetFile(pa.BufferReader(data))
         columns = list(REQUIRED_COLUMNS)
+        if version_column and not version_required and version_column not in parquet.schema_arrow.names:
+            version_column = None
         if version_column and version_column not in columns:
             columns.append(version_column)
         missing = [name for name in columns if name not in parquet.schema_arrow.names]
