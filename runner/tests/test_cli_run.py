@@ -14,6 +14,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from contraqctor.qc.results import RESULTS_FOLDER, read_manifest
+from service_fakes import assert_lock_released
 
 from qc_runner import child, cli
 from qc_runner.cli import main
@@ -270,8 +271,13 @@ def test_every_session_raising_exits_nonzero_without_writing_the_cache(run, out,
 
     assert run() != 0
 
-    # No part or manifest; the probe and the lock are gone. Only the runner errors are recorded (for the back-off).
-    assert [path.name for path in (out / "cache").iterdir()] == ["runner-errors.json"]
+    # No part or manifest; only the probe, the released lock and the runner errors (for the back-off) are there.
+    assert sorted(path.name for path in (out / "cache").iterdir()) == [
+        ".runner-probe",
+        "runner-errors.json",
+        "runner.lock",
+    ]
+    assert_lock_released(out / "cache")
 
 
 def test_nothing_pending_exits_zero(run, out):
@@ -335,7 +341,7 @@ def test_a_stale_lock_is_taken_over_and_released(run, out):
     assert run("--lock-stale-after", "1") == 0
 
     assert processed_session_ids(out / "cache") == {"s1", "s2", "s3"}
-    assert not (out / "cache" / LOCK_FILE).exists()
+    assert_lock_released(out / "cache")
 
 
 def test_the_lock_is_released_after_an_exception(run, out, monkeypatch):
@@ -347,7 +353,7 @@ def test_the_lock_is_released_after_an_exception(run, out, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         run()
 
-    assert not (out / "cache" / LOCK_FILE).exists()
+    assert_lock_released(out / "cache")
 
 
 def test_the_heartbeat_is_refreshed_after_each_batch(run, out, monkeypatch):
@@ -381,7 +387,7 @@ def test_max_runtime_starts_no_new_session_then_appends_and_exits(run, out, monk
 
     assert processed_session_ids(out / "cache") == {"s3", "s2"}
     assert any("--max-runtime" in record.getMessage() for record in caplog.records)
-    assert not (out / "cache" / LOCK_FILE).exists()
+    assert_lock_released(out / "cache")
 
 
 def test_an_output_that_cannot_be_written_exits_nonzero_before_any_session(run, out, monkeypatch, capsys):
@@ -415,7 +421,7 @@ def test_runner_errors_in_a_row_stop_the_pass_after_appending_what_succeeded(run
 
     assert attempted == ["s3", "s2", "s1"]
     assert processed_session_ids(out / "cache") == {"s3"}
-    assert not (out / "cache" / LOCK_FILE).exists()
+    assert_lock_released(out / "cache")
 
 
 def test_a_success_resets_the_runner_error_count(run, out, monkeypatch):
@@ -662,7 +668,7 @@ def test_an_interrupt_kills_the_running_sessions_before_the_lock_is_released(run
 
     assert time.monotonic() - start < 30
     assert lock_seen == [set()]  # no session process was left when the lock was released
-    assert not (out / "cache" / LOCK_FILE).exists()
+    assert_lock_released(out / "cache")
     assert not (out / "cache" / "manifest.json").exists()
 
 
@@ -728,7 +734,7 @@ def test_sigterm_stops_the_pass_and_kills_the_running_sessions(run, out, hanging
     assert time.monotonic() - start < 30
     assert _descendants() - hanging == set()
     assert not (out / "cache" / "manifest.json").exists()
-    assert not (out / "cache" / LOCK_FILE).exists()
+    assert_lock_released(out / "cache")
     assert "SIGTERM" in caplog.text
     assert not isinstance(signal.getsignal(signal.SIGTERM), cli._OnSigterm)  # restored
 
@@ -1119,7 +1125,7 @@ def test_an_unreadable_raw_mount_fails_the_pass_before_any_session(table, out, t
         assert main([*args, "--mount", f"s3://aind-open-data/={mount}"]) == 1
     assert started == []
     assert "Raw data mount unavailable" in caplog.text and "No session is processed" in caplog.text
-    assert not (out / "cache" / LOCK_FILE).exists()  # the lock is released
+    assert_lock_released(out / "cache")  # the lock is released
     assert not list((out / "cache").glob("*.parquet"))  # nothing cached
 
 

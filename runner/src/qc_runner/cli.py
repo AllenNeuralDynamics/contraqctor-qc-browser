@@ -22,10 +22,10 @@ If a cache append fails the pass stops, and the sessions of that batch (whose re
 are not in the cache, so the next pass runs them again. After each append, and at the end, the cache is compacted
 when a table has more than ``--compact-parts`` parts.
 
-Before the pass, a probe object is written to and deleted from ``<output>/cache``, and the run lock
-``<output>/cache/runner.lock`` is taken. If another pass holds the lock (its heartbeat is newer than
-``--lock-stale-after``), the pass does nothing and exits 0; an older lock is taken over. Under the lock, each raw data
-mount is checked (its folder stat'ed and one entry listed): if one cannot be read, or is empty, the pass logs
+there), and the run lock ``<output>/cache/runner.lock`` is taken (released by marking it, not by deleting it).
+If another pass holds the lock (its heartbeat is newer than ``--lock-stale-after``), the pass does nothing and
+exits 0; an older lock is taken over. Under the lock, each
+raw data mount is checked (its folder stat'ed and one entry listed): if one cannot be read, or is empty, the pass logs
 ``Raw data mount unavailable: ...``, processes nothing and exits 1, so no session is cached as a QC error for want of
 its data. A session that ends in an error while its mount (or its own folder, other than one that does not exist)
 cannot be read is a runner error that is neither cached nor recorded against the session (no back-off, no flag);

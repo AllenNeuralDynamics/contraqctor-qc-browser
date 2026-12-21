@@ -90,8 +90,10 @@ def lock_holder(platform: Platform, stale_after: datetime.timedelta = LOCK_STALE
         return None
     try:
         content = json.loads(data)
+        if content.get("released"):
+            return None
         heartbeat = datetime.datetime.fromisoformat(content["heartbeat"])
-    except (ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, AttributeError):
         return None
     return content if now() - heartbeat < stale_after else None
 

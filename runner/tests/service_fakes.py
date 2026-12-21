@@ -167,3 +167,13 @@ class FakeNotifier(Notifier):
 def cli_output(*lines: str) -> list[str]:
     """Lines as ``qc-runner run`` logs them."""
     return [f"2026-01-02 02:00:0{index % 10},000 INFO qc_runner.cli: {line}\n" for index, line in enumerate(lines)]
+
+
+def assert_lock_released(cache) -> None:
+    """The run lock is never deleted: it is a file marked ``released``, which no live pass holds."""
+    import json
+
+    from qc_runner.lock import LOCK_FILE
+
+    content = json.loads((Path(cache) / LOCK_FILE).read_text())
+    assert content.get("released"), content
