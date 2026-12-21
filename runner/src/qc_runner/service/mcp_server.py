@@ -126,8 +126,7 @@ def create_mcp(tools: Tools, trusted_hosts: Iterable[str]) -> McpEndpoint:
     def backlog_status() -> dict[str, Any]:
         """Where the platform's QC stands: sessions discovered, QC'd, waiting for a run, of unsupported versions, and
         that the last run could not process (runner errors), flagged after repeated runner errors (never retried
-        automatically until retried by hand); the sessions by acquisition version with the share
-        QC'd; and whether runs are paused."""
+        automatically until retried by hand); and whether runs are paused."""
         return _answer(tools.backlog_status)
 
     # Our host guard checks the Host header before any request gets here; the SDK checks the Origin header.

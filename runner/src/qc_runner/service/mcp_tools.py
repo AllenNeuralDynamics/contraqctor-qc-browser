@@ -29,7 +29,6 @@ from qc_runner.service.stats import (
     cache_parts,
     read_cache_part,
     unsupported_versions,
-    version_buckets,
 )
 from qc_runner.service.store import now
 
@@ -645,10 +644,6 @@ class Tools:
             "unsupported_versions": unsupported_versions(platform, snapshot),
             "runner_errors": len(service.manager.retry_ids(platform.id)),
             "flagged": len(snapshot.flagged),
-            "versions": [
-                bucket.as_json()
-                for bucket in version_buckets(platform, snapshot, own_minor=service.pins(platform).own_minor)
-            ],
             "paused": paused is not None,
             "paused_since": _iso(paused),
         }

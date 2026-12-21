@@ -1,5 +1,5 @@
 """The web service: the status page of the deployment's platform (its headline, progress, workers, missing and
-flagged sessions, the daily Teams report's preview with "Send a test", recent runs, versions and settings), run detail
+flagged sessions, the daily Teams report's preview with "Send a test", recent runs and settings), run detail
 pages, the Run now / Retry / Pause buttons, and a JSON API with the same data.
 
 There is no login: it is for the internal network only. Every POST checks that it comes from the same origin and
@@ -62,7 +62,6 @@ from qc_runner.service.stats import (
     coverage,
     load_snapshot,
     older_runner,
-    version_buckets,
 )
 from qc_runner.service.store import MANUAL, RETRY, RUNNING, STOPPED, Store, now
 
@@ -324,17 +323,6 @@ class Service:
         oldest = datetime.datetime.min.replace(tzinfo=datetime.UTC)
         return sorted(items, key=lambda item: (item["last"] or oldest, item["session_id"]), reverse=True)
 
-    def versions(self, platform: Platform, snapshot: Snapshot) -> dict[str, Any]:
-        pins = self.pins(platform)
-        older = older_runner(platform, snapshot, pins.contraqctor_version)
-        queued = self.store.queued(platform.id)
-        return {
-            "buckets": version_buckets(platform, snapshot, own_minor=pins.own_minor),
-            "older": older,
-            "older_queued": sum(session_id in queued for session_id in older.session_ids),
-            "queued": len(queued),
-        }
-
     def report_preview(self, platform: Platform, snapshot: Snapshot | None) -> Any:
         """Today's daily report as it would be sent now (the card), or None while the sessions cannot be read."""
         if snapshot is None:
@@ -562,7 +550,6 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
             missing_items=status["missing"][:MISSING_ON_PAGE],
             missing_waiting=(IN_QUEUE, WAITING, PAUSED),
             runs=service.store.runs(platform_id, RUNS_ON_PAGE),
-            versions=service.versions(platform, snapshot) if snapshot is not None else None,
             channel=service.channel(platform),
             preview=service.report_preview(platform, snapshot),
             effective=service.effective_settings(platform),
@@ -793,19 +780,6 @@ def create_app(settings: Settings | None = None, **overrides: Any) -> FastAPI:
         if run is None:
             raise HTTPException(404, f"No run {run_id} of {platform_id}.")
         return {**run.as_json(), "log_tail": run.log_tail}
-
-    @app.get("/api/p/{platform_id}/versions")
-    def api_versions(platform_id: str) -> dict[str, Any]:
-        platform = service.platform(platform_id)
-        versions = service.versions(platform, _ready(platform))
-        return {
-            "pins": service.pins(platform).as_json(),
-            "version_column": platform.version_column,
-            "version_code_name": platform.version_code_name or None,
-            "buckets": [bucket.as_json() for bucket in versions["buckets"]],
-            "older_runner": {**versions["older"].as_json(), "queued": versions["older_queued"]},
-            "queued": versions["queued"],
-        }
 
     @app.exception_handler(HTTPException)
     async def errors(request: Request, error: HTTPException):

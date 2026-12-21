@@ -1,4 +1,4 @@
-"""The backlog, the version buckets and the older-runner detection of the service."""
+"""The backlog, the snapshot and the older-runner detection of the service."""
 
 import dataclasses
 import datetime
@@ -19,7 +19,6 @@ from qc_runner.service.stats import (
     problems_by_rig,
     read_cache_sessions,
     unsupported_versions,
-    version_buckets,
 )
 
 
@@ -72,34 +71,6 @@ def test_backlog_dedupes_sessions_and_says_why_each_waits(tmp_path):
         ("b", QUEUED),
     ]
     assert items[1].date == day(4)
-
-
-def _real_shaped_rows():
-    """One session per version, in the proportions of the real table's major.minor counts."""
-    counts = {"0.2.0": 16, "0.3.0": 660, "0.4.0": 1145, "0.5.2": 1732, "0.6.3-rc1": 2502, "1.0.0": 148}
-    counts |= {"1.1.2": 680, "1.2.7": 1017, "1.3.6": 913, "1.4.0": 2}
-    rows = []
-    for version, count in counts.items():
-        rows += [row(f"{version}-{index}", version, day(1)) for index in range(count)]
-    return rows + [row("x", None, day(1))]
-
-
-def test_version_buckets_group_like_the_mockup(tmp_path):
-    vrf = platform(tmp_path)
-    rows = _real_shaped_rows()
-    done = [cached(r.session_id) for r in rows if r.version == "1.2.7"][:110] + [cached("0.6.3-rc1-0")]
-    buckets = version_buckets(vrf, snapshot(rows, done), own_minor="1.4")
-    assert [(b.name, b.sessions, b.label, b.supported) for b in buckets] == [
-        ("1.4", 2, "Yes", True),
-        ("1.0 to 1.3", 2758, "Yes", True),
-        ("0.2 to 0.6", 6055, "No (before 1.0)", False),
-        ("Unknown", 1, "Unknown", False),
-    ]
-    assert buckets[1].qc_done == 110
-    assert round(buckets[1].share, 3) == 0.04
-    assert buckets[2].as_json()["qc_done"] == 1
-    ungrouped = version_buckets(vrf, snapshot(rows), group=False)
-    assert [b.name for b in ungrouped][:3] == ["1.4", "1.3", "1.2"]
 
 
 def test_unsupported_versions_counts_full_versions(tmp_path):
@@ -200,12 +171,6 @@ def test_the_snapshot_takes_versions_from_the_rows_and_the_unsupported_sidecar(t
     assert [item.session_id for item in backlog(vrf, snap)] == []
     inferring = dataclasses.replace(vrf, version_inference="fake_pipelines:infers_1_3_6")
     assert [item.session_id for item in backlog(inferring, snap)] == ["c"]
-    buckets = version_buckets(vrf, snap)
-    assert [(b.name, b.sessions, b.qc_done) for b in buckets] == [
-        ("1.3", 1, 1),
-        ("0.5", 1, 0),
-        ("Unknown", 1, 0),
-    ]
     assert unsupported_versions(vrf, snap) == {"0.5.2": 1}
 
 

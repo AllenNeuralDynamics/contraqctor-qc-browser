@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from qc_runner.pipelines import ENTRY_POINT_GROUP
-from qc_runner.platforms import Platform, load_object, minor_of
+from qc_runner.platforms import Platform, load_object
 
 logger = logging.getLogger(__name__)
 
@@ -32,11 +32,6 @@ class Pins:
     contract_name: str | None = None
     contract_version: str | None = None
     runner_commit: str | None = None
-
-    @property
-    def own_minor(self) -> str | None:
-        """``major.minor`` of the pipeline package: the acquisition version it writes itself."""
-        return minor_of(self.pipeline_version)
 
     def as_json(self) -> dict[str, Any]:
         return asdict(self)

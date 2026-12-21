@@ -308,7 +308,7 @@ def test_backlog_status(mcp_app):
     error, answer = mcp_app.call("backlog_status")
     assert not error, answer
     assert answer["discovered"] == 5 and answer["paused"] is False
-    assert answer["versions"] and answer["versions"][0]["sessions"] == 5
+    assert "versions" not in answer and "unsupported_versions" in answer
     assert answer["flagged"] == 0
 
 

@@ -1,5 +1,5 @@
-"""What the status page shows about the sessions: the backlog, the sessions by acquired version, and the sessions QC'd
-by an older runner.
+"""What the status page shows about the sessions: the backlog, the coverage, and the sessions QC'd by an older
+runner.
 
 Finding the sessions (a metadata database query) and reading the cache over HTTP take tens of seconds, so both are read
 into a :class:`Snapshot` that :class:`Snapshots` keeps for a few minutes and refreshes in the background.
@@ -18,7 +18,7 @@ from contraqctor.qc.results import read_manifest
 from packaging.version import InvalidVersion, Version
 
 from qc_runner.discover import SessionRow, _as_path, _newest_per_session, local_session_path
-from qc_runner.platforms import UNKNOWN, Platform, filter_supported, minor_of
+from qc_runner.platforms import Platform, filter_supported
 from qc_runner.runner_errors import RunnerError, flagged, read_runner_errors
 from qc_runner.unsupported import read_unsupported, with_unsupported
 
@@ -322,89 +322,6 @@ def backlog(
     return items
 
 
-@dataclass
-class Bucket:
-    """Sessions acquired with one or more consecutive ``major.minor`` versions that share a support label."""
-
-    minors: list[str]
-    sessions: int = 0
-    qc_done: int = 0
-    label: str = UNKNOWN
-    supported: bool = True
-    versions: dict[str, int] = field(default_factory=dict)
-
-    @property
-    def name(self) -> str:
-        if not self.minors:
-            return UNKNOWN
-        return self.minors[0] if len(self.minors) == 1 else f"{self.minors[-1]} to {self.minors[0]}"
-
-    @property
-    def share(self) -> float:
-        return self.qc_done / self.sessions if self.sessions else 0.0
-
-    def as_json(self) -> dict[str, Any]:
-        return {
-            "name": self.name,
-            "minors": self.minors,
-            "sessions": self.sessions,
-            "qc_done": self.qc_done,
-            "share": round(self.share, 4),
-            "label": self.label,
-            "supported": self.supported,
-            "versions": self.versions,
-        }
-
-
-def _minor_key(minor: str) -> tuple[int, ...]:
-    return tuple(int(part) for part in minor.split("."))
-
-
-def version_buckets(
-    platform: Platform, snapshot: Snapshot, *, own_minor: str | None = None, group: bool = True
-) -> list[Bucket]:
-    """Sessions by the ``major.minor`` they were acquired with, newest first, with the share QC'd and the support label.
-
-    With ``group``, consecutive minors with the same label are merged, except ``own_minor`` (the version the
-    pipeline package itself writes), which keeps its own row. Sessions with no parsable version come last; they are
-    supported only when the platform infers versions.
-    """
-    per_minor: dict[str, Bucket] = {}
-    unknown = Bucket([], supported=platform.is_supported(None))
-    for session_id, version in snapshot.session_versions().items():
-        minor = minor_of(version)
-        if minor is None:
-            bucket = unknown
-        else:
-            bucket = per_minor.setdefault(minor, Bucket([minor], label=platform.label(version)))
-            bucket.supported = platform.is_supported(version)
-        bucket.sessions += 1
-        bucket.qc_done += session_id in snapshot.cache
-        key = version or "-"
-        bucket.versions[key] = bucket.versions.get(key, 0) + 1
-    ordered = [per_minor[minor] for minor in sorted(per_minor, key=_minor_key, reverse=True)]
-    if group:
-        merged: list[Bucket] = []
-        for bucket in ordered:
-            last = merged[-1] if merged else None
-            if (
-                last is not None
-                and last.label == bucket.label
-                and own_minor not in last.minors
-                and own_minor not in bucket.minors
-            ):
-                last.minors.extend(bucket.minors)
-                last.sessions += bucket.sessions
-                last.qc_done += bucket.qc_done
-                last.versions.update(bucket.versions)
-            else:
-                merged.append(bucket)
-        ordered = merged
-    if unknown.sessions:
-        ordered.append(unknown)
-    return ordered
-
-
 @dataclass(frozen=True)
 class Coverage:
     """How far the QC of the sessions found has come: ``done`` of the ``readable`` ones (acquired with a version this
@@ -427,8 +344,7 @@ class Coverage:
 
 
 def coverage(platform: Platform, snapshot: Snapshot) -> Coverage:
-    """The sessions found, those this runner can read (by their version, as in :func:`version_buckets`) and those of
-    them QC'd."""
+    """The sessions found, those this runner can read (by their version) and those of them QC'd."""
     sessions = readable = done = 0
     for session_id, version in snapshot.session_versions().items():
         sessions += 1

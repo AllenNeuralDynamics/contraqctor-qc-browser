@@ -50,7 +50,7 @@
   <div class="barlbl">
     <span id="progress-label">{{ "{:,}".format(cover.done) }} of {{ plural(cover.readable, "session") }} this runner can read {{ "is" if cover.done == 1 else "are" }} QC'd
       {%- if status["items"] %}; {{ "{:,}".format(status["items"] | length) }} left{% if status.pace %}, {{ status.pace }}{% endif %}{% endif %}.</span>
-    {% if cover.unreadable %}<span>{{ "{:,}".format(cover.unreadable) }} cannot be read by this runner (see Versions)</span>{% endif %}
+    {% if cover.unreadable %}<span>{{ "{:,}".format(cover.unreadable) }} cannot be read by this runner</span>{% endif %}
   </div>
 </div>
 {% endif %}
@@ -247,56 +247,6 @@
     <p class="lead"><a href="{{ base }}/p/{{ platform.id }}?refresh=1">Try again</a></p>
   {% else %}
     <p class="muted">Reading the session table and the cache; this takes about half a minute.</p>
-  {% endif %}
-</section>
-
-<section aria-labelledby="versions-h">
-  <h2 id="versions-h">Versions</h2>
-  {% set pins = status.pins %}
-  <div class="pins">
-    <span>The runner reads <b>{{ pins.pipeline_package or platform.pipeline }} {{ pins.pipeline_version or "" }}</b></span>
-    {% if pins.contract_name %}<span>contract <b>{{ pins.contract_name }} {{ pins.contract_version }}</b></span>{% endif %}
-    <span>contraqctor <b>{{ pins.contraqctor_version }}{% if pins.contraqctor_commit %} ({{ pins.contraqctor_commit }}){% endif %}</b></span>
-  </div>
-  {% if versions %}
-    {% if platform.version_code_name or platform.version_column %}
-    {% if platform.version_code_name %}
-    <p class="lead">Sessions by the {{ platform.name }} version they were acquired with, from the metadata's <span class="mono">{{ platform.version_code_name }}</span> code version{% if platform.version_inference %}, or read from the session by the runner when the metadata has none{% endif %}.</p>
-    {% else %}
-    <p class="lead">Sessions by the {{ platform.name }} version they were acquired with, from the session table's <span class="mono">{{ platform.version_column }}</span>.</p>
-    {% endif %}
-    <div class="scroll"><table>
-      <thead><tr><th>Acquired with</th><th class="n">Sessions</th><th>QC'd</th><th>This runner can read it</th></tr></thead>
-      <tbody>
-      {% for bucket in versions.buckets %}
-      {% set pct = (bucket.share * 100) %}
-      <tr>
-        <td class="mono">{{ bucket.name }}</td>
-        <td class="n">{{ "{:,}".format(bucket.sessions) }}</td>
-        <td><span class="bar" aria-hidden="true"><i style="width:{{ '%.1f' | format(pct) }}%"></i></span><span class="pct">{{ "%d" | format(pct | round(0, 'floor')) if pct >= 1 or pct == 0 else "<1" }}%</span></td>
-        <td class="tag {% if not bucket.supported %}no{% endif %}">{{ bucket.label }}</td>
-      </tr>
-      {% endfor %}
-      </tbody>
-    </table></div>
-    {% endif %}
-    {% set older = versions.older %}
-    {% if older.session_ids %}
-    <p class="lead after">
-      {{ plural(older.session_ids | length, "session") }} {{ "was" if older.session_ids | length == 1 else "were" }} QC'd by an older runner
-      (contraqctor <span class="mono">{{ older.versions | join(", ") }}</span>).
-      {% if versions.older_queued == older.session_ids | length %}
-        All queued for the next run.
-      {% else %}
-        {% if versions.older_queued %}{{ "{:,}".format(versions.older_queued) }} queued for the next run. {% endif %}
-        <form class="inline" method="post" action="{{ base }}/p/{{ platform.id }}/requeue"><input type="hidden" name="csrf" value="{{ csrf_token }}"><button class="link-btn" type="submit">Queue them for re-run</button></form>
-      {% endif %}
-    </p>
-    {% else %}
-    <p class="lead after">Every QC'd session was QC'd by this runner's contraqctor.</p>
-    {% endif %}
-  {% else %}
-    <p class="muted">{{ stats.error or "Reading the sessions." }}</p>
   {% endif %}
 </section>
 

@@ -96,10 +96,7 @@ def test_the_status_page_renders(app):
     for session_id in ("s-new", "s-rc", "s-also-new"):
         assert f'<td class="mono">{session_id}</td>' in html
     assert "s-too-old" not in html and '<td class="mono">s-done</td>' not in html
-    assert "aind-behavior-vr-foraging 1.4.2" in html and "VrForagingDataset 1.0.0" in html
-    assert "No (before 1.0)" in html
-    assert "1 session was QC'd by an older runner" in html
-    assert "Queue them for re-run" in html
+    assert ">Versions</h2>" not in html and "older runner" not in html and "No (before 1.0)" not in html
     assert "Daily Teams report" in html
     assert "Sent at 08:00 only when there are new failures or flagged sessions" in html
     assert "Send a test</button>" in html and "Pause</button>" in html
@@ -290,7 +287,6 @@ def test_queue_older_runner_sessions_for_re_run(app):
     assert app.post("/p/vr-foraging/requeue").headers["location"] == "/p/vr-foraging?note=queued"
     assert set(app.service.store.queued("vr-foraging")) == {"s-old-runner"}
     html = app.client.get("/p/vr-foraging").text
-    assert "All queued for the next run." in html
     assert '<td class="reason queued">Queued for re-run</td>' in html
     assert "4 sessions waiting." in html
     _, run = app.run_and_wait()
@@ -305,7 +301,7 @@ def test_the_backlog_page_pages(tmp_path):
     rows = [row(f"s{index:03d}", "1.3.2", day(1) + datetime.timedelta(minutes=index)) for index in range(120)]
     app = App(tmp_path, rows=rows, cache=[])
     status = app.client.get("/p/vr-foraging").text
-    backlog = status[status.index('id="backlog-h"') : status.index('id="versions-h"')]
+    backlog = status[status.index('id="backlog-h"') : status.index('id="settings-h"')]
     assert backlog.count('<td class="mono">s') == 50
     # The same sessions, acquired days ago, are also missing after 24 hours: the newest 50 are listed there.
     missing = status[status.index('id="missing-h"') : status.index('id="report-h"')]
@@ -373,16 +369,7 @@ def test_api_shapes(app):
     assert detail["failing_ids"] == ["s2"] and "runner-error" in detail["log_tail"]
     assert app.client.get("/api/p/vr-foraging/runs/42").status_code == 404
 
-    versions = app.client.get("/api/p/vr-foraging/versions").json()
-    assert versions["version_column"] is None
-    assert versions["version_code_name"] == "aind-behavior-vr-foraging"
-    assert [(b["name"], b["sessions"], b["qc_done"], b["label"]) for b in versions["buckets"]] == [
-        ("1.4", 1, 0, "Yes"),
-        ("1.0 to 1.3", 4, 2, "Yes"),
-        ("0.5", 1, 0, "No (before 1.0)"),
-    ]
-    assert versions["older_runner"] == {"sessions": 1, "versions": {"0.5.0": 1}, "queued": 0}
-    assert versions["pins"]["pipeline_version"] == "1.4.2"
+    assert app.client.get("/api/p/vr-foraging/versions").status_code == 404
 
 
 def test_restart_marks_left_running_runs_as_stopped(tmp_path):
@@ -546,7 +533,6 @@ SECTIONS = (
     "Daily Teams report",
     "Recent runs",
     "Backlog",
-    "Versions",
     "Settings",
 )
 
