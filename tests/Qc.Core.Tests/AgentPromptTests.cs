@@ -82,13 +82,14 @@ public class AgentPromptTests
     [Fact]
     public void TheViewContextNamesTheFiltersAndTheDate()
     {
-        var query = MatrixQuery.Default with { From = new DateOnly(2026, 1, 1), Rigs = ["rig-a", "rig-b"], OnlyFailing = true };
+        var query = MatrixQuery.AllTime with { From = new DateOnly(2026, 1, 1), Rigs = ["rig-a", "rig-b"], OnlyFailing = true };
         var text = AgentPrompt.ViewContext(query, new DateOnly(2026, 12, 19));
         Assert.Contains("Today's date: 2026-12-19", text);
         Assert.Contains("from 2026-01-01", text);
         Assert.Contains("rigs rig-a, rig-b", text);
         Assert.Contains("only failing rows", text);
 
-        Assert.Contains("no filters", AgentPrompt.ViewContext(MatrixQuery.Default, new DateOnly(2026, 12, 19)));
+        Assert.Contains("no filters", AgentPrompt.ViewContext(MatrixQuery.AllTime, new DateOnly(2026, 12, 19)));
+        Assert.Contains("date range last week", AgentPrompt.ViewContext(MatrixQuery.Default, new DateOnly(2026, 12, 19)));
     }
 }

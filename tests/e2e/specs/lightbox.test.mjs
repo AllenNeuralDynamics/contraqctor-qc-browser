@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launch, appUrl, FIXTURES } from '../helpers.mjs';
 
-const ROOT = `root=${encodeURIComponent(FIXTURES)}`;
+const ROOT = `root=${encodeURIComponent(FIXTURES)}&range=all`;
 const SESSION = 'rig-a_100002_2026-01-06';
 const PLOT = 'EventsQc.test_event_plot @ events';
 const RATE = 'EventsQc.test_event_rate @ events';

@@ -2,7 +2,7 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, openApp, appUrl, FIXTURES } from '../helpers.mjs';
 
-const ROOT = `root=${encodeURIComponent(FIXTURES)}`;
+const ROOT = `root=${encodeURIComponent(FIXTURES)}&range=all`;
 
 describe('app shell: name, boot screen, status glyphs', () => {
   let browser;

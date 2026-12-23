@@ -73,7 +73,7 @@ public sealed class AgentToolbox
     }
 
     private static readonly JsonObject Filters = Schema(
-        ("range", S, "a date range relative to today: today, 3d (last 3 days), 7d (last week), 30d (last month), or empty for from/to"),
+        ("range", S, "a date range relative to today: today, 3d (last 3 days), 7d (last week), 30d (last month), or empty for from/to (both empty: all time)"),
         ("from", S, "first session day, YYYY-MM-DD, or empty (ignored when range is set)"),
         ("to", S, "last session day, YYYY-MM-DD, or empty (ignored when range is set)"),
         ("rigs", L, "rig names (rig_name) to keep; empty for all"),

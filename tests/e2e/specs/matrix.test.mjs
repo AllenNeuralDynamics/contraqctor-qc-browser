@@ -5,7 +5,7 @@ import { launch, openApp, appUrl, columns, rows, waitForColumns, FIXTURES } from
 const CAMERA = 'CameraQc.test_frame_rate @ cameras[*]';
 const REGISTER = 'EventsQc.test_register_errors @ events';
 const VIDEO = 'EventsQc.test_video_sync @ events';
-const ROOT = `?root=${FIXTURES}`;
+const ROOT = `?root=${FIXTURES}&range=all`;
 
 describe('cross-session matrix', () => {
   let browser;
@@ -154,14 +154,14 @@ describe('cross-session matrix', () => {
     const { page, context } = await openApp(browser, ROOT);
     const cell = page.locator(`tr.check[data-key="${REGISTER}"] td.cell a >> nth=0`);
     const href = await cell.getAttribute('href');
-    assert.equal(href, `session/rig-b_100001_2026-01-07?key=${encodeURIComponent(REGISTER)}&root=${encodeURIComponent(FIXTURES)}`);
+    assert.equal(href, `session/rig-b_100001_2026-01-07?key=${encodeURIComponent(REGISTER)}&root=${encodeURIComponent(FIXTURES)}&range=all`);
     await cell.click();
     await page.waitForSelector('h1.title:has-text("rig-b_100001_2026-01-07")');
 
     await page.goBack();
     await page.waitForSelector('table.matrix');
     const key = page.locator(`tr.check[data-key="${REGISTER}"] a.key`);
-    assert.equal(await key.getAttribute('href'), `test?key=${encodeURIComponent(REGISTER)}&root=${encodeURIComponent(FIXTURES)}`);
+    assert.equal(await key.getAttribute('href'), `test?key=${encodeURIComponent(REGISTER)}&root=${encodeURIComponent(FIXTURES)}&range=all`);
     await key.click();
     await page.waitForSelector(`.test-key:has-text("${REGISTER}")`);
     assert.equal(await page.textContent('h1.title'), 'Register errors');

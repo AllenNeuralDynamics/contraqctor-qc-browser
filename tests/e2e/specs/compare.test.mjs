@@ -166,7 +166,7 @@ describe('compare sessions', () => {
   });
 
   it('ticked matrix columns open the comparison, the first ticked as the reference', async () => {
-    const { page, context } = await openApp(browser, `?${ROOT_R}`);
+    const { page, context } = await openApp(browser, `?${ROOT_R}&range=all`);
     const picks = page.locator('table.matrix thead th.col input.pick');
     await picks.nth(2).check();
     assert.match(await page.textContent('.compare-picked'), /tick another column/);

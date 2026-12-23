@@ -2,7 +2,7 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, openApp, waitForColumns, FIXTURES } from '../helpers.mjs';
 
-const ROOT = `?root=${FIXTURES}`;
+const ROOT = `?root=${FIXTURES}&range=all`;
 const BOX = '#session-search';
 const groups = page => page.$$eval('#search-list .suggest-head', els => els.map(e => e.textContent));
 

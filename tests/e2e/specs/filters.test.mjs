@@ -2,9 +2,9 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, openApp, appUrl, columns, waitForColumns, FIXTURES } from '../helpers.mjs';
 
-const ROOT = `?root=${FIXTURES}`;
-const MANY = '?root=fixtures/many/';
-const LEGACY = '?root=fixtures/legacy/';
+const ROOT = `?root=${FIXTURES}&range=all`;
+const MANY = '?root=fixtures/many/&range=all';
+const LEGACY = '?root=fixtures/legacy/&range=all';
 const BOX = '#session-search';
 
 const chips = page => page.$$eval('.chips .chip-label', els => els.map(e => e.textContent));
@@ -182,6 +182,22 @@ describe('date presets', () => {
 
   const pressed = page => page.$$eval('.presets .opt[aria-pressed="true"]', els => els.map(e => e.textContent));
 
+  it('the last week is the default: an address without dates shows it and does not name it', async () => {
+    const { page, context } = await openOn(`?root=${FIXTURES}`);
+    assert.deepEqual(await pressed(page), ['Last week']);
+    await waitForColumns(page, 3);
+    assert.doesNotMatch(page.url(), /range=|from=|to=/);
+
+    await page.click('.presets .opt[data-range="all"]');
+    await page.waitForFunction(() => /[?&]range=all(&|$)/.test(location.search));
+    assert.deepEqual(await pressed(page), ['All time']);
+
+    await page.click('.presets .opt[data-range="7d"]');
+    await page.waitForFunction(() => !/range=/.test(location.search));
+    assert.deepEqual(await pressed(page), ['Last week']);
+    await context.close();
+  });
+
   it('preset buttons count back from today and are kept as presets in the address', async () => {
     const { page, context } = await openOn(ROOT);
     assert.deepEqual(await page.$$eval('.presets .opt[data-range]', els => els.map(e => e.textContent)),
@@ -199,11 +215,11 @@ describe('date presets', () => {
     await waitForColumns(page, 3);
     assert.match(page.url(), /[?&]range=3d(&|$)/);
 
-    await page.goto(appUrl() + ROOT + '&range=7d');
+    await page.goto(appUrl() + `?root=${FIXTURES}&range=30d`);
     await page.waitForSelector('table.matrix', { timeout: 90000 });
-    assert.deepEqual(await pressed(page), ['Last week']);
+    assert.deepEqual(await pressed(page), ['Last month']);
     await page.click('.presets .opt[data-range="all"]');
-    await page.waitForFunction(() => !/range=/.test(location.search));
+    await page.waitForFunction(() => /[?&]range=all(&|$)/.test(location.search));
     await context.close();
   });
 
@@ -242,7 +258,7 @@ describe('date presets', () => {
   });
 
   it('the arrow keys move through the suggestions without moving the caret, scrolling the active one into view', async () => {
-    const { page, context } = await openOn('?root=fixtures/many/');
+    const { page, context } = await openOn(MANY);
     await page.fill(BOX, 'rig');
     await page.waitForSelector('#search-list');
     await page.evaluate(sel => document.querySelector(sel).setSelectionRange(1, 1), BOX);

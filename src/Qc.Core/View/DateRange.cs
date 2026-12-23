@@ -6,7 +6,7 @@ namespace Qc.Core.View;
 /// </summary>
 public enum DateRange
 {
-    /// <summary>No date bound (the default).</summary>
+    /// <summary>No preset: the custom days of the view, or no date bound when it has none.</summary>
     All,
     Today,
     Last3Days,

@@ -2,7 +2,7 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { launch, appUrl, FIXTURES, waitForColumns } from '../helpers.mjs';
 
-const ROOT = `root=${encodeURIComponent(FIXTURES)}`;
+const ROOT = `root=${encodeURIComponent(FIXTURES)}&range=all`;
 const PART = /\/fixtures\/results\/cache\/(sessions|results|metrics)\/[^/]+\.parquet/;
 
 /** A fresh context that records the requests for cache parts, as [resource type, method]. */

@@ -11,19 +11,19 @@ public class MatrixQueryTests
     [Fact]
     public void ExperimentersSessionsAndThePresetMakeTheRoundTrip()
     {
-        var query = MatrixQuery.Default with
+        var query = MatrixQuery.AllTime with
         {
             Rigs = ["rig-a"],
             Experimenters = ["Ada Example", "Bo O'Sample"],
             Sessions = ["rig-a_100001_2026-01-05"],
-            Range = DateRange.LastWeek,
+            Range = DateRange.Last3Days,
         };
 
         var text = query.ToQueryString();
 
-        Assert.Equal("?range=7d&rig=rig-a&experimenter=Ada%20Example&experimenter=Bo%20O%27Sample&session=rig-a_100001_2026-01-05", text);
+        Assert.Equal("?range=3d&rig=rig-a&experimenter=Ada%20Example&experimenter=Bo%20O%27Sample&session=rig-a_100001_2026-01-05", text);
         var back = MatrixQuery.Parse(text);
-        Assert.Equal(DateRange.LastWeek, back.Range);
+        Assert.Equal(DateRange.Last3Days, back.Range);
         Assert.Equal(["Ada Example", "Bo O'Sample"], back.Experimenters);
         Assert.Equal(["rig-a_100001_2026-01-05"], back.Sessions);
         Assert.True(back.SameSessions(query));
@@ -44,7 +44,40 @@ public class MatrixQueryTests
         Assert.Equal(range, query.Range);
         Assert.Null(query.From);
         Assert.Null(query.To);
-        Assert.Equal("?range=" + token, query.ToQueryString());
+        // the default range is not written
+        Assert.Equal(range == MatrixQuery.Default.Range ? "" : "?range=" + token, query.ToQueryString());
+    }
+
+    [Fact]
+    public void AnAddressWithoutDatesShowsTheLastWeek()
+    {
+        var query = MatrixQuery.Parse("?root=http%3A%2F%2Fx%2F&rig=a");
+
+        Assert.Equal(DateRange.LastWeek, query.Range);
+        Assert.Equal(DateRange.LastWeek, MatrixQuery.Parse("").Range);
+        Assert.Equal((Today.AddDays(-6), Today), query.Days(Today));
+        Assert.Equal("?rig=a", query.ToQueryString());
+    }
+
+    [Fact]
+    public void AllTimeIsWrittenSinceItIsNotTheDefault()
+    {
+        Assert.Equal("?range=all", MatrixQuery.AllTime.ToQueryString());
+        var back = MatrixQuery.Parse("range=all&rig=a");
+        Assert.Equal(DateRange.All, back.Range);
+        Assert.Equal((null, null), back.Days(Today));
+        Assert.Null(back.ToFilter(TimeZoneInfo.Utc, Today).From);
+        Assert.Equal("?range=all&rig=a", back.ToQueryString());
+    }
+
+    [Fact]
+    public void DatesWithoutAPresetAreACustomRange()
+    {
+        var query = MatrixQuery.Parse("to=2026-02-01");
+
+        Assert.Equal(DateRange.All, query.Range);
+        Assert.Equal(new DateOnly(2026, 2, 1), query.To);
+        Assert.Equal("?to=2026-02-01", query.ToQueryString());
     }
 
     [Fact]
@@ -131,7 +164,7 @@ public class MatrixQueryTests
     [Fact]
     public void WritesTheAddressBackInAFixedOrderKeepingOtherParametersFirst()
     {
-        var query = MatrixQuery.Default with
+        var query = MatrixQuery.AllTime with
         {
             From = new DateOnly(2026, 1, 5),
             Rigs = ["rig-a", "O'Brien 2"],
@@ -151,7 +184,7 @@ public class MatrixQueryTests
     [Fact]
     public void RoundTripsThroughTheAddress()
     {
-        var query = MatrixQuery.Default with
+        var query = MatrixQuery.AllTime with
         {
             To = new DateOnly(2026, 2, 1),
             Subjects = ["a&b=c", "d+e"],
@@ -176,7 +209,7 @@ public class MatrixQueryTests
     [Fact]
     public void TheFilterAsksForOneSessionMoreThanAPageToKnowIfThereAreOlderOnes()
     {
-        var filter = (MatrixQuery.Default with { Page = 2 }).ToFilter(TimeZoneInfo.Utc, Today);
+        var filter = (MatrixQuery.AllTime with { Page = 2 }).ToFilter(TimeZoneInfo.Utc, Today);
 
         Assert.Equal(MatrixQuery.PageSize + 1, filter.Limit);
         Assert.Equal(2 * MatrixQuery.PageSize, filter.Offset);
@@ -200,7 +233,7 @@ public class MatrixQueryTests
     [Fact]
     public void TheFilterBoundsAreWholeDaysInTheGivenZone()
     {
-        var query = MatrixQuery.Default with
+        var query = MatrixQuery.AllTime with
         {
             From = new DateOnly(2026, 1, 5),
             To = new DateOnly(2026, 1, 7),

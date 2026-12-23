@@ -283,7 +283,8 @@ public class AgentToolboxTests
         Assert.Null(shown.From);
         Assert.Equal(["Ada Example"], shown.Experimenters);
         Assert.Equal(["rig-a_1"], shown.Sessions);
-        Assert.Equal("?range=7d&experimenter=Ada%20Example&session=rig-a_1", (string)result["view"]!);
+        // the last week is the default range, so the address leaves it out
+        Assert.Equal("?experimenter=Ada%20Example&session=rig-a_1", (string)result["view"]!);
     }
 
     [Fact]

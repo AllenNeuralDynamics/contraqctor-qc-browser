@@ -5,8 +5,10 @@ import path from 'node:path';
 import { launch, openApp, waitForColumns, columns } from '../helpers.mjs';
 
 // the insights fixture: 210 sessions from 2026-09-07 to 2026-11-15 on 34 rigs, contract 1.0.0 then 2.0.0
-const ROOT = 'root=fixtures/insights/';
-const ROOT_Q = `root=${encodeURIComponent('fixtures/insights/')}`;
+const ROOT = 'root=fixtures/insights/&range=all';
+const ROOT_D = `root=${encodeURIComponent('fixtures/insights/')}`;
+// written addresses name all time (not the default); dates instead of a preset need no range
+const ROOT_Q = `${ROOT_D}&range=all`;
 const READY = '.insight svg, .insight table.heat, .insight .empty:not(.loading), .insight .msg.error, .msg.error';
 const TEST_READY = '.test-page .charts, .test-page .empty:not(.loading), .test-page .msg.error';
 const PARSE = 'EventsQc.test_parse_events @ events';
@@ -33,7 +35,7 @@ describe('insights', () => {
     const { page, context, problems } = await openApp(browser, `?${ROOT}&rig=rig-03`);
     await page.click('header.top nav a.nav-insights');
     await page.waitForSelector('.rig-health table.heat', { timeout: 90000 });
-    assert.match(route(page), /^insights\?root=fixtures%2Finsights%2F&rig=rig-03$/);
+    assert.match(route(page), /^insights\?root=fixtures%2Finsights%2F&range=all&rig=rig-03$/);
     assert.equal(await page.getAttribute('header.top nav a.nav-insights', 'class'), 'nav-insights active');
     assert.equal(await page.textContent('.tabs .tab[aria-current="page"]'), 'Rig health');
     assert.equal(await page.getAttribute('.tabs .tab:text("Releases")', 'href'), `insights/versions?${ROOT_Q}&rig=rig-03`);
@@ -64,7 +66,7 @@ describe('insights', () => {
 
     await cell.click();
     await waitForColumns(page, 1);
-    assert.equal(route(page), `?${ROOT_Q}&from=2026-10-12&to=2026-10-18&rig=rig-03&failing=1`);
+    assert.equal(route(page), `?${ROOT_D}&from=2026-10-12&to=2026-10-18&rig=rig-03&failing=1`);
     const shown = await columns(page);
     assert.equal(shown.length, 1);
     assert.match(shown[0], /^10-14 /);
@@ -104,7 +106,7 @@ describe('insights', () => {
     await cell.click();
     await waitForColumns(page, 49, 90000);
     const url = route(page);
-    assert.match(url, /^\?root=fixtures%2Finsights%2F&session=rig-02_300014_2026-11-15_209&session=/);
+    assert.match(url, /^\?root=fixtures%2Finsights%2F&range=all&session=rig-02_300014_2026-11-15_209&session=/);
     assert.match(url, /&failing=1$/);
     assert.equal((url.match(/session=/g) || []).length, 49);
     // only failing rows, and both checks fail in every column
@@ -141,7 +143,7 @@ describe('insights', () => {
     await page.press('#session-search', 'ArrowDown');
     await page.press('#session-search', 'Enter');
     await page.waitForFunction(() => document.querySelectorAll('.tl-chart .tl-subject').length === 1);
-    assert.match(route(page), /^insights\/subjects\?root=fixtures%2Finsights%2F&subject=300009$/);
+    assert.match(route(page), /^insights\/subjects\?root=fixtures%2Finsights%2F&range=all&subject=300009$/);
     assert.equal(await page.locator('.tl-chart a').count(), 9);
     await context.close();
   });
@@ -161,7 +163,7 @@ describe('insights', () => {
     const point = page.locator('.v-chart a[aria-label^="contract 2.0.0, week of 2026-10-12"]');
     await point.click();
     await page.waitForSelector('table.matrix', { timeout: 90000 });
-    assert.equal(route(page), `?${ROOT_Q}&from=2026-10-12&to=2026-10-18&contract=2.0.0&failing=1`);
+    assert.equal(route(page), `?${ROOT_D}&from=2026-10-12&to=2026-10-18&contract=2.0.0&failing=1`);
 
     await page.goto(page.url().replace(/\?.*$/, '') + `insights/versions?${ROOT}`);
     await page.waitForSelector('.v-chart svg', { timeout: 90000 });

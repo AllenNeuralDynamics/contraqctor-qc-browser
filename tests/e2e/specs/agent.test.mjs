@@ -4,7 +4,7 @@ import { launch, openApp, appUrl, columns, waitForColumns, FIXTURES } from '../h
 import { installFakeAnthropic, message, text, toolUse, apiError } from '../fake-anthropic.mjs';
 
 const KEY = 'sk-ant-api03-FAKE-test-key-1234567890';
-const ROOT = `?root=${FIXTURES}`;
+const ROOT = `?root=${FIXTURES}&range=all`;
 
 // the ~25 MB Python runtime is vendored by scripts/vendor-monty.mjs and not committed
 const vendored = await fetch(new URL('lib/monty/monty.js', appUrl()), { method: 'HEAD' })

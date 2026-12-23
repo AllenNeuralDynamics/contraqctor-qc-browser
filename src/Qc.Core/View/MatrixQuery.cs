@@ -42,13 +42,23 @@ public sealed record MatrixQuery(
 
     private static readonly string[] Names = ["range", "from", "to", "rig", "subject", "experimenter", "session", "contract", "failing", "page", "expand", "collapse"];
 
-    /// <summary>Every session, no filter, nothing expanded or collapsed.</summary>
-    public static MatrixQuery Default { get; } = new(null, null, [], [], [], [], DateRange.All, null, false, 0, [], []);
+    /// <summary>
+    /// The view an address without filters shows: the last week, nothing else filtered, nothing expanded or
+    /// collapsed. Recent sessions are what people open the page for.
+    /// </summary>
+    public static MatrixQuery Default { get; } = new(null, null, [], [], [], [], DateRange.LastWeek, null, false, 0, [], []);
+
+    /// <summary>Every session: no filter, nothing expanded or collapsed (<c>range=all</c> in the address).</summary>
+    public static MatrixQuery AllTime { get; } = Default with { Range = DateRange.All };
+
+    /// <summary>The address value of all time, which is not the default and so has to be written.</summary>
+    public const string AllTimeToken = "all";
 
     /// <summary>Reads the view from an address query (with or without the leading <c>?</c>); values it cannot read are ignored.</summary>
     public static MatrixQuery Parse(string query)
     {
-        var q = Default;
+        var q = AllTime;
+        var ranged = false;
         List<string> rigs = [], subjects = [], experimenters = [], sessions = [], expanded = [], collapsed = [];
         foreach (var (name, value) in Pairs(query))
         {
@@ -60,7 +70,8 @@ public sealed record MatrixQuery(
                 case "subject" when value.Length > 0: subjects.Add(value); break;
                 case "experimenter" when value.Length > 0: experimenters.Add(value); break;
                 case "session" when value.Length > 0: sessions.Add(value); break;
-                case "range" when DateRanges.Parse(value) is { } range: q = q with { Range = range }; break;
+                case "range" when value == AllTimeToken: q = q with { Range = DateRange.All }; ranged = true; break;
+                case "range" when DateRanges.Parse(value) is { } range: q = q with { Range = range }; ranged = true; break;
                 case "contract" when value.Length > 0: q = q with { Contract = value }; break;
                 case "failing" when value == "1": q = q with { OnlyFailing = true }; break;
                 case "page" when int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var page) && page >= 1:
@@ -70,8 +81,9 @@ public sealed record MatrixQuery(
                 case "collapse" when value.Length > 0: collapsed.Add(value); break;
             }
         }
-        // a preset wins over dates given with it
+        // a preset wins over dates given with it; with neither, the default range
         if (q.Range != DateRange.All) q = q with { From = null, To = null };
+        else if (!ranged && q.From is null && q.To is null) q = q with { Range = Default.Range };
         return q with
         {
             Rigs = rigs, Subjects = subjects, Experimenters = experimenters, Sessions = sessions, Expanded = expanded, Collapsed = collapsed,
@@ -84,13 +96,15 @@ public sealed record MatrixQuery(
 
     /// <summary>
     /// The address query for this view (empty, or starting with <c>?</c>), after the <paramref name="keep"/>
-    /// parameters. Parameters at their default are left out.
+    /// parameters. Parameters at their default are left out: the default range is not written, all time is
+    /// (<c>range=all</c>), and dates without a preset are read back as a custom range.
     /// </summary>
     public string ToQueryString(IEnumerable<KeyValuePair<string, string>>? keep = null)
     {
         var pairs = new List<KeyValuePair<string, string>>(keep ?? []);
         void Add(string name, string value) => pairs.Add(new(name, value));
-        if (DateRanges.Token(Range) is { } range) Add("range", range);
+        if (Range != Default.Range && DateRanges.Token(Range) is { } range) Add("range", range);
+        if (Range == DateRange.All && From is null && To is null) Add("range", AllTimeToken);
         if (From is { } from && Range == DateRange.All) Add("from", from.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
         if (To is { } to && Range == DateRange.All) Add("to", to.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
         foreach (var rig in Rigs) Add("rig", rig);
