@@ -47,17 +47,20 @@ wheels = [
 
 [[package]]
 name = "aind-behavior-vr-foraging"
-version = "1.4.2"
-source = { git = "https://github.com/AllenNeuralDynamics/Aind.Behavior.VrForaging?subdirectory=src%2Fpackages%2Faind_behavior_vr_foraging&rev=0894ea4628d3c6548a305e909cd1f02df2346b63#0894ea4628d3c6548a305e909cd1f02df2346b63" }
+version = "1.5.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aind-behavior-services" },
     { name = "pydantic-settings" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/e0/a7/9f5707d0b87b855a980f88738d8502ccbb585c618d46788a7a8cca4396b8/aind_behavior_vr_foraging-1.5.0.tar.gz", hash = "sha256:02086a2b2670a08f8d487d6902623735d47b69f9be812102a894e6b58a9a82a6", size = 25975, upload-time = "2026-12-24T17:14:29.159Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f3/ab/e1493847dd26b77ccfa232b7a752e4bca42b4e30e450272bf47bb3c2a44e/aind_behavior_vr_foraging-1.5.0-py3-none-any.whl", hash = "sha256:854cc69ee1ef7c24bc46cbf5d21804724aee26d81858f9c03f78053cce5aa262", size = 37567, upload-time = "2026-12-24T17:14:27.552Z" },
 ]
 
 [package.optional-dependencies]
 data = [
     { name = "contraqctor" },
-    { name = "universal-pathlib" },
 ]
 
 [[package]]
@@ -659,8 +662,8 @@ wheels = [
 
 [[package]]
 name = "contraqctor"
-version = "0.6.1"
-source = { git = "https://github.com/AllenNeuralDynamics/contraqctor?rev=bef36c55e1cb0551d36aa68d8536cdbba396fc59#bef36c55e1cb0551d36aa68d8536cdbba396fc59" }
+version = "0.7.2"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aind-behavior-services" },
     { name = "harp-data" },
@@ -677,6 +680,10 @@ dependencies = [
     { name = "scipy" },
     { name = "semver" },
     { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/0d/a8/aed9e4b3478eaf0fbfd02f9b0c987b43f9cae5d17dbf9ad4ea00f249b09c/contraqctor-0.7.2.tar.gz", hash = "sha256:f377bc1570966185ecdbb99e699fa6785ddc7bf77a5cb4e5cd886fd607fbdb45", size = 118967, upload-time = "2026-12-24T10:46:05.114Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/dc/04/93a3b0e155357cbd220f93ccd286195c7f3f4eca2ed849a02be9cefc5aa0/contraqctor-0.7.2-py3-none-any.whl", hash = "sha256:cc69286a4de0e9f76015fce1c0da9178d25171e6118dd794af4ae9e601c146ba", size = 138759, upload-time = "2026-12-24T10:46:03.917Z" },
 ]
 
 [package.optional-dependencies]
@@ -714,9 +721,9 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "aind-behavior-vr-foraging", extras = ["data"], git = "https://github.com/AllenNeuralDynamics/Aind.Behavior.VrForaging?subdirectory=src%2Fpackages%2Faind_behavior_vr_foraging&rev=0894ea4628d3c6548a305e909cd1f02df2346b63" },
+    { name = "aind-behavior-vr-foraging", extras = ["data"], specifier = ">=1.5.0,<2" },
     { name = "aind-data-access-api", specifier = ">=1.10.1" },
-    { name = "contraqctor", extras = ["cache"], git = "https://github.com/AllenNeuralDynamics/contraqctor?rev=bef36c55e1cb0551d36aa68d8536cdbba396fc59" },
+    { name = "contraqctor", extras = ["cache"], specifier = ">=0.7.2,<0.8" },
     { name = "fastapi", specifier = ">=0.168.3" },
     { name = "jinja2", specifier = ">=3.1.6" },
     { name = "mcp", specifier = "==2.4.0" },
