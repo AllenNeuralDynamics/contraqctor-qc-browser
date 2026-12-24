@@ -25,10 +25,9 @@ dependencies = [
 qc-runner = "qc_runner.cli:main"
 qc-runner-service = "qc_runner.service.__main__:main"
 
-# The pipelines this runner runs. Task packages ship no runner glue (from aind-behavior-vr-foraging 1.5 on), so the
-# adapters live in qc_runner.adapters and are registered here.
+# The pipelines this runner runs (task packages ship no runner glue).
 [project.entry-points."contraqctor.qc_pipelines"]
-vr_foraging = "qc_runner.adapters.vr_foraging:run_qc"
+vr_foraging = "qc_runner.vr_foraging:run_qc"
 
 [dependency-groups]
 dev = [

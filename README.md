@@ -91,9 +91,8 @@ query (or `QC_RUNNER_QUERY`) finds only the sessions acquired with 1.0 or later,
 run those; a session of another version is left out unless `--include-unsupported`.
 
 It is a Python 3.12 project managed with [uv](https://docs.astral.sh/uv/) (`runner/`). QC pipelines are found through
-the `contraqctor.qc_pipelines` entry point group. Task packages ship no runner glue, so the runner registers its own
-adapters (`runner/src/qc_runner/adapters/`) in `runner/pyproject.toml`: `vr_foraging` runs the QC of
-`aind-behavior-vr-foraging[data]`.
+the `contraqctor.qc_pipelines` entry point group; `runner/pyproject.toml` registers `vr_foraging`
+(`runner/src/qc_runner/vr_foraging.py`).
 
 ```
 cd runner
