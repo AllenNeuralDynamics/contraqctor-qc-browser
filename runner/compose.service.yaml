@@ -19,7 +19,8 @@ services:
     environment:
       # Log times in this zone (the report's "local day" comes from QC_RUNNER_REPORT_TIME, not from this).
       TZ: ${TZ:-America/Los_Angeles}
-      # AWS credentials for the output (see the README for the policy). The host's AWS folder is mounted at the same
+      # AWS credentials for the output: s3:ListBucket and s3:GetBucketLocation on its bucket, and s3:GetObject,
+      # s3:PutObject and s3:DeleteObject under its prefix. The host's AWS folder is mounted at the same
       # absolute path, so a credential_process with absolute paths (IAM Roles Anywhere: helper, certificate, key)
       # resolves inside the container whatever its user's home is.
       AWS_PROFILE: ${AWS_PROFILE:?set AWS_PROFILE to the profile of the output credentials}
