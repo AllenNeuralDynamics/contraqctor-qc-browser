@@ -6,7 +6,7 @@ Browse [contraqctor](https://github.com/AllenNeuralDynamics/contraqctor) QC resu
 ## How it works
 
 - The **runner** (`runner/`) is a Docker service that looks for new raw sessions every 15 minutes, runs their QC, and
-  writes the results to `s3://aind-scratch-data/vr-foraging/contraqctor-qc/`.
+  writes the results to an S3 bucket
 - The **viewer** (`src/`) is a static Blazor WebAssembly app that reads those results straight from S3.
 
 ## Deploy
@@ -14,9 +14,8 @@ Browse [contraqctor](https://github.com/AllenNeuralDynamics/contraqctor) QC resu
 **Viewer:** every push to `main` publishes it to GitHub Pages.
 
 **Runner:** every push to `main` that changes `runner/` publishes
-`ghcr.io/allenneuraldynamics/contraqctor-qc-runner:<commit sha>`. On our VM, set `QC_RUNNER_TAG` to that sha in the
-`versions.env` of [aind-behavior-vm-infra](https://github.com/bruno-f-cruz/aind-behavior-vm-infra), push, and run
-`./deploy.sh qc-runner homepage` on the VM. Anywhere else:
+`ghcr.io/allenneuraldynamics/contraqctor-qc-runner:<commit sha>`. Check `./runner/.env.example` for configuration settings.
+A second `yaml` file is also necessary to configure the platform we are ingest data from. This file is passed as input to the `compose` command.
 
 ```
 cp runner/.env.example runner/.env      # then edit it: every setting is explained there
@@ -24,8 +23,8 @@ cp runner/examples/platforms.vr-foraging.yaml runner/platforms.yaml
 docker compose -f runner/compose.service.yaml up -d
 ```
 
-The runner needs AWS credentials that can list, read, write and delete under the output prefix. It has no login, so
-keep it on the internal network.
+The runner needs AWS credentials that can list, read, write, and delete under the output prefix. It has no login, so
+keep it on the internal network. I strongly recommend adding prefix scoping to the credentials to prevent unwanted modifications.
 
 ## Develop
 
@@ -45,4 +44,3 @@ uv run pytest
 uv run qc-runner-service --platforms examples/platforms.vr-foraging.yaml --dry-run     # http://127.0.0.1:8080
 ```
 
-Test fixtures must be synthetic: real session results can contain people's names.
