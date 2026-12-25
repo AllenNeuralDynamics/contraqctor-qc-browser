@@ -102,6 +102,7 @@ from qc_runner.pipelines import ENTRY_POINT_GROUP, Pipeline, find_pipelines
 from qc_runner.platforms import ConfigError, Platform, filter_supported, load_platforms, platform_for
 from qc_runner.process import GB, WATCHDOG_INTERVAL, Processed, process_session
 from qc_runner.runner_errors import MAX_AUTO_RETRIES, held_back, read_runner_errors, record_runner_errors
+from qc_runner.storage import local_cache
 from qc_runner.unsupported import add_unsupported, read_unsupported, with_unsupported
 
 logger = logging.getLogger("qc_runner.cli")
@@ -274,7 +275,8 @@ def _summary(processed: Processed) -> str:
 
 def _append(cache: str, batch: Sequence[Processed]) -> None:
     entries = [(item.results, item.row.session_id, item.row.asset_name, item.row.asset_name) for item in batch]
-    stem = append_to_cache(cache, entries)
+    with local_cache(cache, with_parts=False) as folder:
+        stem = append_to_cache(folder, entries)
     logger.info("Appended %d sessions to the cache (part %s).", len(entries), stem)
 
 
@@ -782,7 +784,8 @@ class _Pass:
                 return False
             self.processed_ids += [item.row.session_id for item in batch]
             try:
-                compact_cache(self.cache)
+                with local_cache(self.cache, with_parts=True) as folder:
+                    compact_cache(folder)
             except Exception:
                 logger.exception("Could not compact the cache %s.", self.cache)
                 return False

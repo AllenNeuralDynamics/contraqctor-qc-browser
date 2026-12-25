@@ -6,8 +6,10 @@ import json
 import logging
 import os
 import re
+import tempfile
 import threading
 import time
+import uuid
 from pathlib import Path
 
 import pyarrow as pa
@@ -20,6 +22,7 @@ from qc_runner.cli import main
 from qc_runner.discover import processed_session_ids
 from qc_runner.lock import LOCK_FILE, LockLost, RunLock, store_for
 from qc_runner.process import Processed
+from qc_runner.storage import _as_path, read_cache_manifest
 
 TESTS = Path(__file__).parent
 UTC = datetime.UTC
@@ -113,6 +116,22 @@ def test_run_processes_pending_sessions_in_batches(run, out):
     for day in (1, 2, 3):
         assert (out / f"a_{day}" / "results.json").exists()
         assert not (out / f"a_{day}" / RESULTS_FOLDER).exists()
+
+
+def test_run_with_its_output_on_object_storage(run, tmp_path, monkeypatch):
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    out = f"memory://qc-{uuid.uuid4().hex}"
+
+    assert run("--output", out, "--batch-size", "2") == 0
+    assert run("--output", out, "--retry", "s2") == 0
+
+    assert processed_session_ids(f"{out}/cache") == {"s1", "s2", "s3"}
+    assert len(read_cache_manifest(_as_path(f"{out}/cache"))["tables"]["sessions"]) == 1
+    for day in (1, 2, 3):
+        assert (_as_path(out) / f"a_{day}" / "results.json").exists()
+    assert list(scratch.iterdir()) == [], "the local copies are deleted"
 
 
 def test_second_run_processes_nothing(run, out):

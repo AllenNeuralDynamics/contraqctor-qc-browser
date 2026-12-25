@@ -13,11 +13,11 @@ from typing import Any
 
 import pyarrow as pa
 import pyarrow.parquet as pq
-from contraqctor.qc.results import read_manifest
 
 from qc_runner.discover import SessionRow, _as_path, _newest_per_session, local_session_path
 from qc_runner.platforms import Platform, filter_supported
 from qc_runner.runner_errors import RunnerError, flagged, read_runner_errors
+from qc_runner.storage import read_cache_manifest
 from qc_runner.unsupported import read_unsupported, with_unsupported
 
 logger = logging.getLogger(__name__)
@@ -51,7 +51,7 @@ def cache_parts(cache_root: Any) -> tuple[Any, dict[str, list[str]]]:
     """
     root = _as_path(cache_root)
     try:
-        manifest = read_manifest(root)
+        manifest = read_cache_manifest(root)
     except Exception as error:
         raise RuntimeError(f"Could not read the cache manifest in {cache_root}: {error}") from error
     return root, manifest["tables"]

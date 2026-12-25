@@ -20,8 +20,9 @@ from typing import TYPE_CHECKING, Any
 
 import pyarrow as pa
 import pyarrow.parquet as pq
-from contraqctor.qc.results import read_manifest
 from packaging.version import InvalidVersion, Version
+
+from qc_runner.storage import _as_path, read_cache_manifest
 
 if TYPE_CHECKING:
     from qc_runner.platforms import Platform
@@ -58,19 +59,6 @@ class SessionRow:
     version: str | None = None
     """The acquisition version: from the metadata's code entries, or the table's ``version_column``; None when
     unknown."""
-
-
-def _as_path(location: Any) -> Any:
-    """Returns ``location`` as a path: a ``UPath`` for a URL string, a ``Path`` for any other string."""
-    if isinstance(location, str):
-        if "://" in location:
-            from upath import UPath
-
-            return UPath(location)
-        return Path(location)
-    if isinstance(location, os.PathLike) and not hasattr(location, "read_bytes"):
-        return Path(location)
-    return location
 
 
 def known_version(value: Any) -> str | None:
@@ -320,7 +308,7 @@ def processed_session_ids(cache_root: Any) -> set[str]:
     """
     root = _as_path(cache_root)
     try:
-        manifest = read_manifest(root)
+        manifest = read_cache_manifest(root)
     except Exception as error:
         raise RuntimeError(f"Could not read the cache manifest in {cache_root}: {_cause(error)}") from error
     done: set[str] = set()
