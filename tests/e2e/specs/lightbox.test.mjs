@@ -73,7 +73,8 @@ describe('image lightbox', () => {
     assert.equal(await page.getAttribute(`${DIALOG} .lb-open`, 'target'), '_blank');
     // the image is scaled to fit the viewport: as large as the stage allows, one side filling it
     await page.waitForFunction(() => document.querySelector('dialog.lightbox .lb-stage img').complete);
-    await page.waitForTimeout(50);
+    // measure once the opening animation, which scales the image up, is done
+    await page.$eval(DIALOG, d => Promise.all(d.getAnimations({ subtree: true }).map(a => a.finished)));
     const box = await page.locator(`${DIALOG} .lb-stage img`).boundingBox();
     const stage = await page.$eval(`${DIALOG} .lb-stage`, e => {
       const s = getComputedStyle(e);
