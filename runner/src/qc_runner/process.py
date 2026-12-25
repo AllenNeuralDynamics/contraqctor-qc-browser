@@ -37,7 +37,8 @@ from contraqctor.qc.base import Result, Status
 from contraqctor.qc.results import ResultsFile, read_results, write_results
 
 from qc_runner.child import RUNNER_SETUP_FAILED, UNSUPPORTED_MARKER, UNSUPPORTED_VERSION
-from qc_runner.discover import SessionRow, _as_path
+from qc_runner.discover import SessionRow
+from qc_runner.storage import _as_path, publish_results, temporary_folder
 
 logger = logging.getLogger(__name__)
 
@@ -307,13 +308,13 @@ def process_session(
 ) -> Processed:
     """Runs a pipeline's QC on one session in a subprocess and returns the results it leaves.
 
-    Runs ``python -m qc_runner.child <pipeline> <session_path> <output_root>/<asset_name>``, killing it (and, on POSIX,
-    the processes it started) after ``timeout_s`` seconds, or as soon as their resident memory together exceeds
-    ``memory_cap_bytes``. On Windows a kill reaches the direct child and the descendants still attached to it: a
+    Runs ``python -m qc_runner.child <pipeline> <session_path> <temporary folder>/<asset_name>``, killing it
+    (and, on POSIX, the processes it started) after ``timeout_s`` seconds, or as soon as their resident memory together
+    exceeds ``memory_cap_bytes``. On Windows a kill reaches the direct child and the descendants still attached to it: a
     process the pipeline started and detached may outlive it. If it times out, goes over the memory cap, exits
     non-zero, or exits without writing fresh results, a results folder with one ``error`` result is written in their
-    place. The pipeline writes
-    ``results.json`` and ``assets/`` directly into ``<output_root>/<asset_name>``.
+    place. The pipeline writes ``results.json`` and ``assets/`` into a temporary local folder, which is then copied to
+    ``<output_root>/<asset_name>`` and deleted.
 
     Args:
         row: The session.
@@ -336,15 +337,35 @@ def process_session(
         ChildSetupError: If the subprocess could not set up (exit code 4); nothing is written.
         Exception: If the error results folder cannot be written or no results can be read back.
     """
-    folder = _as_path(output_root) / row.asset_name
+    target = _as_path(output_root) / row.asset_name
+    with temporary_folder() as temporary:
+        folder = temporary / row.asset_name
+        processed = _process_in(
+            folder, row, str(target), pipeline, session_path, timeout_s, child_args, memory_cap_bytes, cancel
+        )
+        if processed.results is not None:
+            publish_results(folder, target)
+    return processed
+
+
+def _process_in(
+    folder: Path,
+    row: SessionRow,
+    location: str,
+    pipeline: str,
+    session_path: Path,
+    timeout_s: float,
+    child_args: Sequence[str],
+    memory_cap_bytes: int | None,
+    cancel: threading.Event | None,
+) -> Processed:
+    """:func:`process_session` with the results left in the local ``folder``; ``location`` is where they will go."""
     started = datetime.datetime.now(datetime.UTC)
     outcome = _run_child(pipeline, session_path, str(folder), timeout_s, child_args, memory_cap_bytes, cancel)
     code, stderr = outcome.code, outcome.stderr
     measured = {"seconds": outcome.seconds, "peak_rss_bytes": outcome.peak_rss_bytes}
     if outcome.unsupported is not None:
-        return Processed(
-            row=row, location=str(folder), results=None, unsupported_version=outcome.unsupported, **measured
-        )
+        return Processed(row=row, location=location, results=None, unsupported_version=outcome.unsupported, **measured)
     if code == RUNNER_SETUP_FAILED:
         reason = _last_line(stderr)
         raise ChildSetupError(f"The QC process could not set up: {reason or 'exit code 4'}")
@@ -359,13 +380,13 @@ def process_session(
     else:
         results, reason = _fresh_results(folder, started)
         if results is not None:
-            return Processed(row=row, location=str(folder), results=results, **measured)
+            return Processed(row=row, location=location, results=results, **measured)
         message = f"The QC process exited with code 0 but wrote no results: {reason}"
     logger.warning("Session %s (%s): %s", row.session_id, pipeline, message)
     _write_error(folder, message, stderr)
     return Processed(
         row=row,
-        location=str(folder),
+        location=location,
         results=read_results(folder),
         timed_out=code is None and not outcome.stopped_for_memory,
         stopped_for_memory=outcome.stopped_for_memory,
