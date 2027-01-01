@@ -8,12 +8,17 @@ from urllib.parse import urlsplit
 
 from prefect import flow, get_run_logger
 
-PlatformId = Literal["vr-foraging", "dynamic-foraging", "fip"]
+TaskLogicName = Literal["AindVrForaging", "AindDynamicForaging", "AindPhysioFip"]
+PLATFORM_IDS: dict[TaskLogicName, str] = {
+    "AindVrForaging": "vr-foraging",
+    "AindDynamicForaging": "dynamic-foraging",
+    "AindPhysioFip": "fip",
+}
 
 
 @flow(name="platform-qc")
 def run_platform(
-    platform: PlatformId,
+    platform: TaskLogicName,
     image: str,
     raw_data_mount: str,
     output: str,
@@ -31,7 +36,7 @@ def run_platform(
     if limit is not None and limit < 1:
         raise ValueError("limit must be positive")
     mounts = ["--mount", f"type=bind,source={mount},target=/mnt/aind-open-data,readonly"]
-    runner_args = ["run", "--platform", platform, "--output", output]
+    runner_args = ["run", "--platform", PLATFORM_IDS[platform], "--output", output]
     if platforms_file:
         registry = Path(platforms_file).resolve()
         if not registry.is_file():

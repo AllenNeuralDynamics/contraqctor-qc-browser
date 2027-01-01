@@ -5,6 +5,9 @@ tracks scheduling, run state, and logs. Each image contains its own pipeline env
 format. Pipeline defaults come from the code installed in each image. The static browser reads the published result
 roots.
 
+The Prefect `platform` parameter uses the upstream task-logic names `AindVrForaging`, `AindDynamicForaging`, and
+`AindPhysioFip`. The flow translates them to the corresponding IDs in the runner registry.
+
 ## Register a deployment
 
 Use a Prefect process work pool on a host with Docker and the repository checkout. Mount `aind-open-data` on the host
