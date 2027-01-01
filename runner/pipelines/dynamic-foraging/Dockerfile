@@ -24,7 +24,7 @@ RUN apt-get update \
 
 COPY --from=build /opt/qc /opt/qc
 WORKDIR /app
-COPY pipelines/dynamic-foraging/flow.py pipelines/dynamic-foraging/platforms.yaml ./
+COPY pipelines/dynamic-foraging/platforms.yaml ./
 ENV PATH=/opt/qc/bin:$PATH \
     MPLBACKEND=Agg \
     PYTHONUNBUFFERED=1 \

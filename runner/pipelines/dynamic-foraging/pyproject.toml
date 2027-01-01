@@ -5,9 +5,6 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "aind-behavior-dynamic-foraging",
     "contraqctor-qc-runner",
-    # Prefect's server still passes the deprecated min_items argument to FastAPI.
-    "fastapi==0.139.0",
-    "prefect>=3,<4",
 ]
 
 [project.entry-points."contraqctor.qc_pipelines"]

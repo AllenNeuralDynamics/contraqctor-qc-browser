@@ -20,3 +20,5 @@ The default command previews up to one session. For a publishing pass, append
 `qc-runner run --platform fip --limit 1 --output <dedicated-results-root>`. Use a writable mounted directory or
 an S3 results root with credentials. Open the published root in the static viewer with `?root=<results-URL>`.
 The FIP and VR Foraging outputs use separate roots even when they refer to the same raw session.
+
+See [shared Prefect deployments](../../orchestration/README.md) to run FIP from Prefect.
