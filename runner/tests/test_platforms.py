@@ -331,6 +331,20 @@ def test_config_path_prefers_the_argument_over_the_variable(monkeypatch, tmp_pat
     assert config_path() == tmp_path / "env.yaml"
 
 
+def test_explicit_platform_uses_installed_defaults_and_accepts_yaml_override(monkeypatch):
+    monkeypatch.delenv("QC_RUNNER_PLATFORMS_FILE")
+
+    defaults = load_platforms(platform_id="vr-foraging")["vr-foraging"]
+    example = load_platforms(EXAMPLE_REGISTRY, platform_id="vr-foraging")["vr-foraging"]
+
+    assert defaults.query_filter == example.query_filter
+    assert defaults.rules == example.rules
+    assert defaults.output == "/tmp/vr-foraging-qc"
+
+    monkeypatch.setenv("QC_RUNNER_PLATFORMS_FILE", str(EXAMPLE_REGISTRY))
+    assert load_platforms(platform_id="vr-foraging")["vr-foraging"] == example
+
+
 def test_the_cli_without_a_registry_exits_cleanly(capsys, monkeypatch):
     monkeypatch.delenv("QC_RUNNER_PLATFORMS_FILE")
     from qc_runner.cli import main

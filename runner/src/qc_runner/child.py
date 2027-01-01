@@ -131,7 +131,7 @@ def _unsupported_version(session: Path, inference: str, platform_id: str, platfo
     from qc_runner.platforms import load_object, load_platforms, release_of
 
     try:
-        platforms = load_platforms(platforms_file)
+        platforms = load_platforms(platforms_file, platform_id=platform_id)
         if platform_id not in platforms:
             raise KeyError(f"no platform {platform_id!r} in the registry ({', '.join(platforms)})")
         platform = platforms[platform_id]
