@@ -1,0 +1,19 @@
+pull:
+  - prefect.deployments.steps.set_working_directory:
+      directory: /app
+
+deployments:
+  - name: pilot
+    entrypoint: flow.py:run_dynamic_foraging
+    tags: [qc, dynamic-foraging]
+    concurrency_limit: 1
+    parameters:
+      output: "{{ $QC_DYNAMIC_OUTPUT }}"
+      dry_run: true
+      limit: 1
+    work_pool:
+      name: "{{ $QC_PREFECT_DOCKER_POOL }}"
+      job_variables:
+        image: "{{ $QC_DYNAMIC_IMAGE }}"
+        volumes:
+          - "{{ $QC_RAW_DATA_MOUNT }}:/mnt/aind-open-data:ro"
