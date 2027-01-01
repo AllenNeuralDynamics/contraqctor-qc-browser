@@ -5,8 +5,10 @@ tracks scheduling, run state, and logs. Each image contains its own pipeline env
 format. Pipeline defaults come from the code installed in each image. The static browser reads the published result
 roots.
 
-The Prefect `platform` parameter uses the upstream task-logic names `AindVrForaging`, `AindDynamicForaging`, and
-`AindPhysioFip`. The flow translates them to the corresponding IDs in the runner registry.
+The Prefect deployments and runner platform IDs use the upstream task-logic names `AindVrForaging`,
+`AindDynamicForaging`, and `AindPhysioFip`. YAML registry overrides must use these IDs for the corresponding workers.
+If the earlier Prefect deployments were already registered under short names, pause those deployments before
+enabling schedules on the new names.
 
 ## Register a deployment
 

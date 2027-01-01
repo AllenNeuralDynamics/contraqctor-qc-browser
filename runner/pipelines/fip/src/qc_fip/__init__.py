@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 def platform() -> Platform:
     code = "aind-physiology-fip"
     return Platform(
-        id="fip",
+        id="AindPhysioFip",
         name="FIP",
         pipeline="fip",
         query="qc_runner.discover:query_metadata_db",

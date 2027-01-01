@@ -8,7 +8,7 @@ dependencies = ["aind-physiology-fip[data]", "contraqctor-qc-runner"]
 fip = "qc_fip:run_qc"
 
 [project.entry-points."contraqctor.qc_platforms"]
-fip = "qc_fip:platform"
+AindPhysioFip = "qc_fip:platform"
 
 [build-system]
 requires = ["hatchling"]

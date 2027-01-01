@@ -3,10 +3,10 @@ pull:
       directory: "{{ $QC_ORCHESTRATION_DIR }}"
 
 deployments:
-  - name: vr-foraging
+  - name: AindVrForaging
     entrypoint: flow.py:run_platform
     concurrency_limit: 1
-    tags: [qc, vr-foraging]
+    tags: [qc, AindVrForaging]
     work_pool: &work_pool
       name: "{{ $QC_PREFECT_PROCESS_POOL }}"
     parameters:
@@ -14,20 +14,20 @@ deployments:
       image: "{{ $QC_VR_IMAGE }}"
       output: "{{ $QC_VR_OUTPUT }}"
       raw_data_mount: "{{ $QC_RAW_DATA_MOUNT }}"
-  - name: dynamic-foraging
+  - name: AindDynamicForaging
     entrypoint: flow.py:run_platform
     concurrency_limit: 1
-    tags: [qc, dynamic-foraging]
+    tags: [qc, AindDynamicForaging]
     work_pool: *work_pool
     parameters:
       platform: AindDynamicForaging
       image: "{{ $QC_DYNAMIC_IMAGE }}"
       output: "{{ $QC_DYNAMIC_OUTPUT }}"
       raw_data_mount: "{{ $QC_RAW_DATA_MOUNT }}"
-  - name: fip
+  - name: AindPhysioFip
     entrypoint: flow.py:run_platform
     concurrency_limit: 1
-    tags: [qc, fip]
+    tags: [qc, AindPhysioFip]
     work_pool: *work_pool
     parameters:
       platform: AindPhysioFip

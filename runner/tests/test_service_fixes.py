@@ -93,7 +93,7 @@ def test_a_real_qc_runner_run_with_the_lock_held_is_skipped(tmp_path, monkeypatc
     )
     config = tmp_path / "platforms.yaml"
     config.write_text(
-        "platforms:\n  - id: vr-foraging\n    name: VR Foraging\n    session_table: x\n    pipeline: writes\n"
+        "platforms:\n  - id: AindVrForaging\n    name: VR Foraging\n    session_table: x\n    pipeline: writes\n"
         "    output: x\n    version_column: dataset_version\n",
         encoding="utf-8",
     )
@@ -127,18 +127,18 @@ def test_progress_does_not_wait_for_the_lock_check(tmp_path):
         return None
 
     harness = Harness(tmp_path, lock_check=slow_lock_check)
-    starter = threading.Thread(target=harness.manager.start, args=("vr-foraging", MANUAL))
+    starter = threading.Thread(target=harness.manager.start, args=("AindVrForaging", MANUAL))
     starter.start()
     assert entered.wait(5)
     began = time.monotonic()
-    assert harness.manager.progress("vr-foraging") is None
-    assert harness.manager.active("vr-foraging") is None
+    assert harness.manager.progress("AindVrForaging") is None
+    assert harness.manager.active("AindVrForaging") is None
     assert time.monotonic() - began < 1
     with pytest.raises(Busy):  # the slot is reserved while the check runs
-        harness.manager.start("vr-foraging", MANUAL)
+        harness.manager.start("AindVrForaging", MANUAL)
     release.set()
     starter.join(10)
-    harness.manager.wait(harness.store.last_run("vr-foraging").id, 10)
+    harness.manager.wait(harness.store.last_run("AindVrForaging").id, 10)
     assert len(harness.popen.calls) == 1
 
 
@@ -213,7 +213,7 @@ def test_only_trusted_hosts_are_answered(tmp_path, host, status):
 
 def test_pages_cannot_be_framed(tmp_path):
     client = _client(tmp_path, allowed_hosts=("testserver",))
-    response = client.get("/p/vr-foraging")
+    response = client.get("/p/AindVrForaging")
     assert response.headers["X-Frame-Options"] == "DENY"
     assert response.headers["Content-Security-Policy"] == "frame-ancestors 'none'"
     assert response.headers["X-Content-Type-Options"] == "nosniff"
@@ -276,7 +276,7 @@ def test_the_child_is_killed_when_reading_its_output_fails(tmp_path):
     run = harness.start(MANUAL)
     assert harness.popen.processes[0].killed
     assert run.status == FAILED and run.note.startswith("The run was stopped: OSError")
-    assert harness.manager.active("vr-foraging") is None
+    assert harness.manager.active("AindVrForaging") is None
 
 
 # 10. A failed load is kept and retried later, not on every request.

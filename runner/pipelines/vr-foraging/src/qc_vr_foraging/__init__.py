@@ -11,7 +11,7 @@ from qc_runner.platforms import Notifications, Platform, VersionRule
 def platform() -> Platform:
     code = "aind-behavior-vr-foraging"
     return Platform(
-        id="vr-foraging",
+        id="AindVrForaging",
         name="VR Foraging",
         pipeline="vr_foraging",
         query="qc_runner.discover:query_metadata_db",

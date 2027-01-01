@@ -30,4 +30,4 @@ ENV PATH=/opt/qc/bin:$PATH \
 
 USER qcrunner
 ENTRYPOINT ["tini", "-g", "--"]
-CMD ["qc-runner", "run", "--platform", "dynamic-foraging", "--dry-run", "--limit", "1"]
+CMD ["qc-runner", "run", "--platform", "AindDynamicForaging", "--dry-run", "--limit", "1"]

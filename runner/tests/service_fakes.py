@@ -35,7 +35,7 @@ def day(number: int, hour: int = 10) -> datetime.datetime:
 
 def platform(tmp_path: Path, **changes) -> Platform:
     """The packaged VR Foraging platform, with a local output folder."""
-    base = load_platforms(EXAMPLE_REGISTRY)["vr-foraging"]
+    base = load_platforms(EXAMPLE_REGISTRY)["AindVrForaging"]
     defaults = {
         "output": str(tmp_path / "out"),
         "session_table": str(tmp_path / "session.parquet"),

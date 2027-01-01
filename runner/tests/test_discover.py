@@ -335,7 +335,7 @@ def _record(name="900001_2026-01-05_10-00-00", start="2026-01-05T10:00:00Z", cod
 def _db_platform(**changes):
     from qc_runner.platforms import load_platforms
 
-    base = load_platforms(EXAMPLE_REGISTRY)["vr-foraging"]
+    base = load_platforms(EXAMPLE_REGISTRY)["AindVrForaging"]
     return dataclasses.replace(base, **changes)
 
 
@@ -374,7 +374,7 @@ def test_query_filter_and_database(monkeypatch):
     assert client.kwargs["collection"] == "data_assets"
     assert client.kwargs["host"] == "api.allenneuraldynamics.org"
     (call,) = client.calls
-    # vr-foraging finds only sessions from 1.0.0 on, compared in the database; the "." guard leaves out commit hashes.
+    # The database filters for versions from 1.0.0 on. The "." guard leaves out commit hashes.
     assert call["filter_query"] == {
         "data_description.data_level": "raw",
         "acquisition.acquisition_type": "AindVrForaging",
@@ -476,7 +476,7 @@ def test_a_platform_without_a_query_filter_cannot_be_queried_and_errors_never_sh
     custom = {"acquisition.acquisition_type": "VerySpecificValue"}
     with pytest.raises(RuntimeError) as error:
         query_metadata_db(_db_platform(query_filter=custom), client=FakeClient(error=ConnectionError("unreachable")))
-    assert "VerySpecificValue" not in str(error.value) and "vr-foraging" in str(error.value)
+    assert "VerySpecificValue" not in str(error.value) and "AindVrForaging" in str(error.value)
 
 
 def test_a_query_error_shows_its_type_and_http_status_only():

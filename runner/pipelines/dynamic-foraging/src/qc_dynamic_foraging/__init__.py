@@ -10,7 +10,7 @@ from qc_runner.platforms import Platform
 def platform() -> Platform:
     code = "aind-behavior-dynamic-foraging"
     return Platform(
-        id="dynamic-foraging",
+        id="AindDynamicForaging",
         name="Dynamic Foraging",
         pipeline="dynamic_foraging",
         query="qc_runner.discover:query_metadata_db",

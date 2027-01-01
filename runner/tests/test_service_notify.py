@@ -87,7 +87,7 @@ def test_a_card_with_id_lists_and_links(webhook):
         ["A line."],
         facts={"QC'd": "400", "Runner errors": "60"},
         id_groups={"Runner errors": ids, "Empty": []},
-        links=[("Open the status page", "http://runner.internal/p/vr-foraging"), ("Open the viewer", "http://v/")],
+        links=[("Open the status page", "http://runner.internal/p/AindVrForaging"), ("Open the viewer", "http://v/")],
         tone="attention",
     )
     TeamsNotifier(ENV).send(message)
@@ -100,7 +100,7 @@ def test_a_card_with_id_lists_and_links(webhook):
     assert card["body"][4]["text"].startswith("s0 s1 ") and card["body"][4]["text"].endswith("(and 10 more)")
     assert len(card["body"]) == 5  # an empty id list is left out
     assert card["actions"] == [
-        {"type": "Action.OpenUrl", "title": "Open the status page", "url": "http://runner.internal/p/vr-foraging"},
+        {"type": "Action.OpenUrl", "title": "Open the status page", "url": "http://runner.internal/p/AindVrForaging"},
         {"type": "Action.OpenUrl", "title": "Open the viewer", "url": "http://v/"},
     ]
 

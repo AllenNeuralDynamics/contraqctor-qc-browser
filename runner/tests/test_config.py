@@ -40,7 +40,7 @@ def test_defaults():
     assert config.output is None and config.workers is None and config.viewer_url is None and config.query is None
     assert config.webhook_set is False
     vrf = deployment_platform(config, registry())
-    assert vrf.id == "vr-foraging" and vrf.workers == 1
+    assert vrf.id == "AindVrForaging" and vrf.workers == 1
     assert vrf.query_filter == json.loads(DEFAULT_QUERY)
 
 
@@ -58,9 +58,9 @@ def test_single_platform_env_names(tmp_path):
     assert vrf.notifications.webhook_env == "QC_RUNNER_TEAMS_WEBHOOK"
     # The removed per-platform names are not read.
     old = load_config({"QC_RUNNER_VR_FORAGING_OUTPUT": "s3://b/old", "QC_RUNNER_VR_FORAGING_WORKERS": "3"})
-    assert deployment_platform(old, registry()).output == registry()["vr-foraging"].output
+    assert deployment_platform(old, registry()).output == registry()["AindVrForaging"].output
     # A registry with two platforms is refused, naming the variable that points at it.
-    two = {**registry(), "other": dataclasses.replace(registry()["vr-foraging"], id="other")}
+    two = {**registry(), "other": dataclasses.replace(registry()["AindVrForaging"], id="other")}
     with pytest.raises(ConfigError, match="QC_RUNNER_PLATFORMS_FILE"):
         deployment_platform(load_config({}), two)
 
@@ -82,7 +82,7 @@ def test_query_json_verbatim_and_invalid():
 
 
 def test_registry_query_filter_is_the_filter_verbatim():
-    assert json.dumps(registry()["vr-foraging"].query_filter, separators=(",", ":")) == DEFAULT_QUERY
+    assert json.dumps(registry()["AindVrForaging"].query_filter, separators=(",", ":")) == DEFAULT_QUERY
 
 
 def test_report_time_parsing():
@@ -166,8 +166,8 @@ def test_env_example_lists_every_variable():
 
 
 def test_registry_workers_are_kept_unless_the_environment_sets_them():
-    base = registry()["vr-foraging"]
-    custom = {"vr-foraging": dataclasses.replace(base, workers=3)}
+    base = registry()["AindVrForaging"]
+    custom = {"AindVrForaging": dataclasses.replace(base, workers=3)}
     assert deployment_platform(load_config({}), custom).workers == 3
     assert deployment_platform(load_config({"QC_RUNNER_WORKERS": "2"}), custom).workers == 2
 
@@ -183,8 +183,8 @@ def test_the_service_runs_the_registry_platform_with_the_config(tmp_path):
 
     config = load_config({"QC_RUNNER_OUTPUT": str(tmp_path / "out"), "QC_RUNNER_MAX_RUNTIME_HOURS": "6.5"})
     service = Service(Settings(data_dir=tmp_path / "data", scheduler=False, config=config), notifiers={})
-    vrf = service.platforms["vr-foraging"]
-    assert list(service.platforms) == ["vr-foraging"]
+    vrf = service.platforms["AindVrForaging"]
+    assert list(service.platforms) == ["AindVrForaging"]
     assert vrf.output == str(tmp_path / "out")
     command = service.manager.command(vrf)
     assert command[command.index("--output") + 1] == str(tmp_path / "out")
@@ -196,7 +196,7 @@ def test_the_service_refuses_a_registry_of_two_platforms(tmp_path):
     from qc_runner.service.app import Service, Settings
 
     text = EXAMPLE_REGISTRY.read_text(encoding="utf-8")
-    entry = text[text.index("  - id: vr-foraging") :].replace("id: vr-foraging", "id: other", 1)
+    entry = text[text.index("  - id: AindVrForaging") :].replace("id: AindVrForaging", "id: other", 1)
     two = tmp_path / "platforms.yaml"
     two.write_text(text + entry, encoding="utf-8")
     settings = Settings(data_dir=tmp_path / "data", scheduler=False, config=load_config({}), platforms_path=two)

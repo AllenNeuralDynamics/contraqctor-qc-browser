@@ -11,7 +11,7 @@ dependencies = [
 vr_foraging = "qc_vr_foraging:run_qc"
 
 [project.entry-points."contraqctor.qc_platforms"]
-vr-foraging = "qc_vr_foraging:platform"
+AindVrForaging = "qc_vr_foraging:platform"
 
 [build-system]
 requires = ["hatchling"]

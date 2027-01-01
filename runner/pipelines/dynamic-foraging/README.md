@@ -20,7 +20,7 @@ below with the target asset name and a dedicated writable results root. Pass thr
 ```sh
 docker run --rm -v /absolute/path/to/aind-open-data:/mnt/aind-open-data:ro \
   -v /absolute/path/to/writable-results:/results qc-dynamic-foraging:pilot \
-  qc-runner run --platform dynamic-foraging --limit 1 --output /results \
+  qc-runner run --platform AindDynamicForaging --limit 1 --output /results \
   --query '{"name":"ASSET_NAME","data_description.data_level":"raw","acquisition.data_streams.code.name":"aind-behavior-dynamic-foraging"}'
 ```
 
