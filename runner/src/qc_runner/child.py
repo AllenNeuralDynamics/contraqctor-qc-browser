@@ -32,14 +32,14 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from qc_runner.pipelines import ENTRY_POINT_GROUP, Pipeline, load_pipelines
+from qc_runner.pipelines import ENTRY_POINT_GROUP, IMPORTED_RESULTS, InputNotReady, Pipeline, load_pipelines
 
 EXTRA_PIPELINES_ENV = "QC_RUNNER_EXTRA_PIPELINES"
 UNKNOWN_PIPELINE = 2
 UNSUPPORTED_VERSION = 3
 RUNNER_SETUP_FAILED = 4
-"""The exit code of a child that could not set up (the platform registry or the version inference cannot be loaded):
-a runner error, not a QC result."""
+"""The child could not set up or its input was not ready. No QC result is published."""
+IMPORTED_RESULTS_EXIT = 5
 UNSUPPORTED_MARKER = "QC-RUNNER-UNSUPPORTED"
 """The stdout line ``QC-RUNNER-UNSUPPORTED <version>`` of a child that exits with ``UNSUPPORTED_VERSION``."""
 OOM_SCORE_ADJ = Path("/proc/self/oom_score_adj")
@@ -178,8 +178,12 @@ def main(argv: list[str] | None = None) -> int:
         if version is not None:
             print(f"{UNSUPPORTED_MARKER} {version}", flush=True)
             return UNSUPPORTED_VERSION
-    pipeline(Path(session), _output(output))
-    return 0
+    try:
+        result = pipeline(Path(session), _output(output))
+    except InputNotReady as error:
+        print(str(error), file=sys.stderr)
+        return RUNNER_SETUP_FAILED
+    return IMPORTED_RESULTS_EXIT if result is IMPORTED_RESULTS else 0
 
 
 if __name__ == "__main__":
