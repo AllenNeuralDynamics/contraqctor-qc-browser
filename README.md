@@ -17,6 +17,9 @@ Browse [contraqctor](https://github.com/AllenNeuralDynamics/contraqctor) QC resu
 `ghcr.io/allenneuraldynamics/contraqctor-qc-runner:<commit sha>`. Check `./runner/.env.example` for configuration settings.
 A second `yaml` file is also necessary to configure the platform we are ingest data from. This file is passed as input to the `compose` command.
 
+The VR Foraging image builds from `runner/pipelines/vr-foraging/Dockerfile` with `runner/` as the build context.
+The existing `runner/Dockerfile` path is a symlink to the pipeline's Dockerfile.
+
 ```
 cp runner/.env.example runner/.env      # then edit it: every setting is explained there
 cp runner/examples/platforms.vr-foraging.yaml runner/platforms.yaml

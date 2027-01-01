@@ -1,4 +1,4 @@
-"""The ``vr_foraging`` pipeline (registered in ``pyproject.toml``); task packages ship no runner glue."""
+"""Adapt the VR Foraging QC suite to the shared runner."""
 
 from aind_behavior_vr_foraging.data_contract import dataset as open_session
 from aind_behavior_vr_foraging.data_qc.data_qc import make_qc_runner
