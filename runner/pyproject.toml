@@ -6,19 +6,13 @@ license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
     "contraqctor[cache]>=0.7.2,<0.8",
-    "aind-behavior-vr-foraging[data]>=1.5.0,<2",
     "universal-pathlib",
     "s3fs",
     "pyarrow",
-    "fastapi>=0.168.3",
-    "uvicorn>=0.58.0",
-    "jinja2>=3.1.6",
-    "python-multipart>=0.0.37",
     "pyyaml>=6.0.5",
     "packaging>=26.4",
     "aind-data-access-api>=1.10.1",
     "psutil>=7.2.2",
-    "mcp==2.4.0",
 ]
 
 [project.scripts]
@@ -30,11 +24,22 @@ qc-runner-service = "qc_runner.service.__main__:main"
 vr_foraging = "qc_runner.vr_foraging:run_qc"
 
 [dependency-groups]
+vr-foraging = ["aind-behavior-vr-foraging[data]>=1.5.0,<2"]
+service = [
+    "fastapi>=0.168.3",
+    "uvicorn>=0.58.0",
+    "jinja2>=3.1.6",
+    "python-multipart>=0.0.37",
+    "mcp==2.4.0",
+]
 dev = [
     "httpx2>=2.18.1",
     "pytest",
     "ruff",
 ]
+
+[tool.uv]
+default-groups = ["dev", "service", "vr-foraging"]
 
 [build-system]
 requires = ["hatchling"]
