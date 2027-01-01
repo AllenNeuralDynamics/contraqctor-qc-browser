@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-ENTRYPOINT = Path(__file__).resolve().parents[1] / "docker-entrypoint.sh"
+ENTRYPOINT = Path(__file__).resolve().parents[1] / "pipelines" / "vr-foraging" / "docker-entrypoint.sh"
 BASH = shutil.which("bash")
 
 pytestmark = pytest.mark.skipif(

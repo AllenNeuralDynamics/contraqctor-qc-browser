@@ -24,7 +24,7 @@
 # and drops its mount namespace with the mount in it. Nothing is mounted on the host, so no stale mount is left, and
 # a restarted container mounts afresh.
 #
-# The functions are sourced by the runner's tests (tests/test_entrypoint.py), which stub mount-s3, setpriv and id.
+# The runner's entrypoint tests source these functions and stub mount-s3, setpriv and id.
 set -euo pipefail
 
 MOUNT_POINT=/mnt/aind-open-data
