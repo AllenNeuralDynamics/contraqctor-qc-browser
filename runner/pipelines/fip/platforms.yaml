@@ -1,0 +1,13 @@
+platforms:
+  - id: fip
+    name: FIP
+    pipeline: fip
+    query: qc_runner.discover:query_metadata_db
+    query_filter:
+      data_description.data_level: raw
+      acquisition.data_streams.code.name: aind-physiology-fip
+    version_code_name: aind-physiology-fip
+    version_inference: qc_fip:infer_version
+    contract: aind_physiology_fip.data_contract:FipDataset
+    mount: s3://aind-open-data/=/mnt/aind-open-data
+    output: /tmp/fip-qc
