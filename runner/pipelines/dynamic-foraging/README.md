@@ -26,3 +26,21 @@ docker run --rm -v /absolute/path/to/aind-open-data:/mnt/aind-open-data:ro \
 
 To open published results, serve the results root over HTTP and pass its URL as `?root=` to the existing viewer.
 For browser access across origins, configure the results host to allow requests from the viewer.
+
+## Prefect
+
+Use an existing Docker work pool and worker. The image must be available to that worker, and the mount path must
+exist on the worker's Docker host. Configure AWS credentials on the work pool for a writable S3 results root.
+
+```sh
+cd runner/pipelines/dynamic-foraging
+export QC_DYNAMIC_IMAGE=qc-dynamic-foraging:pilot
+export QC_PREFECT_DOCKER_POOL=qc-docker
+export QC_RAW_DATA_MOUNT=/absolute/path/to/aind-open-data
+export QC_DYNAMIC_OUTPUT=s3://your-bucket/dynamic-foraging/qc
+uv run --locked prefect deploy --name pilot
+```
+
+The deployment is on demand, with a one-session dry run by default. To publish, start a run in the Prefect UI and set
+`dry_run` to `false`. Prefect records the pass status and runner logs. The published QC results show the individual
+session outcomes, including failed checks.
