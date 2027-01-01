@@ -29,8 +29,9 @@ docker compose -f runner/compose.service.yaml up -d
 The runner needs AWS credentials that can list, read, write, and delete under the output prefix. It has no login, so
 keep it on the internal network. I strongly recommend adding prefix scoping to the credentials to prevent unwanted modifications.
 
-The [Dynamic Foraging pilot](runner/pipelines/dynamic-foraging/README.md) has its own worker image and a Prefect
-deployment. It publishes the same cache and artifact format for the static viewer.
+The [Dynamic Foraging](runner/pipelines/dynamic-foraging/README.md) and [FIP](runner/pipelines/fip/README.md)
+workers publish the same cache and artifact format for the static viewer. The
+[Prefect project](runner/orchestration/README.md) can run all three pipeline images.
 
 ## Develop
 
