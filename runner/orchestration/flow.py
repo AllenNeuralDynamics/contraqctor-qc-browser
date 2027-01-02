@@ -1,16 +1,21 @@
 """Run an independently packaged QC worker from a Prefect process work pool."""
 
+import os
 import subprocess
+from dataclasses import dataclass
 from datetime import UTC
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 from prefect import flow, get_run_logger
 from prefect.runtime import flow_run
 
 TaskLogicName = Literal["AindVrForaging", "AindDynamicForaging", "AindPhysioFip"]
+AWS_ENV = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_DEFAULT_REGION")
+TEAMS_WEBHOOK = "QC_RUNNER_TEAMS_WEBHOOK"
 
 
 def pipeline_run_name() -> str:
@@ -35,21 +40,18 @@ def run_platform(
     retry_session_ids: list[str] | None = None,
 ) -> None:
     """Run a single pipeline pass in its pinned container."""
-    mount = Path(raw_data_mount)
-    if not mount.is_absolute() or not mount.is_dir():
-        raise ValueError("raw_data_mount must be the absolute path of a mounted raw bucket on the worker")
+    mounts = [raw_mount(raw_data_mount)]
     root = urlsplit(output)
     if root.scheme != "s3" or not root.netloc or not root.path.strip("/"):
         raise ValueError("output must be a dedicated S3 prefix")
     if limit is not None and limit < 1:
         raise ValueError("limit must be positive")
-    mounts = ["--mount", f"type=bind,source={mount},target=/mnt/aind-open-data,readonly"]
     runner_args = ["run", "--platform", platform, "--output", output, "--back-off"]
     if platforms_file:
         registry = Path(platforms_file).resolve()
         if not registry.is_file():
             raise ValueError("platforms_file must be a readable registry on the worker")
-        mounts.extend(["--mount", f"type=bind,source={registry},target=/qc-platforms.yaml,readonly"])
+        mounts.append(bind(registry, "/qc-platforms.yaml", readonly=True))
         runner_args.extend(["--platforms", "/qc-platforms.yaml"])
     if dry_run:
         runner_args.append("--dry-run")
@@ -59,6 +61,31 @@ def run_platform(
     elif limit is not None:
         runner_args.extend(["--limit", str(limit)])
 
+    run_image(image, "qc-runner", runner_args, mounts=mounts)
+
+
+def bind(source: str | Path, destination: str, *, readonly: bool = False) -> str:
+    path = Path(source)
+    if not path.is_absolute() or not path.exists():
+        raise ValueError(f"The bind source for {destination} must be an existing absolute path on the worker.")
+    return f"type=bind,source={path},target={destination}" + (",readonly" if readonly else "")
+
+
+def raw_mount(source: str) -> str:
+    if not Path(source).is_dir():
+        raise ValueError("raw_data_mount must be the absolute path of a mounted raw bucket on the worker")
+    return bind(source, "/mnt/aind-open-data", readonly=True)
+
+
+def run_image(
+    image: str,
+    entrypoint: str,
+    args: list[str],
+    *,
+    mounts: list[str],
+    user: str = "10001",
+    environment: tuple[str, ...] = AWS_ENV,
+) -> None:
     logger = get_run_logger()
     with TemporaryDirectory(prefix="prefect-qc-") as temporary:
         container_id = Path(temporary) / "cid"
@@ -68,23 +95,16 @@ def run_platform(
             "--rm",
             "--init",
             "--user",
-            "10001",
+            user,
             "--cidfile",
             str(container_id),
-            *mounts,
-            "--env",
-            "AWS_ACCESS_KEY_ID",
-            "--env",
-            "AWS_SECRET_ACCESS_KEY",
-            "--env",
-            "AWS_SESSION_TOKEN",
-            "--env",
-            "AWS_DEFAULT_REGION",
+            *(item for mount in mounts for item in ("--mount", mount)),
+            *(item for variable in environment for item in ("--env", variable)),
             "--entrypoint",
-            "qc-runner",
+            entrypoint,
             "--",
             image,
-            *runner_args,
+            *args,
         ]
 
         with subprocess.Popen(
@@ -102,3 +122,76 @@ def run_platform(
                         subprocess.run(["docker", "stop", container_id.read_text().strip()], check=False)
                     else:
                         process.terminate()
+
+
+@dataclass
+class ReportPipeline:
+    platform: TaskLogicName
+    image: str
+    output: str
+    platforms_file: str | None = None
+
+
+@flow(name="qc-teams-report", retries=1, retry_delay_seconds=3600)
+def run_teams_report(
+    pipelines: list[ReportPipeline],
+    raw_data_mount: str,
+    dry_run: bool = True,
+    timezone: str = "America/Los_Angeles",
+) -> None:
+    """Collect each pipeline's report in its own environment and post one combined digest."""
+    if not pipelines or len({pipeline.platform for pipeline in pipelines}) != len(pipelines):
+        raise ValueError("Configure each pipeline once in the Teams report.")
+    if not dry_run and not os.environ.get(TEAMS_WEBHOOK):
+        raise ValueError(f"Set {TEAMS_WEBHOOK} in the worker environment before enabling Teams delivery.")
+    state_dir = os.environ.get("QC_REPORT_STATE_DIR")
+    if not state_dir or not Path(state_dir).is_dir():
+        raise ValueError("Set QC_REPORT_STATE_DIR to a persistent, writable directory on the worker.")
+    raw = raw_mount(raw_data_mount)
+    at = flow_run.scheduled_start_time.astimezone(ZoneInfo(timezone)).isoformat()
+    common = ["--state-dir", "/report-state", "--at", at]
+    module = ["-m", "qc_runner.service.digest"]
+    user = f"{os.getuid()}:{os.getgid()}"
+    with TemporaryDirectory(prefix="qc-teams-report-", dir=state_dir) as work:
+        state = bind(state_dir, "/report-state")
+        scratch = bind(work, "/report-work")
+        reports = []
+        for pipeline in pipelines:
+            report = f"/report-work/{pipeline.platform}.json"
+            args = [
+                *module,
+                "collect",
+                *common,
+                "--platform",
+                pipeline.platform,
+                "--output",
+                pipeline.output,
+                "--report-file",
+                report,
+            ]
+            mounts = [state, scratch, raw]
+            if pipeline.platforms_file:
+                registry = Path(pipeline.platforms_file).resolve()
+                if not registry.is_file():
+                    raise ValueError("platforms_file must be a readable registry on the worker")
+                mounts.append(bind(registry, "/qc-platforms.yaml", readonly=True))
+                args.extend(["--platforms", "/qc-platforms.yaml"])
+            run_image(
+                pipeline.image,
+                "python",
+                args,
+                mounts=mounts,
+                user=user,
+                environment=(*AWS_ENV, "HOME=/tmp", "QC_RUNNER_VIEWER_URL"),
+            )
+            reports.append(report)
+
+        preview = ["--dry-run"] if dry_run else []
+        run_image(
+            pipelines[0].image,
+            "python",
+            [*module, "send", *common, *preview, *reports],
+            mounts=[state, bind(work, "/report-work", readonly=True)],
+            user=user,
+            environment=("HOME=/tmp",) if dry_run else ("HOME=/tmp", TEAMS_WEBHOOK),
+        )
