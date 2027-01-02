@@ -14,15 +14,7 @@ from prefect import flow, get_run_logger
 from prefect.runtime import flow_run
 
 TaskLogicName = Literal["AindVrForaging", "AindDynamicForaging", "AindPhysioFip"]
-AWS_ENV = (
-    "AWS_ACCESS_KEY_ID",
-    "AWS_SECRET_ACCESS_KEY",
-    "AWS_SESSION_TOKEN",
-    "AWS_DEFAULT_REGION",
-    "AWS_PROFILE",
-    "AWS_CONFIG_FILE",
-    "AWS_SHARED_CREDENTIALS_FILE",
-)
+AWS_PROFILE_ENV = ("AWS_PROFILE", "AWS_CONFIG_FILE", "AWS_DEFAULT_REGION")
 TEAMS_WEBHOOK = "QC_RUNNER_TEAMS_WEBHOOK"
 
 
@@ -87,8 +79,13 @@ def raw_mount(source: str) -> str:
 
 def aws_mounts() -> list[str]:
     """Make the worker's profile and credential helper available to sibling containers."""
-    directory = os.environ.get("QC_AWS_PROFILE_DIR")
-    return [bind(directory, directory, readonly=True)] if directory else []
+    config = os.environ.get("AWS_CONFIG_FILE")
+    if not config:
+        return []
+    path = Path(config)
+    if not path.is_absolute() or not path.is_file():
+        raise ValueError("AWS_CONFIG_FILE must be an existing absolute path on the worker.")
+    return [bind(path.parent, str(path.parent), readonly=True)]
 
 
 def run_image(
@@ -98,7 +95,7 @@ def run_image(
     *,
     mounts: list[str],
     user: str = "10001",
-    environment: tuple[str, ...] = AWS_ENV,
+    environment: tuple[str, ...] = AWS_PROFILE_ENV,
 ) -> None:
     logger = get_run_logger()
     resources = []
@@ -201,7 +198,7 @@ def run_teams_report(
                 args,
                 mounts=mounts,
                 user=user,
-                environment=(*AWS_ENV, "HOME=/tmp", "QC_RUNNER_VIEWER_URL"),
+                environment=(*AWS_PROFILE_ENV, "HOME=/tmp", "QC_RUNNER_VIEWER_URL"),
             )
             reports.append(report)
 

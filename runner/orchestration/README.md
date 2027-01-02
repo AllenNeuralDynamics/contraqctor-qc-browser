@@ -24,13 +24,11 @@ Set these variables in the environment used to register deployments:
 - `QC_VR_IMAGE`, `QC_DYNAMIC_IMAGE`, and `QC_FIP_IMAGE` are the image tags or digests available to Docker.
 - `QC_VR_OUTPUT`, `QC_DYNAMIC_OUTPUT`, and `QC_FIP_OUTPUT` are separate writable S3 prefixes.
 
-The worker process can pass through `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, and
-`AWS_DEFAULT_REGION` from its environment. Use the worker's normal credential injection and keep credentials out of
-the deployment parameters. On an IAM Roles Anywhere host, set `QC_AWS_PROFILE_DIR` to the existing local credential
-directory, along with `AWS_PROFILE` and `AWS_CONFIG_FILE` (and `AWS_SHARED_CREDENTIALS_FILE` if used). The worker
-and Docker host must see the same absolute path. The pipeline containers bind it read-only, so the absolute helper
-and certificate paths in the profile still resolve. `QC_CONTAINER_MEMORY` and `QC_CONTAINER_CPUS` set optional
-per-container limits.
+For IAM Roles Anywhere, set `AWS_PROFILE`, `AWS_CONFIG_FILE`, and `AWS_DEFAULT_REGION` on the worker.
+On-prem these select the existing `IAmAnywhere` profile. The worker mounts the directory containing
+`AWS_CONFIG_FILE` read-only into each pipeline container at the same absolute path, so the signing helper and
+certificate paths still resolve. Set these values in the worker environment. `QC_CONTAINER_MEMORY` and
+`QC_CONTAINER_CPUS` set optional per-container limits.
 
 ```sh
 cd runner/orchestration
