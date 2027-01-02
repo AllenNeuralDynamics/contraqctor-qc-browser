@@ -17,7 +17,7 @@ describe('cross-session matrix', () => {
     assert.deepEqual(await columns(page), ['01-07 100001', '01-06 100002', '01-05 100001']);
     assert.deepEqual(
       await page.$$eval('table.matrix tbody tr.group', els => els.map(e => e.dataset.group)),
-      ['cameras', 'events', '(no stream)']);
+      ['cameras', 'events', 'Session']);
     assert.equal((await rows(page)).length, 8);
     assert.deepEqual(problems, []);
     await context.close();

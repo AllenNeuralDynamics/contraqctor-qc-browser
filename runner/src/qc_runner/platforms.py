@@ -86,6 +86,8 @@ class Platform:
     version_column: str | None = None
     rules: tuple[VersionRule, ...] = ()
     notifications: Notifications = Notifications()
+    package: str | None = None
+    """Installed distribution providing the platform's QC implementation."""
 
     @property
     def cache(self) -> str:
@@ -232,6 +234,7 @@ def _platform(entry: Any, index: int) -> Platform:
         run_args=tuple(str(arg) for arg in entry.get("run_args") or ()),
         query=str(entry.get("query") or DEFAULT_QUERY),
         contract=entry.get("contract"),
+        package=entry.get("package"),
         version_column=entry.get("version_column"),
         rules=_rules(entry.get("supported_versions"), where),
         notifications=Notifications(

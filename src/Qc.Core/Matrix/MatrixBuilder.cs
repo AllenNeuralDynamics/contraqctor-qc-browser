@@ -28,7 +28,9 @@ public sealed record ResultCellInput(
     string? StreamPath,
     string Instance,
     QcStatus Status,
-    string? Message);
+    string? Message,
+    string? Group = null,
+    int ArtifactCount = 0);
 
 /// <summary>A matrix cell.</summary>
 /// <param name="Status">Worst status over the session's instances; null when the check did not run in that session.</param>
@@ -49,8 +51,8 @@ public sealed record MatrixRow(
     double FailRate,
     int Coverage);
 
-/// <summary>Rows sharing a stream path.</summary>
-/// <param name="StreamPath">The stream path, or <see cref="MatrixBuilder.NoStreamGroup"/>.</param>
+/// <summary>Rows sharing a stream path or a recorded QC group.</summary>
+/// <param name="StreamPath">The stream path, QC group, or <see cref="MatrixBuilder.NoStreamGroup"/>.</param>
 /// <param name="Worst">Worst status over the group's cells; null when no cell has a status.</param>
 /// <param name="FailRate">Sessions with any failing cell in the group divided by sessions where any of its checks ran.</param>
 public sealed record MatrixGroup(
@@ -72,7 +74,7 @@ public static class MatrixBuilder
 
     /// <summary>
     /// Builds the matrix. Columns keep the given order; results for sessions not in
-    /// <paramref name="columns"/> are ignored. Groups are ordered by stream path (ordinal), with
+    /// <paramref name="columns"/> are ignored. Groups are ordered by label, ignoring case, with
     /// <see cref="NoStreamGroup"/> last; rows within a group are ordered by key (ordinal).
     /// </summary>
     /// <param name="expandInstances">
@@ -97,8 +99,10 @@ public static class MatrixBuilder
         var rowsByGroup = new Dictionary<string, List<MatrixRow>>(StringComparer.Ordinal);
         foreach (var keyResults in byKey.OrderBy(g => g.Key, StringComparer.Ordinal))
         {
-            var streamPath = keyResults.Select(r => r.StreamPath).FirstOrDefault(p => p is not null);
-            var groupName = streamPath ?? NoStreamGroup;
+            var streamPath = keyResults.Select(r => r.StreamPath).FirstOrDefault(p => !string.IsNullOrWhiteSpace(p));
+            var groupName = streamPath
+                ?? keyResults.Select(r => r.Group).FirstOrDefault(g => !string.IsNullOrWhiteSpace(g))
+                ?? NoStreamGroup;
             if (!rowsByGroup.TryGetValue(groupName, out var rows))
             {
                 rows = [];
@@ -124,7 +128,7 @@ public static class MatrixBuilder
 
         var groups = rowsByGroup
             .OrderBy(g => g.Key == NoStreamGroup ? 1 : 0)
-            .ThenBy(g => g.Key, StringComparer.Ordinal)
+            .ThenBy(g => g.Key, StringComparer.OrdinalIgnoreCase)
             .Select(g => BuildGroup(g.Key, g.Value, columns.Count))
             .ToList();
 

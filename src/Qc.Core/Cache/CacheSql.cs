@@ -86,10 +86,7 @@ public static class CacheSql
 
         var sql = new StringBuilder();
         sql.Append("CREATE OR REPLACE VIEW sessions AS ");
-        sql.Append(Empty("sessions")
-            ? EmptyTable("sessions")
-            : $"SELECT * FROM (SELECT * FROM read_parquet([{Parts("sessions")}], union_by_name = true)"
-              + $" UNION ALL BY NAME ({EmptyTable("sessions")})) QUALIFY row_number() OVER (PARTITION BY session_id ORDER BY created DESC, run_id DESC) = 1");
+        sql.Append(LatestSessions(Parts("sessions")));
         sql.Append(";\n");
         foreach (var table in new[] { "results", "metrics" })
         {
@@ -109,6 +106,18 @@ public static class CacheSql
     /// <exception cref="InvalidDataException">A part path is not a relative path inside the cache.</exception>
     public static IReadOnlyList<Uri> PartAddresses(Manifest manifest, Uri cacheRoot) =>
         manifest.Tables.Values.SelectMany(parts => parts).Select(p => RelativePath.Resolve(cacheRoot, p)).Distinct().ToList();
+
+    /// <summary>Latest sessions from one cache, without creating or replacing the matrix views.</summary>
+    public static string CoverageSessions(IReadOnlyList<Uri> parts, IReadOnlyDictionary<string, string> local)
+    {
+        var paths = string.Join(", ", parts.Select(part => Literal(local.GetValueOrDefault(part.AbsoluteUri) ?? part.AbsoluteUri)));
+        return $"SELECT {SessionColumns} FROM ({LatestSessions(paths)})";
+    }
+
+    private static string LatestSessions(string paths) => paths.Length == 0
+        ? EmptyTable("sessions")
+        : $"SELECT * FROM (SELECT * FROM read_parquet([{paths}], union_by_name = true)"
+          + $" UNION ALL BY NAME ({EmptyTable("sessions")})) QUALIFY row_number() OVER (PARTITION BY session_id ORDER BY created DESC, run_id DESC) = 1";
 
     /// <summary>
     /// A page of sessions matching <paramref name="filter"/>, newest first, with the columns
@@ -164,11 +173,11 @@ public static class CacheSql
 
     /// <summary>
     /// The results of the sessions, with the columns <c>session_id</c>, <c>key</c>, <c>stream_path</c>,
-    /// <c>instance</c>, <c>status</c> and <c>message</c>; only those of the result <paramref name="key"/>
+    /// <c>instance</c>, <c>status</c>, <c>message</c>, <c>group</c> and <c>artifact_count</c>; only those of the result <paramref name="key"/>
     /// when it is given.
     /// </summary>
     public static string ResultsFor(IReadOnlyList<string> sessionIds, string? key = null) =>
-        "SELECT session_id, \"key\", stream_path, instance, status, message FROM results"
+        "SELECT session_id, \"key\", stream_path, instance, status, message, \"group\", artifact_count FROM results"
         + $" WHERE {(key is null ? "" : $"\"key\" = {Literal(key)} AND ")}{InSessions(sessionIds)} ORDER BY session_id, \"key\", instance";
 
     /// <summary>

@@ -15,6 +15,7 @@ builder.RootComponents.Add<HeadOutlet>("head::after");
 
 // the app's own files
 builder.Services.AddSingleton(new HttpClient { BaseAddress = new Uri(builder.HostEnvironment.BaseAddress) });
+builder.Services.AddSingleton<PipelineSources>();
 
 // The QC data: ?root= in the address, else DataRoot in appsettings.json. Data clients request absolute
 // addresses under that root, never relative to the app's base address.

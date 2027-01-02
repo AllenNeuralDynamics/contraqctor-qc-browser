@@ -8,7 +8,7 @@
 # environment (see runner/.env.example) and override the values here.
 platforms:
   - id: AindVrForaging
-    name: VR Foraging
+    name: AindVrForaging
     # Discovery in the metadata DB: this filter is passed to the database verbatim (a JSON object; QC_RUNNER_QUERY
     # replaces it). The runner adds the projection, the sort and the paging. This one finds the raw VR Foraging
     # sessions whose aind-behavior-vr-foraging code version is at least 1.0.0, compared as strings in the database,
@@ -37,6 +37,7 @@ platforms:
     run_args: []
     # The data contract the pipeline reads with: module:Class with a `version` attribute.
     contract: aind_behavior_vr_foraging.data_contract.v1:VrForagingDataset
+    package: aind-behavior-vr-foraging
     # First matching rule wins; the release part of the version is matched (1.0.0-rc6 is 1.0.0).
     supported_versions:
       # Only sessions acquired with 1.0 or later are QC'd.

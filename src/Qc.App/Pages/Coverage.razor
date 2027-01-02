@@ -1,0 +1,168 @@
+@page "/coverage"
+@using System.Globalization
+@using Qc.App.Services
+@using Qc.Core.View
+@using Qc.Data
+@using Qc.Data.Cache
+@inject PipelineSources Pipelines
+@inject CacheClient Cache
+@inject NavigationManager Navigation
+@implements IDisposable
+
+<PageTitle>QC pipeline coverage</PageTitle>
+
+<section class="coverage-page">
+    <h1 class="title">Pipeline coverage</h1>
+    @if (rows is null)
+    {
+        <p class="state loading">Reading pipeline caches…</p>
+    }
+    else if (sources.Count == 0)
+    {
+        <p class="state empty">No pipelines are listed in the viewer catalog.</p>
+    }
+    else
+    {
+        @if (unavailable.Count > 0)
+        {
+            <p class="msg error">Could not read @string.Join(", ", sources.Where(s => unavailable.Contains(s.Id)).Select(s => s.Id)).</p>
+        }
+        @if (rows.Count == 0)
+        {
+            <p class="state empty">The readable caches contain no QC sessions.</p>
+        }
+        else
+        {
+            <div class="coverage-toolbar">
+                <input type="search" placeholder="Search by session ID, subject or rig" aria-label="Search sessions"
+                       @bind="search" @bind:event="oninput" @bind:after="ResetPage" />
+                <span>@filtered.Count of @rows.Count sessions</span>
+            </div>
+            <div class="coverage-scroll">
+                <table class="data coverage-table">
+                    <thead>
+                        <tr>
+                            <th scope="col">Session</th>
+                            <th scope="col">Date</th>
+                            @foreach (var source in sources)
+                            {
+                                <th scope="col">@source.Id</th>
+                            }
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var row in filtered.Skip(page * PageSize).Take(PageSize))
+                        {
+                            <tr @key="row.Session.SessionId">
+                                <th scope="row" class="session-id">@row.Session.SessionId</th>
+                                <td>@Date(row.Session.Date)</td>
+                                @foreach (var source in sources)
+                                {
+                                    <td class="text">
+                                        @if (unavailable.Contains(source.Id))
+                                        {
+                                            <span class="note">Unavailable</span>
+                                        }
+                                        else if (row.Pipelines.Contains(source.Id))
+                                        {
+                                            var link = ResultsLink(row.Session, source);
+                                            <a href="@link" @onclick="() => Navigation.NavigateTo(link, forceLoad: true)"
+                                               @onclick:preventDefault="true" aria-label="@($"Open {source.Id} QC for {row.Session.SessionId}")">View QC</a>
+                                        }
+                                        else
+                                        {
+                                            <span class="note" aria-label="No cached results">—</span>
+                                        }
+                                    </td>
+                                }
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            @if (filtered.Count == 0)
+            {
+                <p class="state empty">No sessions match your search.</p>
+            }
+            <div class="coverage-toolbar">
+                <span class="note">— No cached results</span>
+                @if (filtered.Count > PageSize)
+                {
+                    <span class="pager">
+                        <button class="link-btn" type="button" disabled="@(page == 0)" @onclick="() => page--">‹ Newer</button>
+                        <button class="link-btn" type="button" disabled="@((page + 1) * PageSize >= filtered.Count)" @onclick="() => page++">Older ›</button>
+                    </span>
+                }
+            </div>
+        }
+    }
+</section>
+
+@code {
+    private const int PageSize = 50;
+    private readonly CancellationTokenSource cancellation = new();
+    private readonly HashSet<string> unavailable = new(StringComparer.Ordinal);
+    private IReadOnlyList<PipelineSource> sources = [];
+    private IReadOnlyList<CoverageRow>? rows;
+    private IReadOnlyList<CoverageRow> filtered = [];
+    private string search = "";
+    private int page;
+
+    private sealed record CoverageRow(SessionColumn Session, HashSet<string> Pipelines);
+
+    protected override async Task OnInitializedAsync()
+    {
+        var ct = cancellation.Token;
+        sources = (await Pipelines.ListAsync()).DistinctBy(source => source.Id).ToList();
+        var sessions = new List<(SessionColumn Session, string Pipeline)>();
+        foreach (var source in sources)
+        {
+            if (ct.IsCancellationRequested) return;
+            try
+            {
+                var columns = await Cache.CoverageAsync(source.Root, ct);
+                sessions.AddRange(columns.Select(column => (column, source.Id)));
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception)
+            {
+                unavailable.Add(source.Id);
+            }
+        }
+
+        rows = sessions.GroupBy(item => item.Session.SessionId, StringComparer.Ordinal)
+            .Select(group => new CoverageRow(group.OrderByDescending(item => item.Session.Date).First().Session,
+                group.Select(item => item.Pipeline).ToHashSet(StringComparer.Ordinal)))
+            .OrderByDescending(row => row.Session.Date)
+            .ThenBy(row => row.Session.SessionId, StringComparer.Ordinal)
+            .ToList();
+        ResetPage();
+    }
+
+    private void ResetPage()
+    {
+        page = 0;
+        var term = search.Trim();
+        filtered = rows?.Where(row => term.Length == 0
+            || row.Session.SessionId.Contains(term, StringComparison.OrdinalIgnoreCase)
+            || row.Session.SubjectId?.Contains(term, StringComparison.OrdinalIgnoreCase) == true
+            || row.Session.RigName?.Contains(term, StringComparison.OrdinalIgnoreCase) == true).ToList() ?? [];
+    }
+
+    private static string Date(DateTimeOffset? date) => date is { } value
+        ? TimeZoneInfo.ConvertTime(value, AppState.Zone).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+        : "—";
+
+    private static string ResultsLink(SessionColumn session, PipelineSource source) =>
+        "session/" + Uri.EscapeDataString(session.SessionId)
+        + MatrixQuery.AllTime.ToQueryString([new(DataRootOptions.QueryParameter, source.Root.AbsoluteUri)]);
+
+    public void Dispose()
+    {
+        cancellation.Cancel();
+        cancellation.Dispose();
+    }
+}

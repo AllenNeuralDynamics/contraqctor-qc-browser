@@ -98,6 +98,7 @@ from qc_runner.discover import (
     read_session_table,
 )
 from qc_runner.lock import LockLost, RunLock, probe, store_for
+from qc_runner.pipeline_build import publish_pipeline_build
 from qc_runner.pipelines import ENTRY_POINT_GROUP, Pipeline, find_pipelines
 from qc_runner.platforms import ConfigError, Platform, filter_supported, load_platforms, platform_for
 from qc_runner.process import GB, WATCHDOG_INTERVAL, Processed, process_session
@@ -659,10 +660,11 @@ def _measures(processed: Processed) -> str:
 class _Pass:
     """The state of a pass: what was processed, the batch being filled, and why the pass stops starting sessions."""
 
-    def __init__(self, args: argparse.Namespace, cache: str, lock: RunLock):
+    def __init__(self, args: argparse.Namespace, cache: str, lock: RunLock, platform: Platform | None):
         self.args = args
         self.cache = cache
         self.lock = lock
+        self.platform_to_publish = platform
         self.statuses: Counter[str] = Counter()
         self.runner_errors: list[str] = []
         self.memory_stopped: list[str] = []
@@ -783,6 +785,13 @@ class _Pass:
                 logger.exception("Could not append %d sessions to the cache %s; stopping.", len(batch), self.cache)
                 return False
             self.processed_ids += [item.row.session_id for item in batch]
+            if self.platform_to_publish is not None:
+                try:
+                    publish_pipeline_build(self.cache, self.platform_to_publish)
+                except Exception:
+                    logger.warning("Could not publish the pipeline build to %s.", self.cache, exc_info=True)
+                else:
+                    self.platform_to_publish = None
             try:
                 with local_cache(self.cache, with_parts=True) as folder:
                     compact_cache(folder)
@@ -812,7 +821,7 @@ def _pass(
     cancel = cancel if cancel is not None else threading.Event()
     deadline = None if args.max_runtime is None else _clock() + args.max_runtime * 3600
     memory_cap = int(args.worker_memory_gb * GB)
-    state = _Pass(args, cache, lock)
+    state = _Pass(args, cache, lock, platform)
     queue = deque(enumerate(selected))
     running: dict[Future, tuple[int, SessionRow, Path]] = {}
     submitted: list[Future] = []
