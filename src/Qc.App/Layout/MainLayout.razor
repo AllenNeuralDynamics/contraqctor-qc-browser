@@ -29,7 +29,7 @@
                 }
                 @foreach (var source in sources)
                 {
-                    <option value="@source.Root.AbsoluteUri" selected="@(source == activeSource)">@source.Name</option>
+                    <option value="@source.Id" selected="@(source == activeSource)">@source.Id</option>
                 }
             </select>
         </div>
@@ -58,7 +58,7 @@
             <section id="data-source" class="data-source" role="dialog" aria-label="Data source" @onkeydown="OnMenuKey">
                 <h2>Data source</h2>
                 <dl>
-                    @if ((build?.Name ?? activeSource?.Name) is { } pipeline)
+                    @if ((activeSource?.Id ?? build?.Id) is { } pipeline)
                     {
                         <dt>Pipeline</dt><dd>@pipeline</dd>
                     }
@@ -116,7 +116,7 @@
 
     private void SwitchPipeline(ChangeEventArgs args)
     {
-        var source = sources.FirstOrDefault(source => source.Root.AbsoluteUri == args.Value as string);
+        var source = sources.FirstOrDefault(source => source.Id == args.Value as string);
         if (source is null || source == activeSource) return;
 
         var query = MatrixQuery.AllTime.ToQueryString([new(Qc.Data.DataRootOptions.QueryParameter, source.Root.AbsoluteUri)]);

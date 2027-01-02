@@ -25,7 +25,7 @@
     {
         @if (unavailable.Count > 0)
         {
-            <p class="msg error">Could not read @string.Join(", ", sources.Where(s => unavailable.Contains(s.Id)).Select(s => s.Name)).</p>
+            <p class="msg error">Could not read @string.Join(", ", sources.Where(s => unavailable.Contains(s.Id)).Select(s => s.Id)).</p>
         }
         @if (rows.Count == 0)
         {
@@ -46,7 +46,7 @@
                             <th scope="col">Date</th>
                             @foreach (var source in sources)
                             {
-                                <th scope="col">@source.Name</th>
+                                <th scope="col">@source.Id</th>
                             }
                         </tr>
                     </thead>
@@ -67,7 +67,7 @@
                                         {
                                             var link = ResultsLink(row.Session, source);
                                             <a href="@link" @onclick="() => Navigation.NavigateTo(link, forceLoad: true)"
-                                               @onclick:preventDefault="true" aria-label="@($"Open {source.Name} QC for {row.Session.SessionId}")">View QC</a>
+                                               @onclick:preventDefault="true" aria-label="@($"Open {source.Id} QC for {row.Session.SessionId}")">View QC</a>
                                         }
                                         else
                                         {

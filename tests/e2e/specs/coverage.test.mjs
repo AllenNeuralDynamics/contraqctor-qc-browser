@@ -7,9 +7,9 @@ it('shows a shared session in one row and opens QC from the selected pipeline', 
   try {
     const page = await browser.newPage();
     await page.route('**/pipelines.json', route => route.fulfill({ json: [
-      { id: 'AindVrForaging', name: 'VR Foraging', root: FIXTURES },
-      { id: 'AindPhysioFip', name: 'FIP', root: 'fip/' },
-      { id: 'AindDynamicForaging', name: 'Dynamic Foraging', root: 'unavailable/' },
+      { id: 'AindVrForaging', root: FIXTURES },
+      { id: 'AindPhysioFip', root: 'fip/' },
+      { id: 'AindDynamicForaging', root: 'unavailable/' },
     ] }));
     await page.route('**/unavailable/cache/manifest.json', route => route.fulfill({ status: 503 }));
     await page.route('**/fip/**', async route => {
@@ -24,7 +24,7 @@ it('shows a shared session in one row and opens QC from the selected pipeline', 
     assert.match(await row.innerText(), /Unavailable/);
     await page.getByRole('searchbox').fill('100002');
     assert.equal(await page.locator('.coverage-table tbody tr').count(), 1);
-    await row.getByRole('link', { name: /Open FIP QC/ }).click();
+    await row.getByRole('link', { name: /Open AindPhysioFip QC/ }).click();
     await page.locator('.session-page h1').waitFor();
     assert.equal(new URL(page.url()).searchParams.get('root'), new URL('fip/', appUrl()).href);
   } finally {

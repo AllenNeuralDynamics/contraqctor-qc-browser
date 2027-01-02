@@ -12,7 +12,7 @@ def platform() -> Platform:
     code = "aind-behavior-vr-foraging"
     return Platform(
         id="AindVrForaging",
-        name="VR Foraging",
+        name="AindVrForaging",
         pipeline="vr_foraging",
         query="qc_runner.discover:query_metadata_db",
         query_filter={
