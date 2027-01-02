@@ -73,8 +73,16 @@ The 08:00 America/Los_Angeles schedule is disabled on registration, and an on-de
 Set `dry_run: false` on the digest deployment and enable its schedule when ready to send. If changing the
 schedule's reporting timezone, update the flow's `timezone` parameter as well.
 
+## Prefect MCP
+
+The on-prem stack runs the [upstream Prefect MCP server](https://github.com/PrefectHQ/prefect-mcp-server)
+in a dedicated container. It inspects deployments, flow runs, and logs through the Prefect API.
+The status artifact lists the MCP endpoint when `QC_PREFECT_MCP_ENDPOINT` is configured. On-prem it is
+`http://127.0.0.1:4201/mcp` over the operator's SSH tunnel. Configure that URL as a Streamable HTTP
+server in the MCP client.
+
 ## Publish a versioned release
 
 Push a `vX.Y.Z` tag from the merged commit. GitHub Actions builds and smoke-tests the three pipeline images and
-the Prefect image for Linux amd64. It pushes the images to GHCR with the same `X.Y.Z` tag, then creates the GitHub
-Release after all four pushes succeed. The on-prem Compose deployment pins that version in `versions.env`.
+the Prefect and Prefect MCP images for Linux amd64. It pushes the images to GHCR with the same `X.Y.Z` tag, then
+creates the GitHub Release after all five pushes succeed. The on-prem Compose deployment pins that version in `versions.env`.

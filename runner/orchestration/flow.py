@@ -175,6 +175,9 @@ def publish_qc_status(reports: list[Path], at: str, *, dry_run: bool) -> None:
             f"{report['missing']:,} | {report['backlog']:,} |"
         )
 
+    if endpoint := os.environ.get("QC_PREFECT_MCP_ENDPOINT"):
+        rows.extend(["", "## Prefect MCP", f"Connect a Streamable HTTP client to `{endpoint}` over the SSH tunnel."])
+
     create_markdown_artifact(
         markdown="\n".join(rows),
         key="qc-status-preview" if dry_run else "qc-status",

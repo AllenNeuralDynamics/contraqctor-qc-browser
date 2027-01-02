@@ -44,6 +44,9 @@ jobs:
           - name: prefect
             context: runner/orchestration
             dockerfile: runner/orchestration/Dockerfile
+          - name: prefect-mcp
+            context: runner/orchestration/mcp
+            dockerfile: runner/orchestration/mcp/Dockerfile
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -77,11 +80,17 @@ jobs:
         env:
           IMAGE: ${{ steps.image.outputs.tag }}
           PIPELINE: ${{ matrix.platform }}
+          IMAGE_NAME: ${{ matrix.name }}
         run: |
           if [[ -n "$PIPELINE" ]]; then
             docker run --rm "$IMAGE" python -c "from qc_runner.platforms import load_platforms; import sys; assert sys.argv[1] in load_platforms(platform_id=sys.argv[1])" "$PIPELINE"
             docker run --rm "$IMAGE" qc-runner run --help >/dev/null
             docker run --rm "$IMAGE" python -m qc_runner.reporting.digest --help >/dev/null
+          elif [[ "$IMAGE_NAME" == "prefect-mcp" ]]; then
+            container=$(docker run -d -p 127.0.0.1::8000 "$IMAGE")
+            trap 'docker logs "$container"; docker rm -f "$container"' EXIT
+            address=$(docker port "$container" 8000/tcp)
+            curl --fail --silent --retry 12 --retry-all-errors --retry-delay 1 "http://$address/health"
           else
             docker run --rm "$IMAGE" prefect version
             docker run --rm "$IMAGE" python -c "from flow import run_platform, run_teams_report"

@@ -42,7 +42,9 @@ deployments:
       raw_data_mount: *raw_mount
   - name: daily
     entrypoint: flow.py:run_teams_report
-    description: Publish the pipeline status table in Artifacts and deliver the daily QC digest to Teams.
+    description: >-
+      Publish the pipeline status table in Artifacts and deliver the daily QC digest to Teams.
+      On-prem Prefect MCP is available through the SSH tunnel at http://127.0.0.1:4201/mcp.
     concurrency_limit: 1
     tags: [qc, reporting, teams]
     work_pool: *work_pool
