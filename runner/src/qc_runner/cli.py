@@ -180,6 +180,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--limit", type=int, help="process at most this many sessions (newest first)")
     run.add_argument("--retry", nargs="+", action="extend", default=[], metavar="ID", help="session_id to re-run")
+    run.add_argument("--retry-only", action="store_true", help="process only explicitly requested retry sessions")
     run.add_argument(
         "--retry-file", metavar="PATH", help="file of session_ids to re-run, one per line (added to --retry)"
     )
@@ -343,6 +344,15 @@ def _selection(
         _supported(args, platform, pending_sessions(table, done, retry=args.retry)), dict(args.mount)
     )
     pending = _not_held_back(args, pending, cache)
+    if args.retry_only:
+        requested = set(args.retry)
+        pending = [(row, path) for row, path in pending if row.session_id in requested]
+        unavailable = requested - {row.session_id for row, _ in pending}
+        if unavailable:
+            logger.error(
+                "Requested sessions are unknown, unsupported, or not mounted: %s", ", ".join(sorted(unavailable))
+            )
+            return RUNNER_FAILED
     unmounted = (set(args.retry) & {row.session_id for row in table}) - {row.session_id for row, _ in pending}
     if unmounted:
         logger.warning("Cannot retry session(s) not under any mount: %s.", ", ".join(sorted(unmounted)))
@@ -471,6 +481,9 @@ def _run(args: argparse.Namespace) -> int:
     failed = _read_retry_file(args)
     if failed is not None:
         return failed
+    if args.retry_only and not args.retry:
+        logger.error("--retry-only requires at least one session ID in --retry or --retry-file.")
+        return RUNNER_FAILED
     failed = _default_pipeline(args)
     if failed is not None:
         return failed

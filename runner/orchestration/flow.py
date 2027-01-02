@@ -15,7 +15,10 @@ TaskLogicName = Literal["AindVrForaging", "AindDynamicForaging", "AindPhysioFip"
 
 def pipeline_run_name() -> str:
     parameters = flow_run.parameters
-    mode = "preview" if parameters.get("dry_run", True) else "ingest"
+    if parameters.get("dry_run", True):
+        mode = "preview"
+    else:
+        mode = "retry" if parameters.get("retry_session_ids") else "ingest"
     scheduled = flow_run.scheduled_start_time.astimezone(UTC)
     return f"{parameters['platform']} · {mode} · {scheduled:%Y-%m-%d %H:%M:%SZ}"
 
@@ -29,6 +32,7 @@ def run_platform(
     dry_run: bool = True,
     limit: int | None = 1,
     platforms_file: str | None = None,
+    retry_session_ids: list[str] | None = None,
 ) -> None:
     """Run a single pipeline pass in its pinned container."""
     mount = Path(raw_data_mount)
@@ -40,7 +44,7 @@ def run_platform(
     if limit is not None and limit < 1:
         raise ValueError("limit must be positive")
     mounts = ["--mount", f"type=bind,source={mount},target=/mnt/aind-open-data,readonly"]
-    runner_args = ["run", "--platform", platform, "--output", output]
+    runner_args = ["run", "--platform", platform, "--output", output, "--back-off"]
     if platforms_file:
         registry = Path(platforms_file).resolve()
         if not registry.is_file():
@@ -49,7 +53,10 @@ def run_platform(
         runner_args.extend(["--platforms", "/qc-platforms.yaml"])
     if dry_run:
         runner_args.append("--dry-run")
-    if limit is not None:
+    if retry_session_ids:
+        runner_args.append("--retry-only")
+        runner_args.extend(f"--retry={session_id}" for session_id in retry_session_ids)
+    elif limit is not None:
         runner_args.extend(["--limit", str(limit)])
 
     logger = get_run_logger()

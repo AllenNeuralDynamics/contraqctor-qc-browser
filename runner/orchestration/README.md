@@ -35,6 +35,11 @@ uv run --locked prefect worker start --pool "$QC_PREFECT_PROCESS_POOL"
 ```
 
 Each deployment defaults to an on-demand dry run for one session. Set `dry_run` to `false` in Prefect to publish,
-and adjust `limit` to control the batch size. To move VR Foraging's schedule to Prefect, pause its legacy runner
-before enabling the Prefect schedule for the same output prefix. Use the optional `platforms_file` parameter to
-mount an existing deployment's YAML registry when it overrides the worker defaults.
+and adjust `limit` to control the batch size. Scheduled passes use the runner's existing session backoff.
+To rerun specific sessions, run the corresponding deployment with `retry_session_ids` set to the exact IDs.
+This run processes only those IDs, bypasses their backoff, and uses the number of requested sessions as its scope.
+The dry-run option previews the selection before a write.
+
+For production, use the same output prefix and discovery settings as the legacy service. Use the optional
+`platforms_file` parameter to mount an existing deployment's YAML registry when it overrides the worker defaults.
+Pause the legacy runner and let any active pass finish before enabling the writing Prefect schedule for that prefix.
