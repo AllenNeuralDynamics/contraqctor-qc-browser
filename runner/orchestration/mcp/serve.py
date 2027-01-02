@@ -2,11 +2,13 @@
 
 import uvicorn
 from prefect_mcp_server.server import build_prefect_mcp_server
+from qc_tools import register_qc_tools
 from starlette.middleware import Middleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import PlainTextResponse
 
 mcp = build_prefect_mcp_server(include_docs_proxy=False, include_cloud_tools=False)
+register_qc_tools(mcp)
 
 
 @mcp.custom_route("/health", methods=["GET"])

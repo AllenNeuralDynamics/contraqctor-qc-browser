@@ -81,6 +81,15 @@ The status artifact lists the MCP endpoint when `QC_PREFECT_MCP_ENDPOINT` is con
 `http://127.0.0.1:4201/mcp` over the operator's SSH tunnel. Configure that URL as a Streamable HTTP
 server in the MCP client.
 
+The same endpoint offers five QC result tools. Use canonical pipeline IDs such as `AindVrForaging`.
+
+- `find_sessions`, `get_session`, and `failing_check` query the latest session and check results in the viewer's
+  published Parquet caches. A session without QC may also have a runner error or a missing-session entry in
+  the latest report.
+- `daily_report` and `backlog_status` read snapshots collected by the Teams digest flow. Run the digest preview
+  to seed them. The latest real report takes precedence over previews. Use `report_date` for a particular
+  published day. The report includes up to 500 missing-session records per pipeline.
+
 ## Publish a versioned release
 
 Push a `vX.Y.Z` tag from the merged commit. GitHub Actions builds and smoke-tests the three pipeline images and
