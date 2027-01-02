@@ -9,7 +9,7 @@ from qc_runner.platforms import Platform
 
 def publish_pipeline_build(cache: str, platform: Platform) -> None:
     """Write the pipeline identity and available installed package metadata under the run lock."""
-    build = {"id": platform.id, "name": platform.name}
+    build = {"id": platform.id}
     if platform.package:
         build["package"] = platform.package
         try:

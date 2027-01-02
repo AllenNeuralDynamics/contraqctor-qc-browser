@@ -302,6 +302,18 @@ describe('test page', () => {
   before(async () => { browser = await launch(); });
   after(async () => { await browser.close(); });
 
+  it('loads and renders artifacts for a check on demand', async () => {
+    const { page, context } = await openApp(browser, testUrl(PLOT), { wait: TEST_READY });
+    const session = page.locator('.test-artifact-session').filter({ hasText: SESSION });
+    assert.equal(await session.locator('img').count(), 0);
+    await session.getByRole('button', { name: 'Show artifacts' }).click();
+    const image = session.locator('img');
+    await image.scrollIntoViewIfNeeded();
+    await page.waitForFunction(img => img.complete && img.naturalWidth > 0, await image.elementHandle());
+    assert.match(await image.getAttribute('src'), /Behavior\.test_event_plot\.asset\.png$/);
+    await context.close();
+  });
+
   it('draws one chart per metric with one circle per session', async () => {
     const { page, context, problems } = await openApp(browser, testUrl(RATE), { wait: TEST_READY });
     assert.equal(await page.textContent('h1'), 'Event rate');

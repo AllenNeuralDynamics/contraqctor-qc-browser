@@ -4,9 +4,9 @@ using Qc.Data;
 
 namespace Qc.App.Services;
 
-internal sealed record PipelineSource(string Id, string Name, Uri Root);
+internal sealed record PipelineSource(string Id, Uri Root);
 
-internal sealed record PipelineBuild(string Id, string Name, string? Package, string? Version, string? Commit);
+internal sealed record PipelineBuild(string Id, string? Package, string? Version, string? Commit);
 
 internal sealed class PipelineSources(HttpClient http)
 {
@@ -24,7 +24,7 @@ internal sealed class PipelineSources(HttpClient http)
                 continue;
             }
 
-            sources.Add(new PipelineSource(id, ReadString(item, "name") ?? id, root));
+            sources.Add(new PipelineSource(id, root));
         }
 
         return sources;
@@ -35,7 +35,7 @@ internal sealed class PipelineSources(HttpClient http)
         using var document = await ReadAsync(new Uri(root, "cache/pipeline.json"));
         if (document?.RootElement is not { } item || ReadString(item, "id") is not { } id) return null;
 
-        return new PipelineBuild(id, ReadString(item, "name") ?? id, ReadString(item, "package"),
+        return new PipelineBuild(id, ReadString(item, "package"),
             ReadString(item, "version"), ReadString(item, "commit"));
     }
 

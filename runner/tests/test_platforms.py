@@ -51,7 +51,7 @@ def test_the_example_registry_has_vr_foraging_with_the_brief_rules():
     platforms = load_platforms(EXAMPLE_REGISTRY)
     assert list(platforms) == ["AindVrForaging"]
     vrf = platforms["AindVrForaging"]
-    assert vrf.name == "VR Foraging"
+    assert vrf.name == "AindVrForaging"
     assert vrf.pipeline == "vr_foraging"
     assert vrf.version_column is None
     assert vrf.query == "qc_runner.discover:query_metadata_db"

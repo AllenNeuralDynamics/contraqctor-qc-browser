@@ -126,7 +126,7 @@
     /**
      * Makes the parts at `urls` (the cache folder `scope` lists them all) local: answers
      * { ok, names: { url: local name }, missing: [url] }; a part neither named nor missing is read over HTTP.
-     * Parts of `scope` registered or stored before that are not in `urls` any more are dropped.
+     * When `scope` is supplied, its parts registered or stored before that are not in `urls` any more are dropped.
      */
     async function localParts(urls, scope) {
         try {
@@ -157,14 +157,16 @@
             await Promise.all(Array.from({ length: Math.min(CONCURRENCY, todo.length) }, worker));
             const { db } = await engine;
 
-            const keep = new Set(urls);
-            for (const [url, name] of [...registered]) {
-                if (url.startsWith(scope) && !keep.has(url)) {
-                    registered.delete(url);
-                    db.dropFile(name).catch(() => { });
+            if (scope) {
+                const keep = new Set(urls);
+                for (const [url, name] of [...registered]) {
+                    if (url.startsWith(scope) && !keep.has(url)) {
+                        registered.delete(url);
+                        db.dropFile(name).catch(() => { });
+                    }
                 }
+                if (store) evict(store, scope, keep);
             }
-            if (store) evict(store, scope, keep);
             return JSON.stringify({ ok: true, names, missing });
         } catch (e) {
             return JSON.stringify({ ok: false, error: String((e && e.message) || e), names: {}, missing: [] });

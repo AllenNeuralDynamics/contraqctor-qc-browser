@@ -44,12 +44,12 @@ public sealed class DuckDbEngine(IJSRuntime js) : IQueryEngine
     /// with DuckDB. When it cannot (no engine, a host without CORS for fetch), nothing is local and DuckDB reads the
     /// parts over HTTP as before.
     /// </remarks>
-    public async Task<IReadOnlyDictionary<string, string>> LocalPartsAsync(IReadOnlyList<Uri> parts, Uri scope, CancellationToken ct)
+    public async Task<IReadOnlyDictionary<string, string>> LocalPartsAsync(IReadOnlyList<Uri> parts, Uri? scope, CancellationToken ct)
     {
         string reply;
         try
         {
-            reply = await js.InvokeAsync<string>("qcDuckDb.localParts", ct, parts.Select(p => p.AbsoluteUri).ToArray(), scope.AbsoluteUri);
+            reply = await js.InvokeAsync<string>("qcDuckDb.localParts", ct, parts.Select(p => p.AbsoluteUri).ToArray(), scope?.AbsoluteUri);
         }
         catch (JSException)
         {

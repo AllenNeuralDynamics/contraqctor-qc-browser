@@ -1,0 +1,73 @@
+@using Qc.Core.Results
+@inject Qc.Data.Results.ResultsClient Results
+@inject Qc.App.Services.AppState State
+
+<div class="test-artifact-session">
+    <a href="@State.ViewLink("session/" + Uri.EscapeDataString(Session.SessionId), ("key", CheckKey))">@Session.AssetName</a>
+    <button type="button" class="link-btn" aria-expanded="@(open ? "true" : "false")" @onclick="ToggleAsync">
+        @(open ? "Hide artifacts" : "Show artifacts")
+    </button>
+    @if (open)
+    {
+        @if (error is not null)
+        {
+            <p class="msg error">@error</p>
+        }
+        else if (entries is null)
+        {
+            <p class="note">Reading artifacts…</p>
+        }
+        else if (entries.Count == 0)
+        {
+            <p class="note">No artifacts in the current results file.</p>
+        }
+        else
+        {
+            @foreach (var entry in entries)
+            {
+                @if (entry.Stream?.Instance is { Count: > 0 } instance)
+                {
+                    <p class="note">@string.Join(" / ", instance)</p>
+                }
+                <div class="artifacts">
+                    @foreach (var artifact in entry.Artifacts)
+                    {
+                        <ArtifactView AssetName="@Session.AssetName" Location="@Session.Location" Artifact="artifact" />
+                    }
+                </div>
+            }
+        }
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public SessionColumn Session { get; set; } = default!;
+    [Parameter, EditorRequired] public string CheckKey { get; set; } = "";
+
+    private IReadOnlyList<ResultEntry>? entries;
+    private bool open;
+    private bool loading;
+    private string? error;
+
+    private async Task ToggleAsync()
+    {
+        open = !open;
+        if (!open || entries is not null || loading) return;
+
+        error = null;
+        loading = true;
+        try
+        {
+            var file = await Results.GetAsync(Session.AssetName, Session.Location);
+            entries = file.Results.Where(entry => entry.Key == CheckKey && entry.Artifacts.Count > 0).ToList();
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            error = e.Message;
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+}

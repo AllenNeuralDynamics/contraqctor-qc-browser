@@ -214,7 +214,7 @@ public class CacheSqlTests
     public void ResultsForSelectsTheCellInputsOfTheSessions()
     {
         Assert.Equal(
-            "SELECT session_id, \"key\", stream_path, instance, status, message FROM results"
+            "SELECT session_id, \"key\", stream_path, instance, status, message, \"group\", artifact_count FROM results"
             + " WHERE session_id IN ('a', 'b''c') ORDER BY session_id, \"key\", instance",
             CacheSql.ResultsFor(["a", "b'c"]));
     }
@@ -223,7 +223,7 @@ public class CacheSqlTests
     public void ResultsForOneKeyFiltersOnTheKey()
     {
         Assert.Equal(
-            "SELECT session_id, \"key\", stream_path, instance, status, message FROM results"
+            "SELECT session_id, \"key\", stream_path, instance, status, message, \"group\", artifact_count FROM results"
             + " WHERE \"key\" = 'RigQc.test_it''s' AND session_id IN ('a') ORDER BY session_id, \"key\", instance",
             CacheSql.ResultsFor(["a"], "RigQc.test_it's"));
     }
