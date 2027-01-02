@@ -1,17 +1,26 @@
 """Run an independently packaged QC worker from a Prefect process work pool."""
 
 import subprocess
+from datetime import UTC
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
 from urllib.parse import urlsplit
 
 from prefect import flow, get_run_logger
+from prefect.runtime import flow_run
 
 TaskLogicName = Literal["AindVrForaging", "AindDynamicForaging", "AindPhysioFip"]
 
 
-@flow(name="platform-qc")
+def pipeline_run_name() -> str:
+    parameters = flow_run.parameters
+    mode = "preview" if parameters.get("dry_run", True) else "ingest"
+    scheduled = flow_run.scheduled_start_time.astimezone(UTC)
+    return f"{parameters['platform']} · {mode} · {scheduled:%Y-%m-%d %H:%M:%SZ}"
+
+
+@flow(name="platform-qc", flow_run_name=pipeline_run_name)
 def run_platform(
     platform: TaskLogicName,
     image: str,
