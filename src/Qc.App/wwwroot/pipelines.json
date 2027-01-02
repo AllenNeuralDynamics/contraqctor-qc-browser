@@ -5,10 +5,10 @@
   },
   {
     "id": "AindDynamicForaging",
-    "root": "https://aind-scratch-data.s3.amazonaws.com/contraqctor-qc/AindDynamicForaging/"
+    "root": "https://aind-scratch-data.s3.amazonaws.com/vr-foraging/contraqctor-qc-AindDynamicForaging/"
   },
   {
     "id": "AindPhysioFip",
-    "root": "https://aind-scratch-data.s3.amazonaws.com/contraqctor-qc/AindPhysioFip/"
+    "root": "https://aind-scratch-data.s3.amazonaws.com/vr-foraging/contraqctor-qc-AindPhysioFip/"
   }
 ]
