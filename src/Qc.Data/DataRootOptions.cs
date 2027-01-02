@@ -33,7 +33,7 @@ public sealed record DataRootOptions(Uri Root)
             $"No data root: set DataRoot in wwwroot/appsettings.json, or add ?root=<http(s) address> to the page address (DataRoot is '{configured}').");
     }
 
-    private static bool TryRoot(string value, Uri baseUri, out Uri root)
+    public static bool TryRoot(string value, Uri baseUri, out Uri root)
     {
         root = baseUri;
         if (string.IsNullOrWhiteSpace(value) || !Uri.TryCreate(baseUri, value.Trim(), out var uri)

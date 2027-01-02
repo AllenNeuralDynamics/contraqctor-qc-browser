@@ -1,14 +1,6 @@
-# An example platform registry (VR Foraging): what is tied to code (pipeline, contract, version rules, how sessions are
-# found). The runner ships no registry: the VM's lives in the aind-behavior-vm-infra repo at
-# services/qc-runner/platforms.yaml. Point QC_RUNNER_PLATFORMS_FILE (or --platforms) at a registry file.
-# `qc-runner run` picks the platform named by `--platform`, else the one whose `pipeline` is the `--pipeline` it is
-# given, else the registry's only one, and leaves out the sessions whose version is not supported. `qc-runner-service`
-# runs the registry's single platform: a registry the service reads must list exactly one. The deployment values
-# (QC_RUNNER_OUTPUT, QC_RUNNER_WORKERS, QC_RUNNER_QUERY, QC_RUNNER_VIEWER_URL, QC_RUNNER_TEAMS_WEBHOOK) come from the
-# environment (see runner/.env.example) and override the values here.
+# Optional registry override for AindVrForaging. Set platforms_file on its Prefect deployment.
 platforms:
-  - id: vr-foraging
-    name: VR Foraging
+  - id: AindVrForaging
     # Discovery in the metadata DB: this filter is passed to the database verbatim (a JSON object; QC_RUNNER_QUERY
     # replaces it). The runner adds the projection, the sort and the paging. This one finds the raw VR Foraging
     # sessions whose aind-behavior-vr-foraging code version is at least 1.0.0, compared as strings in the database,
@@ -21,8 +13,7 @@ platforms:
     # The acquisition.data_streams[*].code[*] entry whose version is read as each session's acquisition version (the
     # supported_versions rules below decide which sessions run).
     version_code_name: aind-behavior-vr-foraging
-    # No version_inference: a session whose metadata has no version (or a commit hash instead of one) is not run; the
-    # status page counts it as "no version in metadata". A platform that sets version_inference (module:attribute,
+    # No version_inference: a session whose metadata has no version (or a commit hash instead of one) is left out. A platform that sets version_inference (module:attribute,
     # called as function(session_path) -> version | None in the QC child, e.g.
     # aind_behavior_vr_foraging.data_contract:versions.infer_version) runs such sessions after inferring the version,
     # and records the unsupported ones in <output>/cache/runner-unsupported.json.
@@ -32,22 +23,13 @@ platforms:
     # Where the results and the cache go (QC_RUNNER_OUTPUT replaces it).
     output: s3://aind-scratch-data/vr-foraging/contraqctor-qc
     mount: s3://aind-open-data/=/mnt/aind-open-data
-    # Extra `qc-runner run` options for the service's runs (--max-runtime comes from QC_RUNNER_MAX_RUNTIME_HOURS;
-    # the automatic passes add --back-off).
-    run_args: []
     # The data contract the pipeline reads with: module:Class with a `version` attribute.
     contract: aind_behavior_vr_foraging.data_contract.v1:VrForagingDataset
+    package: aind-behavior-vr-foraging
     # First matching rule wins; the release part of the version is matched (1.0.0-rc6 is 1.0.0).
     supported_versions:
       # Only sessions acquired with 1.0 or later are QC'd.
       - versions: ">=1.0"
-        label: "Yes"
         supported: true
       - versions: "<1.0"
-        label: "No (before 1.0)"
         supported: false
-    notifications:
-      channel: teams
-      name: "#vr-foraging-qc"
-      # The Teams Workflows webhook URL is a secret: it is read from this environment variable, never from here.
-      webhook_env: QC_RUNNER_TEAMS_WEBHOOK

@@ -226,7 +226,7 @@ def test_freshness_allows_for_truncated_timestamps(tmp_path):
     assert stale is None and "earlier run" in reason
 
 
-UNSUPPORTED = ["--infer-version", "fake_pipelines:infers_0_5_0", "--platform", "vr-foraging"]
+UNSUPPORTED = ["--infer-version", "fake_pipelines:infers_0_5_0", "--platform", "AindVrForaging"]
 
 
 def test_child_exits_3_for_unsupported(session, tmp_path, monkeypatch, capsys):
@@ -242,7 +242,7 @@ def test_child_exits_3_for_unsupported(session, tmp_path, monkeypatch, capsys):
 def test_child_runs_a_supported_or_unknown_inferred_version(session, tmp_path, monkeypatch, inference):
     monkeypatch.syspath_prepend(str(TESTS))
     output = tmp_path / "out"
-    args = ["--infer-version", f"fake_pipelines:{inference}", "--platform", "vr-foraging"]
+    args = ["--infer-version", f"fake_pipelines:{inference}", "--platform", "AindVrForaging"]
     assert child.main([*args, "writes", str(session), str(output)]) == 0
     assert (output / "results.json").exists()
 

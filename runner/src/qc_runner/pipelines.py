@@ -18,6 +18,12 @@ logger = logging.getLogger(__name__)
 ENTRY_POINT_GROUP = "contraqctor.qc_pipelines"
 
 Pipeline = Callable[[str | os.PathLike, str | os.PathLike], Any]
+IMPORTED_RESULTS = object()
+"""A pipeline returns this after staging an existing, validated result bundle."""
+
+
+class InputNotReady(RuntimeError):
+    """The input needs to be retried without publishing a QC result."""
 
 
 def find_pipelines() -> tuple[dict[str, Pipeline], dict[str, str]]:

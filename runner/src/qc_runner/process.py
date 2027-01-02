@@ -36,7 +36,7 @@ import psutil
 from contraqctor.qc.base import Result, Status
 from contraqctor.qc.results import ResultsFile, read_results, write_results
 
-from qc_runner.child import RUNNER_SETUP_FAILED, UNSUPPORTED_MARKER, UNSUPPORTED_VERSION
+from qc_runner.child import IMPORTED_RESULTS_EXIT, RUNNER_SETUP_FAILED, UNSUPPORTED_MARKER, UNSUPPORTED_VERSION
 from qc_runner.discover import SessionRow
 from qc_runner.storage import _as_path, publish_results, temporary_folder
 
@@ -269,14 +269,13 @@ def _run_child(
         return _Outcome(code, _tail(stderr), unsupported, seconds, peak, stopped_for_memory=killed == "memory")
 
 
-def _fresh_results(folder: Any, since: datetime.datetime) -> tuple[ResultsFile | None, str]:
-    """Returns the results in ``folder`` if written at or after ``since`` (less ``FRESHNESS_TOLERANCE``), else None
-    and why."""
+def _fresh_results(folder: Any, since: datetime.datetime | None) -> tuple[ResultsFile | None, str]:
+    """Read the staged results, checking freshness for newly computed QC."""
     try:
         results = read_results(folder)
     except Exception as error:
         return None, f"{type(error).__name__}: {error}"
-    if results.created < since - FRESHNESS_TOLERANCE:
+    if since is not None and results.created < since - FRESHNESS_TOLERANCE:
         return None, f"the results in {folder} are from an earlier run ({results.created.isoformat()})"
     return results, ""
 
@@ -374,11 +373,11 @@ def _process_in(
         message = f"The QC process was stopped at {memory_cap_bytes / GB:g} GB (its memory cap)."
     elif code is None:
         message = f"The QC process timed out after {timeout_s:g} s."
-    elif code != 0:
+    elif code not in (0, IMPORTED_RESULTS_EXIT):
         reason = _last_line(stderr)
         message = f"The QC process failed with exit code {code}" + (f": {reason}" if reason else ".")
     else:
-        results, reason = _fresh_results(folder, started)
+        results, reason = _fresh_results(folder, None if code == IMPORTED_RESULTS_EXIT else started)
         if results is not None:
             return Processed(row=row, location=location, results=results, **measured)
         message = f"The QC process exited with code 0 but wrote no results: {reason}"

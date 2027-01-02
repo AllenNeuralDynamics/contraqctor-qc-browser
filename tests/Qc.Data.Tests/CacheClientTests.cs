@@ -73,7 +73,7 @@ public class CacheClientTests
         var manifest = await client.LoadAsync();
 
         var (parts, scope) = Assert.Single(engine.LocalRequests);
-        Assert.Equal(Root + "cache/", scope.AbsoluteUri);
+        Assert.Equal(new Uri(Root + "cache/"), scope);
         Assert.Equal(
             [Root + "cache/sessions/part-1.parquet", Root + "cache/results/part-1.parquet", Root + "cache/metrics/part-1.parquet"],
             parts.Select(p => p.AbsoluteUri));
@@ -83,6 +83,24 @@ public class CacheClientTests
         // a part the engine could not make local is read over HTTP
         Assert.Contains("'https://data.example.org/qc/cache/metrics/part-1.parquet'", sql);
         Assert.Equal(CacheSql.LatestViews(manifest!, new Uri(Root + "cache/"), engine.Local(parts)), sql);
+    }
+
+    [Fact]
+    public async Task CoverageReadsOnlySessionPartsWithoutReplacingTheActiveViews()
+    {
+        var (client, http, engine) = Create();
+        var otherRoot = new Uri("https://data.example.org/fip/");
+        http.Respond(new Uri(otherRoot, "cache/manifest.json").AbsoluteUri, ManifestText);
+
+        await client.CoverageAsync(otherRoot);
+
+        var (parts, scope) = Assert.Single(engine.LocalRequests);
+        Assert.Equal(new Uri(otherRoot, "cache/sessions/part-1.parquet"), Assert.Single(parts));
+        Assert.Null(scope);
+        var sql = Assert.Single(engine.Queries);
+        Assert.StartsWith("SELECT session_id", sql);
+        Assert.DoesNotContain("CREATE", sql);
+        Assert.Null(client.Current);
     }
 
     [Fact]

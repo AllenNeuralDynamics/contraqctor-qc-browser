@@ -13,7 +13,7 @@ pipeline runs. If the registry, the platform or the inference function cannot be
 stderr and exits with code 4, which the parent treats as a runner error.
 
 On Linux the child first sets its own ``oom_score_adj`` to 1000, so that if the container's memory limit is hit anyway
-the kernel kills a session child, never the service or the runner that writes the cache. Only the named pipeline's
+the kernel kills a session child, never the runner that writes the cache. Only the named pipeline's
 entry point is loaded (not every installed one), to keep the child small.
 
 Any exception from the entry point is left to propagate: Python prints its traceback to stderr and exits with code 1,
@@ -32,14 +32,14 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from qc_runner.pipelines import ENTRY_POINT_GROUP, Pipeline, load_pipelines
+from qc_runner.pipelines import ENTRY_POINT_GROUP, IMPORTED_RESULTS, InputNotReady, Pipeline, load_pipelines
 
 EXTRA_PIPELINES_ENV = "QC_RUNNER_EXTRA_PIPELINES"
 UNKNOWN_PIPELINE = 2
 UNSUPPORTED_VERSION = 3
 RUNNER_SETUP_FAILED = 4
-"""The exit code of a child that could not set up (the platform registry or the version inference cannot be loaded):
-a runner error, not a QC result."""
+"""The child could not set up or its input was not ready. No QC result is published."""
+IMPORTED_RESULTS_EXIT = 5
 UNSUPPORTED_MARKER = "QC-RUNNER-UNSUPPORTED"
 """The stdout line ``QC-RUNNER-UNSUPPORTED <version>`` of a child that exits with ``UNSUPPORTED_VERSION``."""
 OOM_SCORE_ADJ = Path("/proc/self/oom_score_adj")
@@ -131,7 +131,7 @@ def _unsupported_version(session: Path, inference: str, platform_id: str, platfo
     from qc_runner.platforms import load_object, load_platforms, release_of
 
     try:
-        platforms = load_platforms(platforms_file)
+        platforms = load_platforms(platforms_file, platform_id=platform_id)
         if platform_id not in platforms:
             raise KeyError(f"no platform {platform_id!r} in the registry ({', '.join(platforms)})")
         platform = platforms[platform_id]
@@ -178,8 +178,12 @@ def main(argv: list[str] | None = None) -> int:
         if version is not None:
             print(f"{UNSUPPORTED_MARKER} {version}", flush=True)
             return UNSUPPORTED_VERSION
-    pipeline(Path(session), _output(output))
-    return 0
+    try:
+        result = pipeline(Path(session), _output(output))
+    except InputNotReady as error:
+        print(str(error), file=sys.stderr)
+        return RUNNER_SETUP_FAILED
+    return IMPORTED_RESULTS_EXIT if result is IMPORTED_RESULTS else 0
 
 
 if __name__ == "__main__":

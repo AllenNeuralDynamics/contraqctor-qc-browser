@@ -23,10 +23,10 @@ public interface IQueryEngine
     /// each such part by, keyed by its absolute address. A part left out is read by its address, as before.
     /// Parts are immutable and uniquely named, so one kept from an earlier load is used again without a request;
     /// kept parts under <paramref name="scope"/> (the cache folder) that are not in <paramref name="parts"/> are
-    /// dropped. The default makes nothing local.
+    /// dropped when a scope is supplied. The default makes nothing local.
     /// </summary>
     /// <exception cref="QueryEngineException">A part is missing (the message says 404), so the manifest is stale.</exception>
-    Task<IReadOnlyDictionary<string, string>> LocalPartsAsync(IReadOnlyList<Uri> parts, Uri scope, CancellationToken ct) =>
+    Task<IReadOnlyDictionary<string, string>> LocalPartsAsync(IReadOnlyList<Uri> parts, Uri? scope, CancellationToken ct) =>
         Task.FromResult<IReadOnlyDictionary<string, string>>(new Dictionary<string, string>());
 }
 

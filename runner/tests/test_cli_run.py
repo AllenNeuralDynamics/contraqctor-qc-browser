@@ -158,6 +158,16 @@ def test_retry_reruns_a_session_and_compaction_keeps_one_run(run, out):
     assert latest["s2"] != first["s2"]
 
 
+def test_retry_only_leaves_other_pending_sessions_untouched(run, out):
+    assert run("--back-off", "--retry-only", "--retry=s1", "--retry=s2") == 0
+    assert processed_session_ids(out / "cache") == {"s1", "s2"}
+
+
+def test_retry_only_fails_if_the_requested_session_is_unavailable(run, out):
+    assert run("--retry-only", "--retry", "s1", "unknown") == 1
+    assert processed_session_ids(out / "cache") == set()
+
+
 def test_dry_run_lists_pending_and_writes_nothing(run, out, capsys):
     assert run("--dry-run") == 0
 
@@ -849,14 +859,14 @@ def db(tmp_path, monkeypatch):
     config = tmp_path / "platforms.yaml"
     config.write_text(
         "platforms:\n"
-        "  - id: db\n    name: DB\n    pipeline: writes\n    output: o\n"
+        "  - id: db\n    pipeline: writes\n    output: o\n"
         "    query: qc_runner.discover:query_metadata_db\n"
         '    query_filter: \'{"acquisition.acquisition_type": "AindVrForaging"}\'\n'
         "    version_code_name: aind-behavior-vr-foraging\n"
         "    version_inference: fake_pipelines:infers_0_5_0\n"
         "    supported_versions:\n"
-        "      - {versions: '>=0.6', label: 'Yes', supported: true}\n"
-        "      - {versions: '<0.6', label: 'No', supported: false}\n",
+        "      - {versions: '>=0.6', supported: true}\n"
+        "      - {versions: '<0.6', supported: false}\n",
         encoding="utf-8",
     )
     output = tmp_path / "dbout"
@@ -968,7 +978,7 @@ def test_back_off_is_15_30_60_minutes_then_the_session_is_flagged(run, out, monk
     assert started == []
 
 
-def test_a_flagged_session_is_reset_by_a_manual_retry_only(run, out, monkeypatch, tmp_path):
+def test_a_flagged_session_is_reset_by_a_manual_retry_only(run, out, monkeypatch):
     from qc_runner.runner_errors import SIDECAR, read_runner_errors
 
     cache = out / "cache"
@@ -980,12 +990,10 @@ def test_a_flagged_session_is_reset_by_a_manual_retry_only(run, out, monkeypatch
     (cache / SIDECAR).write_text(json.dumps({"s2": flagged}))
     started.clear()
 
-    queue = tmp_path / "queue.ids"
-    queue.write_text("s2\n")
-    run("--back-off", "--retry-file", str(queue))  # queued (Run now, a scheduled pass): still held back
+    run("--back-off")
     assert started == [] and read_runner_errors(str(cache))["s2"].flagged is True
 
-    run("--retry-file", str(queue))  # the status page's Retry (no --back-off): run, its record reset, fails again
+    run("--retry", "s2")
     assert started == ["s2"]
     entry = read_runner_errors(str(cache))["s2"]
     assert (entry.attempts, entry.flagged) == (1, False)
@@ -1091,16 +1099,16 @@ def _versioned_table(path: Path, rows: list[tuple[str, str | None]], column: str
 
 def _registry(path: Path, body: str) -> Path:
     path.write_text(
-        "platforms:\n  - id: p\n    name: P\n    pipeline: writes\n" + body + "    supported_versions:\n"
-        "      - {versions: '>=1.0', label: 'Yes', supported: true}\n"
-        "      - {versions: '<1.0', label: 'No', supported: false}\n",
+        "platforms:\n  - id: p\n    pipeline: writes\n" + body + "    supported_versions:\n"
+        "      - {versions: '>=1.0', supported: true}\n"
+        "      - {versions: '<1.0', supported: false}\n",
         encoding="utf-8",
     )
     return path
 
 
 def test_a_retry_table_for_a_platform_without_a_version_column_runs_its_sessions(tmp_path, raw, out):
-    # Found in the metadata database: no version_column, no version_inference (as vr-foraging).
+    # Found in the metadata database: no version_column, no version_inference (as AindVrForaging).
     config = _registry(tmp_path / "registry.yaml", "    output: o\n    query: qc_runner.discover:query_metadata_db\n")
     table = _versioned_table(tmp_path / "retry.parquet", [("s1", "1.3.0"), ("s2", "1.0.0"), ("s3", "0.5.0")])
     base = ["run", "--platforms", str(config), "--platform", "p", "--output", str(out)]

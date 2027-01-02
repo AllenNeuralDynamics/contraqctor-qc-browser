@@ -2,6 +2,8 @@
 .key-line { margin: 0; }
 .test-key { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .test-page .scope { justify-content: flex-start; }
+.test-artifact-session { padding: 8px 0; border-bottom: 1px solid var(--rule); }
+.test-artifact-session > button { margin-left: 12px; }
 .rig-pick { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: var(--t-small); color: var(--muted); margin: 0 0 10px; }
 .rig-pick input { width: 11rem; font: var(--t-mono) var(--mono); padding: 3px 8px; }
 table.failing { width: 100%; }
