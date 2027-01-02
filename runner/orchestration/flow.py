@@ -1,9 +1,10 @@
 """Run an independently packaged QC worker from a Prefect process work pool."""
 
+import json
 import os
 import subprocess
 from dataclasses import dataclass
-from datetime import UTC
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
@@ -11,6 +12,9 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from prefect import flow, get_run_logger
+from prefect.artifacts import create_markdown_artifact
+from prefect.client.orchestration import get_client
+from prefect.client.schemas.actions import ArtifactCreate
 from prefect.runtime import flow_run
 
 TaskLogicName = Literal["AindVrForaging", "AindDynamicForaging", "AindPhysioFip"]
@@ -62,6 +66,11 @@ def run_platform(
         runner_args.extend(["--limit", str(limit)])
 
     run_image(image, "qc-runner", runner_args, mounts=mounts)
+
+
+vr_foraging = run_platform.with_options(name="AindVrForaging")
+dynamic_foraging = run_platform.with_options(name="AindDynamicForaging")
+physio_fip = run_platform.with_options(name="AindPhysioFip")
 
 
 def bind(source: str | Path, destination: str, *, readonly: bool = False) -> str:
@@ -148,6 +157,52 @@ class ReportPipeline:
     platforms_file: str | None = None
 
 
+def publish_qc_status(reports: list[Path], at: str, *, dry_run: bool) -> None:
+    title = "QC status preview" if dry_run else "QC status by pipeline"
+    rows = [
+        f"# {title}",
+        f"Snapshot for {at}. QC and error counts cover the reporting period.",
+        "",
+        "| Pipeline | QC'd | Failed QC | Runner errors | Flagged | Missing after 24h | Backlog |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    entries = [json.loads(path.read_bytes()) for path in reports]
+    for entry in entries:
+        report = entry["report"]
+        platform = report["platform"]
+        pipeline = f"[{platform}](<{entry['viewer']}>)" if entry["viewer"] else platform
+        rows.append(
+            f"| {pipeline} | {report['qc_since_previous']:,} | {len(report['failed_ids']):,} | "
+            f"{len(report['runner_error_ids']):,} | {len(report['flagged_ids']):,} | "
+            f"{report['missing']:,} | {report['backlog']:,} |"
+        )
+
+    if endpoint := os.environ.get("QC_PREFECT_MCP_ENDPOINT"):
+        rows.extend(["", "## Prefect MCP", f"Connect a Streamable HTTP client to `{endpoint}` over the SSH tunnel."])
+
+    create_markdown_artifact(
+        markdown="\n".join(rows),
+        key="qc-status-preview" if dry_run else "qc-status",
+        description=title,
+    )
+
+    day = datetime.fromisoformat(at).date()
+    with get_client(sync_client=True) as client:
+        client.create_artifact(
+            ArtifactCreate(
+                key="qc-preview-data" if dry_run else f"qc-report-data-{day}",
+                type="result",
+                description="Structured QC snapshot for MCP",
+                flow_run_id=flow_run.id,
+                data={
+                    "at": at,
+                    "preview": dry_run,
+                    "pipelines": [dict(entry["report"], viewer_url=entry["viewer"]) for entry in entries],
+                },
+            )
+        )
+
+
 @flow(name="qc-teams-report", retries=1, retry_delay_seconds=3600)
 def run_teams_report(
     pipelines: list[ReportPipeline],
@@ -201,6 +256,11 @@ def run_teams_report(
                 environment=(*AWS_PROFILE_ENV, "HOME=/tmp", "QC_RUNNER_VIEWER_URL"),
             )
             reports.append(report)
+
+        try:
+            publish_qc_status([Path(work) / Path(report).name for report in reports], at, dry_run=dry_run)
+        except Exception:
+            get_run_logger().warning("Could not publish the QC status artifact.", exc_info=True)
 
         preview = ["--dry-run"] if dry_run else []
         run_image(

@@ -16,7 +16,7 @@ from qc_runner.unsupported import read_unsupported, with_unsupported
 
 logger = logging.getLogger(__name__)
 
-CACHE_COLUMNS = ("session_id", "created", "failed", "error")
+CACHE_COLUMNS = ("session_id", "created", "failed", "error", "rig_name")
 
 
 @dataclass(frozen=True)
@@ -27,6 +27,7 @@ class CachedSession:
     created: datetime.datetime | None
     failed: int = 0
     error: int = 0
+    rig_name: str | None = None
 
 
 def _cache_parts(cache_root: Any) -> tuple[Any, dict[str, list[str]]]:
@@ -78,6 +79,7 @@ def read_cache_sessions(cache_root: Any) -> dict[str, CachedSession]:
                 created=record.get("created"),
                 failed=record.get("failed") or 0,
                 error=record.get("error") or 0,
+                rig_name=record.get("rig_name"),
             )
             kept = latest.get(session_id)
             if kept is None or _created(row) > _created(kept):

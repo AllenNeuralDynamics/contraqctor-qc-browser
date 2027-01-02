@@ -1,6 +1,7 @@
 """Summarize discovery and cache results for one pipeline."""
 
 import datetime
+from collections import Counter
 from dataclasses import asdict, dataclass
 from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
@@ -28,6 +29,13 @@ class DailyReport:
     missing: int
     backlog: int
     new_versions: dict[str, bool]
+    discovered: int
+    qc_done: int
+    unsupported: int
+    unsupported_versions: dict[str, int]
+    failed_by_rig: dict[str, int]
+    missing_sessions: list[dict[str, Any]]
+    open_runner_errors: int
 
     def as_json(self) -> dict[str, Any]:
         return {
@@ -84,14 +92,21 @@ def build_report(
         reverse=True,
     )
     flagged = snapshot.flagged
-    missing = sum(
-        row.date is not None
+    missing = [
+        row
+        for row in snapshot.rows
+        if row.date is not None
         and _aware(row.date) < now - MISSING_AFTER
         and row.session_id not in snapshot.cache
         and row.session_id not in snapshot.unsupported
         and (row.version is None or platform.is_supported(row.version))
+    ]
+    unsupported = Counter(
+        (row.version or "unknown")
         for row in snapshot.rows
+        if row.session_id in snapshot.unsupported or not platform.is_supported(row.version)
     )
+    failed = [cached for cached in recent if cached.failed or cached.error]
     new = known_versions(snapshot) - notified_versions if notified_versions is not None else set()
     return DailyReport(
         platform=platform.id,
@@ -99,7 +114,7 @@ def build_report(
         generated=now,
         since=since,
         qc_since_previous=len(recent),
-        failed_ids=[cached.session_id for cached in recent if cached.failed or cached.error],
+        failed_ids=[cached.session_id for cached in failed],
         runner_error_ids=sorted(
             session_id
             for session_id, error in snapshot.runner_errors.items()
@@ -114,9 +129,27 @@ def build_report(
             for session_id, error in flagged.items()
             if error.last is not None and since <= _aware(error.last) <= now
         ),
-        missing=missing,
+        missing=len(missing),
         backlog=backlog(platform, snapshot),
         new_versions={version: platform.is_supported(version) for version in sorted(new, key=_version_key)},
+        discovered=len(snapshot.rows),
+        qc_done=sum(row.session_id in snapshot.cache for row in snapshot.rows),
+        unsupported=unsupported.total(),
+        unsupported_versions=dict(unsupported),
+        failed_by_rig=dict(Counter(cached.rig_name or "unknown" for cached in failed)),
+        missing_sessions=[
+            {
+                "session_id": row.session_id,
+                "acquired": _aware(row.date).isoformat(),
+                "raw_data": row.raw_s3_location,
+                "version": row.version,
+                "runner_error": snapshot.runner_errors[row.session_id].reason
+                if row.session_id in snapshot.runner_errors
+                else None,
+            }
+            for row in missing[:500]
+        ],
+        open_runner_errors=sum(session_id not in snapshot.cache for session_id in snapshot.runner_errors),
     )
 
 
