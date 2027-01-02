@@ -163,6 +163,22 @@ def test_retry_only_leaves_other_pending_sessions_untouched(run, out):
     assert processed_session_ids(out / "cache") == {"s1", "s2"}
 
 
+def test_only_runs_the_named_sessions_that_are_pending(run, out):
+    from qc_runner.runner_errors import SIDECAR, read_runner_errors
+
+    assert run("--back-off", "--only=s1") == 0
+    assert processed_session_ids(out / "cache") == {"s1"}
+    before = sorted(path.name for path in (out / "cache").rglob("*.parquet"))
+    flagged = {"attempts": 4, "last": datetime.datetime.now(UTC).isoformat(), "reason": "x", "flagged": True}
+    (out / "cache" / SIDECAR).write_text(json.dumps({"s2": flagged}))
+
+    # processed, held back and unknown: nothing runs, and the failures are still counted
+    assert run("--back-off", "--only", "s1", "s2", "unknown") == 0
+    assert processed_session_ids(out / "cache") == {"s1"}
+    assert sorted(path.name for path in (out / "cache").rglob("*.parquet")) == before
+    assert read_runner_errors(str(out / "cache"))["s2"].attempts == 4
+
+
 def test_retry_only_fails_if_the_requested_session_is_unavailable(run, out):
     assert run("--retry-only", "--retry", "s1", "unknown") == 1
     assert processed_session_ids(out / "cache") == set()

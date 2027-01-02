@@ -34,10 +34,12 @@ uv run --locked prefect deploy --all
 uv run --locked prefect worker start --pool "$QC_PREFECT_PROCESS_POOL"
 ```
 
-Registering makes the deployments live: every ingest publishes on a 15-minute schedule, up to the `limit` in
-`prefect.yaml`, and a run started from the UI publishes too unless you set `dry_run` to `true` for it. Change
-parameters and schedules in `prefect.yaml`, because registering again overwrites edits made in the UI.
-Scheduled passes use the runner's existing session backoff.
+Registering makes the deployments live. Every 15 minutes `find-sessions` lists the newest sessions that need QC, up to
+`limit` per pipeline, and queues one run of the pipeline's deployment for each that has none waiting or running. Each
+session therefore has its own run, container, log and status. Sessions with runner errors use the runner's backoff.
+A run started from the UI publishes too unless you set `dry_run` to `true` for it; without `session_ids` it processes
+up to `limit` sessions in one run. Change parameters and schedules in `prefect.yaml`, because registering again
+overwrites edits made in the UI.
 To rerun specific sessions, run the corresponding deployment with `retry_session_ids` set to the exact IDs.
 This run processes only those IDs, bypasses their backoff, and uses the number of requested sessions as its scope.
 The dry-run option previews the selection before a write.
@@ -49,8 +51,10 @@ expected sessions.
 
 - **Flows** lists the three canonical pipelines and `qc-teams-report`. Use each pipeline's deployment to preview, run, or retry sessions.
 - **Runs** are named after the session they process, such as `876404_2026-12-18_20-26-49`
-  (`+2` when there are two more, `no sessions` when nothing was pending; previews and retries start with `preview ·`
-  or `retry ·`), and tagged with its subject and rig. Each
+  (`+2` when there are two more; previews and retries start with `preview ·` or `retry ·`), and tagged with its
+  subject, rig and outcome, such as `qc:failed`. They go from **Queued** to **Running** to the QC outcome (**QC passed**,
+  **QC warning**, **QC failed**...); **Failed** means that the job itself crashed. **Retry** on a run processes its
+  session again. Filter by the tag `ingestion` to hide the `find-sessions` runs. Each
   run's **Artifacts** tab has a table of its sessions: QC outcome, viewer link, subject, rig, date and experimenters,
   from the session and rig files that the data contracts read.
 - **Deployments** can be filtered by `ingestion` or `reporting`.

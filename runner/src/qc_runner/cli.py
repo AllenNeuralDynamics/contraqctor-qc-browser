@@ -169,6 +169,14 @@ def _parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--limit", type=int, help="process at most this many sessions (newest first)")
     run.add_argument("--retry", nargs="+", action="extend", default=[], metavar="ID", help="session_id to re-run")
+    run.add_argument(
+        "--only",
+        nargs="+",
+        action="extend",
+        default=[],
+        metavar="ID",
+        help="process only these session_ids, and only if they are pending (unlike --retry, which runs them anyway)",
+    )
     run.add_argument("--retry-only", action="store_true", help="process only explicitly requested retry sessions")
     run.add_argument("--batch-size", type=_positive, default=10, help="sessions per cache append (default 10)")
     run.add_argument("--workers", type=_positive, help="sessions run at once (default: the platform's workers, else 1)")
@@ -330,6 +338,8 @@ def _selection(
         _supported(args, platform, pending_sessions(table, done, retry=args.retry)), dict(args.mount)
     )
     pending = _not_held_back(args, pending, cache)
+    if args.only:
+        pending = [(row, path) for row, path in pending if row.session_id in args.only]
     if args.retry_only:
         requested = set(args.retry)
         pending = [(row, path) for row, path in pending if row.session_id in requested]

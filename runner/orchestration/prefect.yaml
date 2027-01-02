@@ -2,8 +2,9 @@ pull:
   - prefect.deployments.steps.set_working_directory:
       directory: "{{ $QC_ORCHESTRATION_DIR }}"
 
-# Registering (`prefect deploy --all`) overwrites the parameters and schedules set in the UI with these. The ingests
-# share one worker slot, so their schedules are staggered, and the limits keep a backlog from filling it.
+# Registering (`prefect deploy --all`) overwrites the parameters and schedules set in the UI with these.
+# find-sessions queues one run per session on the pipeline deployments, so those have no schedule of their own
+# (registering does not remove a schedule that is no longer here: delete it in the UI).
 deployments:
   - name: AindVrForaging
     entrypoint: flow.py:vr_foraging
@@ -12,29 +13,19 @@ deployments:
     tags: [qc, ingestion, AindVrForaging]
     work_pool: &work_pool
       name: "{{ $QC_PREFECT_PROCESS_POOL }}"
-    schedules:
-      - interval: 900
-        anchor_date: "2027-01-01T00:00:00+00:00"
-        timezone: UTC
-        active: true
     parameters:
       platform: AindVrForaging
       image: &vr_image "{{ $QC_VR_IMAGE }}"
       output: &vr_output "{{ $QC_VR_OUTPUT }}"
       raw_data_mount: &raw_mount "{{ $QC_RAW_DATA_MOUNT }}"
       dry_run: false
-      limit: null
+      limit: 5
   - name: AindDynamicForaging
     entrypoint: flow.py:dynamic_foraging
     description: Preview pending sessions or run AindDynamicForaging QC. Set retry_session_ids to rerun selected sessions.
     concurrency_limit: 1
     tags: [qc, ingestion, AindDynamicForaging]
     work_pool: *work_pool
-    schedules:
-      - interval: 900
-        anchor_date: "2027-01-01T00:05:00+00:00"
-        timezone: UTC
-        active: true
     parameters:
       platform: AindDynamicForaging
       image: &dynamic_image "{{ $QC_DYNAMIC_IMAGE }}"
@@ -48,11 +39,6 @@ deployments:
     concurrency_limit: 1
     tags: [qc, ingestion, AindPhysioFip]
     work_pool: *work_pool
-    schedules:
-      - interval: 900
-        anchor_date: "2027-01-01T00:02:00+00:00"
-        timezone: UTC
-        active: true
     parameters:
       platform: AindPhysioFip
       image: &fip_image "{{ $QC_FIP_IMAGE }}"
@@ -60,6 +46,31 @@ deployments:
       raw_data_mount: *raw_mount
       dry_run: false
       limit: 5
+  - name: find-sessions
+    entrypoint: flow.py:find_sessions
+    description: Queue one run for each session that needs QC, newest first, up to `limit` per pipeline.
+    concurrency_limit: 1
+    tags: [qc, find-sessions]
+    work_pool: *work_pool
+    schedules:
+      - interval: 900
+        anchor_date: "2027-01-01T00:00:00+00:00"
+        timezone: UTC
+        active: true
+    parameters:
+      raw_data_mount: *raw_mount
+      dry_run: false
+      limit: 10
+      pipelines: &pipelines
+        - platform: AindVrForaging
+          image: *vr_image
+          output: *vr_output
+        - platform: AindPhysioFip
+          image: *fip_image
+          output: *fip_output
+        - platform: AindDynamicForaging
+          image: *dynamic_image
+          output: *dynamic_output
   - name: daily
     entrypoint: flow.py:run_teams_report
     description: >-
@@ -75,13 +86,4 @@ deployments:
     parameters:
       raw_data_mount: *raw_mount
       dry_run: false
-      pipelines:
-        - platform: AindVrForaging
-          image: *vr_image
-          output: *vr_output
-        - platform: AindDynamicForaging
-          image: *dynamic_image
-          output: *dynamic_output
-        - platform: AindPhysioFip
-          image: *fip_image
-          output: *fip_output
+      pipelines: *pipelines

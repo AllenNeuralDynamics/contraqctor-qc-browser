@@ -6,7 +6,7 @@ import re
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Literal
@@ -17,7 +17,10 @@ from prefect import flow, get_run_logger
 from prefect.artifacts import create_markdown_artifact
 from prefect.client.orchestration import get_client
 from prefect.client.schemas.actions import ArtifactCreate
+from prefect.client.schemas.filters import FlowRunFilter
+from prefect.client.schemas.objects import State, StateType
 from prefect.runtime import flow_run
+from prefect.states import Completed, Scheduled
 
 TaskLogicName = Literal["AindVrForaging", "AindDynamicForaging", "AindPhysioFip"]
 AWS_PROFILE_ENV = ("AWS_PROFILE", "AWS_CONFIG_FILE", "AWS_DEFAULT_REGION")
@@ -29,6 +32,17 @@ FINISHED = re.compile(r"qc_runner\.cli: (?P<id>\S+) (?P<status>passed|failed|war
 UNSUPPORTED = re.compile(r"qc_runner\.cli: (?P<status>unsupported): (?P<id>\S+) ")
 LISTED = re.compile(r"^(?P<id>\S+)\t[^\t]*\t[^\t]*\t[^\t]+$")
 TAGGED_SESSIONS = 5
+# What a finished run is called, worst first. Prefect's own Failed state is left for jobs that crash.
+OUTCOMES = {
+    "runner-error": "Runner error",
+    "error": "QC error",
+    "failed": "QC failed",
+    "warning": "QC warning",
+    "unsupported": "Unsupported",
+    "passed": "QC passed",
+}
+# A run still "running" after this long is a leftover of a stopped worker (the runner's own lock expires then too).
+STALE_RUN = timedelta(hours=6)
 
 
 def run_mode(parameters: dict[str, Any]) -> str:
@@ -42,9 +56,15 @@ def name_prefix(mode: str) -> str:
     return "" if mode == "ingest" else f"{mode} · "
 
 
+def name_sessions(sessions: list[str]) -> str:
+    return sessions[0] + (f" +{len(sessions) - 1}" if len(sessions) > 1 else "")
+
+
 def pipeline_run_name() -> str:
     """The name until the sessions are known (see SessionLog)."""
     parameters = flow_run.parameters
+    if sessions := parameters.get("session_ids"):
+        return name_prefix(run_mode(parameters)) + name_sessions(sessions)
     scheduled = flow_run.scheduled_start_time.astimezone(UTC)
     return f"{name_prefix(run_mode(parameters))}{scheduled:%Y-%m-%d %H:%M:%SZ}"
 
@@ -76,11 +96,17 @@ def session_metadata(folder: Path) -> dict[str, str]:
     return {}
 
 
+def session_tags(metadata: dict[str, str]) -> set[str]:
+    return {f"{key.lower()}:{metadata[key]}" for key in ("Subject", "Rig") if key in metadata}
+
+
 class SessionLog:
     """Follows a pass through the runner's output, and shows its sessions on the flow run: in its name, in its tags
-    (subject and rig), and in an artifact with their metadata. It only describes the run, so it never fails it."""
+    (subject, rig and QC outcome), and in an artifact with their metadata. It only describes the run, so it never
+    fails it."""
 
-    def __init__(self, platform: str, mode: str, raw_data: Path, output: str):
+    def __init__(self, platform: str, mode: str, raw_data: Path, output: str, requested: list[str]):
+        self.requested = requested
         self.prefix = name_prefix(mode)
         self.key = f"qc-sessions-{platform.lower()}" + ("-preview" if mode == "preview" else "")
         self.raw_data = raw_data
@@ -98,16 +124,25 @@ class SessionLog:
             self.status[match["id"]] = "pending"
 
     def name(self) -> str:
-        sessions = list(self.status)
-        if not sessions:
-            return f"{self.prefix}no sessions"
-        return f"{self.prefix}{sessions[0]}" + (f" +{len(sessions) - 1}" if len(sessions) > 1 else "")
+        sessions = list(self.status) or self.requested
+        return self.prefix + (name_sessions(sessions) if sessions else "no sessions")
+
+    def outcome(self) -> str | None:
+        """The worst QC outcome of the sessions."""
+        return next((status for status in OUTCOMES if status in self.status.values()), None)
+
+    def final_state(self) -> State | None:
+        if outcome := self.outcome():
+            return Completed(name=OUTCOMES[outcome])
+        return None if self.status else Completed(name="Nothing to do")
 
     def rename(self, tags: set[str] | None = None) -> None:
         try:
             with get_client(sync_client=True) as client:
                 if tags:
-                    client.update_flow_run(flow_run.id, name=self.name(), tags=sorted({*flow_run.tags, *tags}))
+                    # A run retried from the UI still has the tag of its first outcome.
+                    kept = {tag for tag in flow_run.tags if not tag.startswith("qc:")}
+                    client.update_flow_run(flow_run.id, name=self.name(), tags=sorted({*kept, *tags}))
                 else:
                     client.update_flow_run(flow_run.id, name=self.name())
         except Exception:
@@ -134,12 +169,11 @@ class SessionLog:
             if not self.status:
                 return self.rename()
             metadata = {session: session_metadata(self.raw_data / session) for session in self.status}
-            tags = {
-                f"{key.lower()}:{found[key]}"
-                for found in metadata.values()
-                for key in ("Subject", "Rig")
-                if key in found and len(metadata) <= TAGGED_SESSIONS
-            }
+            tags = set()
+            if len(metadata) <= TAGGED_SESSIONS:
+                tags.update(*map(session_tags, metadata.values()))
+            if outcome := self.outcome():
+                tags.add(f"qc:{outcome}")
             self.rename(tags)
             create_markdown_artifact(markdown=self.table(metadata), key=self.key, description=self.name())
         except Exception:
@@ -156,8 +190,17 @@ def run_platform(
     limit: int | None = 1,
     platforms_file: str | None = None,
     retry_session_ids: list[str] | None = None,
-) -> None:
-    """Run a single pipeline pass in its pinned container."""
+    session_ids: list[str] | None = None,
+) -> State | None:
+    """Run a single pipeline pass in its pinned container.
+
+    ``session_ids`` are run if they still need QC (what ``find_sessions`` queues); ``retry_session_ids`` are run anyway.
+    """
+    if session_ids and retry_session_ids:
+        raise ValueError("Set session_ids or retry_session_ids, not both")
+    if session_ids and flow_run.run_count > 1:
+        # Somebody pressed Retry on the run.
+        session_ids, retry_session_ids = None, session_ids
     mounts = [raw_mount(raw_data_mount), *aws_mounts()]
     root = urlsplit(output)
     if root.scheme != "s3" or not root.netloc or not root.path.strip("/"):
@@ -165,25 +208,25 @@ def run_platform(
     if limit is not None and limit < 1:
         raise ValueError("limit must be positive")
     runner_args = ["run", "--platform", platform, "--output", output, "--back-off"]
-    if platforms_file:
-        registry = Path(platforms_file).resolve()
-        if not registry.is_file():
-            raise ValueError("platforms_file must be a readable registry on the worker")
-        mounts.append(bind(registry, "/qc-platforms.yaml", readonly=True))
-        runner_args.extend(["--platforms", "/qc-platforms.yaml"])
+    runner_args.extend(registry_args(platforms_file, mounts))
     if dry_run:
         runner_args.append("--dry-run")
     if retry_session_ids:
         runner_args.append("--retry-only")
         runner_args.extend(f"--retry={session_id}" for session_id in retry_session_ids)
+    elif session_ids:
+        runner_args.extend(f"--only={session_id}" for session_id in session_ids)
     elif limit is not None:
         runner_args.extend(["--limit", str(limit)])
 
-    sessions = SessionLog(platform, run_mode(flow_run.parameters), Path(raw_data_mount), output)
+    sessions = SessionLog(
+        platform, run_mode(flow_run.parameters), Path(raw_data_mount), output, session_ids or retry_session_ids or []
+    )
     try:
         run_image(image, "qc-runner", runner_args, mounts=mounts, on_line=sessions)
     finally:
         sessions.publish()
+    return sessions.final_state()
 
 
 vr_foraging = run_platform.with_options(name="AindVrForaging")
@@ -278,6 +321,87 @@ class ReportPipeline:
     platforms_file: str | None = None
 
 
+def registry_args(platforms_file: str | None, mounts: list[str]) -> list[str]:
+    """The option that selects a pipeline's own registry, whose mount is added to ``mounts``."""
+    if not platforms_file:
+        return []
+    registry = Path(platforms_file).resolve()
+    if not registry.is_file():
+        raise ValueError("platforms_file must be a readable registry on the worker")
+    mounts.append(bind(registry, "/qc-platforms.yaml", readonly=True))
+    return ["--platforms", "/qc-platforms.yaml"]
+
+
+def pending_sessions(pipeline: ReportPipeline, raw_data_mount: str, limit: int) -> list[str]:
+    """The newest sessions that need QC, without those held back after runner errors."""
+    found: list[str] = []
+    mounts = [raw_mount(raw_data_mount), *aws_mounts()]
+    args = ["run", "--platform", pipeline.platform, "--output", pipeline.output, "--back-off", "--dry-run"]
+    args += ["--limit", str(limit), *registry_args(pipeline.platforms_file, mounts)]
+
+    def collect(line: str) -> None:
+        if match := LISTED.match(line):
+            found.append(match["id"])
+
+    run_image(pipeline.image, "qc-runner", args, mounts=mounts, on_line=collect)
+    return found
+
+
+def queue_sessions(platform: str, sessions: list[str], raw_data: Path) -> int:
+    """Create a run of the platform's deployment for each session that has none waiting or running."""
+    waiting = [StateType.SCHEDULED, StateType.PENDING, StateType.RUNNING]
+    with get_client(sync_client=True) as client:
+        deployment = client.read_deployment_by_name(f"{platform}/{platform}")
+        active = client.read_flow_runs(
+            flow_run_filter=FlowRunFilter(deployment_id={"any_": [deployment.id]}, state={"type": {"any_": waiting}}),
+            limit=200,
+        )
+        now = datetime.now(UTC)
+        taken = {
+            session
+            for run in active
+            if run.start_time is None or now - run.start_time < STALE_RUN
+            for key in ("session_ids", "retry_session_ids")
+            for session in run.parameters.get(key) or []
+        }
+        new = [session for session in sessions if session not in taken]
+        for position, session in enumerate(new):
+            client.create_flow_run_from_deployment(
+                deployment.id,
+                name=session,
+                parameters={"session_ids": [session]},
+                tags=session_tags(session_metadata(raw_data / session)),
+                # The worker takes the earliest first. Prefect would call a waiting run Late if it were "Scheduled".
+                state=Scheduled(name="Queued", scheduled_time=now + timedelta(milliseconds=position)),
+            )
+    return len(new)
+
+
+@flow(name="find-sessions")
+def find_sessions(
+    pipelines: list[ReportPipeline], raw_data_mount: str, dry_run: bool = True, limit: int = 10
+) -> State | None:
+    """Queue a run for each of the newest ``limit`` sessions per pipeline that need QC."""
+    logger = get_run_logger()
+    queued, failed = 0, []
+    for pipeline in pipelines:
+        try:
+            sessions = pending_sessions(pipeline, raw_data_mount, limit)
+            if dry_run:
+                logger.info("%s: would queue %s", pipeline.platform, ", ".join(sessions) or "nothing")
+            else:
+                new = queue_sessions(pipeline.platform, sessions, Path(raw_data_mount))
+                logger.info("%s: queued %d of %d pending sessions.", pipeline.platform, new, len(sessions))
+                queued += new
+        except Exception:
+            # The other pipelines still get their sessions.
+            logger.exception("Could not queue the sessions of %s.", pipeline.platform)
+            failed.append(pipeline.platform)
+    if failed:
+        raise RuntimeError(f"Could not queue the sessions of {', '.join(failed)}; see the log.")
+    return None if dry_run else Completed(name=f"Queued {queued}")
+
+
 def publish_qc_status(reports: list[Path], at: str, *, dry_run: bool) -> None:
     title = "QC status preview" if dry_run else "QC status by pipeline"
     rows = [
@@ -362,12 +486,7 @@ def run_teams_report(
                 report,
             ]
             mounts = [state, scratch, raw, *aws_mounts()]
-            if pipeline.platforms_file:
-                registry = Path(pipeline.platforms_file).resolve()
-                if not registry.is_file():
-                    raise ValueError("platforms_file must be a readable registry on the worker")
-                mounts.append(bind(registry, "/qc-platforms.yaml", readonly=True))
-                args.extend(["--platforms", "/qc-platforms.yaml"])
+            args.extend(registry_args(pipeline.platforms_file, mounts))
             run_image(
                 pipeline.image,
                 "python",
