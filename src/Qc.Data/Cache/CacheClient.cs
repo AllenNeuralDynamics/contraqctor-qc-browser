@@ -111,6 +111,33 @@ public sealed class CacheClient
         return rows is null ? [] : rows.Select(Column).ToList();
     }
 
+    /// <summary>Session coverage for another data root, reading only session parts and leaving the active cache views intact.</summary>
+    public async Task<IReadOnlyList<SessionColumn>> CoverageAsync(Uri root, CancellationToken ct = default)
+    {
+        var folder = new Uri(RelativePath.AsFolder(root), "cache/");
+        var uri = new Uri(folder, "manifest.json");
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                var read = await ReadManifestAsync(uri, ct);
+                if (read is null) return [];
+
+                var parts = read.Tables.GetValueOrDefault("sessions", [])
+                    .Select(part => RelativePath.Resolve(folder, part)).Distinct().ToList();
+                if (parts.Count == 0) return [];
+
+                var local = await engine.LocalPartsAsync(parts, scope: null, ct);
+                var rows = await engine.QueryAsync(CacheSql.CoverageSessions(parts, local), ct);
+                return rows.Select(Column).Where(column => column.SessionId.Length > 0).ToList();
+            }
+            catch (QueryEngineException e) when (attempt == 0 && IsMissingPart(e.Message))
+            {
+                logger?.LogWarning("A session part is missing, so {Manifest} is read again: {Error}", uri, e.Message);
+            }
+        }
+    }
+
     /// <summary>
     /// The latest run of the session <paramref name="sessionId"/>, which names its asset (the results folder);
     /// null when it is not in the cache or there is no cache.
@@ -251,9 +278,10 @@ public sealed class CacheClient
         @"\b404\b|No files found|No such file|file not found|Cannot open file",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    private async Task<Manifest?> ReadManifestAsync(CancellationToken ct)
+    private Task<Manifest?> ReadManifestAsync(CancellationToken ct) => ReadManifestAsync(ManifestUri, ct);
+
+    private async Task<Manifest?> ReadManifestAsync(Uri uri, CancellationToken ct)
     {
-        var uri = ManifestUri;
         using var request = new HttpRequestMessage(HttpMethod.Get, uri);
         prepareManifestRequest?.Invoke(request);
         using var response = await http.SendAsync(request, ct);

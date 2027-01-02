@@ -41,14 +41,15 @@ workers publish the same cache and artifact format for the static viewer. The
 
 Publish `pipelines.json` alongside the viewer's `appsettings.json` to populate the Pipeline selector.
 List each canonical pipeline ID and the HTTP results root that contains its `cache/` directory.
+The viewer displays the pipeline ID in the selector and coverage table.
 Relative roots resolve against the viewer's base URL. `DataRoot` in `appsettings.json` still sets the
 initial root, and links can override it with `?root=`.
 
 ```json
 [
-  { "id": "AindVrForaging", "name": "VR Foraging", "root": "results/AindVrForaging/" },
-  { "id": "AindDynamicForaging", "name": "Dynamic Foraging", "root": "results/AindDynamicForaging/" },
-  { "id": "AindPhysioFip", "name": "FIP", "root": "results/AindPhysioFip/" }
+  { "id": "AindVrForaging", "root": "results/AindVrForaging/" },
+  { "id": "AindDynamicForaging", "root": "results/AindDynamicForaging/" },
+  { "id": "AindPhysioFip", "root": "results/AindPhysioFip/" }
 ]
 ```
 
