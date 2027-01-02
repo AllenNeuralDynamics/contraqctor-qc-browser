@@ -26,7 +26,11 @@ Set these variables in the environment used to register deployments:
 
 The worker process can pass through `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, and
 `AWS_DEFAULT_REGION` from its environment. Use the worker's normal credential injection and keep credentials out of
-the deployment parameters.
+the deployment parameters. On an IAM Roles Anywhere host, set `QC_AWS_PROFILE_DIR` to the existing local credential
+directory, along with `AWS_PROFILE` and `AWS_CONFIG_FILE` (and `AWS_SHARED_CREDENTIALS_FILE` if used). The worker
+and Docker host must see the same absolute path. The pipeline containers bind it read-only, so the absolute helper
+and certificate paths in the profile still resolve. `QC_CONTAINER_MEMORY` and `QC_CONTAINER_CPUS` set optional
+per-container limits.
 
 ```sh
 cd runner/orchestration
@@ -69,3 +73,11 @@ Use images built with the digest code.
 At cutover, turn off Teams notifications in the legacy service. To carry over its last-sent windows, seed the new
 state directory with a consistent backup of the legacy `state.sqlite`. Set `dry_run: false` on the digest deployment
 and enable its schedule. If changing the schedule's reporting timezone, update the flow's `timezone` parameter as well.
+
+## Publish a versioned release
+
+On a release workstation with Docker Buildx, GHCR write access, and GitHub release permissions, tag the merged
+commit `vX.Y.Z` and push that tag. Run `runner/scripts/publish-release.sh vX.Y.Z` from its clean checkout. The script
+checks the tag on GitHub, builds and publishes the three pipeline images and Prefect image for Linux amd64, then
+creates the GitHub Release. All four GHCR images carry the same `X.Y.Z` tag. The on-prem Compose rollout pins that
+single version in its `versions.env`.

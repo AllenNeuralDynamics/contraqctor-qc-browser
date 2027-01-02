@@ -14,7 +14,15 @@ from prefect import flow, get_run_logger
 from prefect.runtime import flow_run
 
 TaskLogicName = Literal["AindVrForaging", "AindDynamicForaging", "AindPhysioFip"]
-AWS_ENV = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_DEFAULT_REGION")
+AWS_ENV = (
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_DEFAULT_REGION",
+    "AWS_PROFILE",
+    "AWS_CONFIG_FILE",
+    "AWS_SHARED_CREDENTIALS_FILE",
+)
 TEAMS_WEBHOOK = "QC_RUNNER_TEAMS_WEBHOOK"
 
 
@@ -40,7 +48,7 @@ def run_platform(
     retry_session_ids: list[str] | None = None,
 ) -> None:
     """Run a single pipeline pass in its pinned container."""
-    mounts = [raw_mount(raw_data_mount)]
+    mounts = [raw_mount(raw_data_mount), *aws_mounts()]
     root = urlsplit(output)
     if root.scheme != "s3" or not root.netloc or not root.path.strip("/"):
         raise ValueError("output must be a dedicated S3 prefix")
@@ -77,6 +85,12 @@ def raw_mount(source: str) -> str:
     return bind(source, "/mnt/aind-open-data", readonly=True)
 
 
+def aws_mounts() -> list[str]:
+    """Make the worker's profile and credential helper available to sibling containers."""
+    directory = os.environ.get("QC_AWS_PROFILE_DIR")
+    return [bind(directory, directory, readonly=True)] if directory else []
+
+
 def run_image(
     image: str,
     entrypoint: str,
@@ -87,6 +101,10 @@ def run_image(
     environment: tuple[str, ...] = AWS_ENV,
 ) -> None:
     logger = get_run_logger()
+    resources = []
+    for name, option in (("QC_CONTAINER_MEMORY", "--memory"), ("QC_CONTAINER_CPUS", "--cpus")):
+        if value := os.environ.get(name):
+            resources.extend((option, value))
     with TemporaryDirectory(prefix="prefect-qc-") as temporary:
         container_id = Path(temporary) / "cid"
         command = [
@@ -98,6 +116,7 @@ def run_image(
             user,
             "--cidfile",
             str(container_id),
+            *resources,
             *(item for mount in mounts for item in ("--mount", mount)),
             *(item for variable in environment for item in ("--env", variable)),
             "--entrypoint",
@@ -169,7 +188,7 @@ def run_teams_report(
                 "--report-file",
                 report,
             ]
-            mounts = [state, scratch, raw]
+            mounts = [state, scratch, raw, *aws_mounts()]
             if pipeline.platforms_file:
                 registry = Path(pipeline.platforms_file).resolve()
                 if not registry.is_file():

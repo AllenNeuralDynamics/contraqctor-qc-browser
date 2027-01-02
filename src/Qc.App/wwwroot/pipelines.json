@@ -1,1 +1,14 @@
-[]
+[
+  {
+    "id": "AindVrForaging",
+    "root": "https://aind-scratch-data.s3.amazonaws.com/vr-foraging/contraqctor-qc/"
+  },
+  {
+    "id": "AindDynamicForaging",
+    "root": "https://aind-scratch-data.s3.amazonaws.com/contraqctor-qc/AindDynamicForaging/"
+  },
+  {
+    "id": "AindPhysioFip",
+    "root": "https://aind-scratch-data.s3.amazonaws.com/contraqctor-qc/AindPhysioFip/"
+  }
+]
