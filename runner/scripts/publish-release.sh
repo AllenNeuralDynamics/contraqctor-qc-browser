@@ -2,24 +2,18 @@
 # Publish all images from one tagged checkout, then announce that tag as a GitHub release.
 set -euo pipefail
 
-repo=AllenNeuralDynamics/contraqctor-qc-browser
-registry=ghcr.io/allenneuraldynamics/contraqctor-qc
-root="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 release=${1:-}
-if [[ ! $release =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || $# != 1 ]]; then
+if [[ $# != 1 || ! $release =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     echo "Usage: $0 vX.Y.Z" >&2
     exit 2
 fi
-version=${release#v}
-commit="$(git -C "$root" rev-parse "refs/tags/$release^{commit}")"
-if [[ $(git -C "$root" rev-parse HEAD) != "$commit" || -n $(git -C "$root" status --porcelain) ]]; then
-    echo "Check out $release with a clean worktree before publishing." >&2
-    exit 1
-fi
-# Check GitHub for the tag and release before pushing any images.
-remote_commit="$(gh api "repos/$repo/commits/$release" --jq .sha)"
-if [[ $remote_commit != "$commit" ]]; then
-    echo "Push $release for this exact commit to GitHub before publishing." >&2
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+repo=AllenNeuralDynamics/contraqctor-qc-browser
+registry=ghcr.io/allenneuraldynamics/contraqctor-qc
+
+commit="$(gh api "repos/$repo/commits/refs/tags/$release" --jq .sha)"
+if [[ $(git rev-parse HEAD) != "$commit" || -n $(git status --porcelain) ]]; then
+    echo "Use a clean checkout of the GitHub tag $release." >&2
     exit 1
 fi
 if gh release view "$release" --repo "$repo" >/dev/null 2>&1; then
@@ -30,11 +24,11 @@ fi
 build() {
     local name=$1 dockerfile=$2 context=$3
     docker buildx build --platform linux/amd64 --push \
-        --file "$root/$dockerfile" \
-        --tag "$registry-$name:$version" \
+        --file "$dockerfile" \
+        --tag "$registry-$name:${release#v}" \
         --label "org.opencontainers.image.source=https://github.com/$repo" \
         --label "org.opencontainers.image.revision=$commit" \
-        --build-arg "GIT_SHA=$commit" "$root/$context"
+        --build-arg "GIT_SHA=$commit" "$context"
 }
 
 for pipeline in vr-foraging dynamic-foraging fip; do
