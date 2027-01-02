@@ -41,6 +41,17 @@
         <p class="verdict">@Verdict()</p>
         <p class="sub scope">@Scope()</p>
 
+        @if (artifactSessions.Count > 0)
+        {
+            <section class="section test-artifacts">
+                <h2>Artifacts by session</h2>
+                @foreach (var session in artifactSessions)
+                {
+                    <TestArtifacts @key="(session.RunId, Key)" Session="session" CheckKey="@(Key!)" />
+                }
+            </section>
+        }
+
         <section class="section metrics-panel">
             <h2>Metrics</h2>
             @if (plots.Count == 0)
@@ -140,6 +151,7 @@
     private bool capped;
     private List<(SessionColumn Column, ResultCellInput Result)> failing = [];
     private int ran;
+    private IReadOnlyList<SessionColumn> artifactSessions = [];
     private string? error;
     private string? loadedView;
     private int loadId;
@@ -173,6 +185,8 @@
             var byId = page.ToDictionary(s => s.SessionId, StringComparer.Ordinal);
             var order = page.Select((s, i) => (s.SessionId, i)).ToDictionary(p => p.SessionId, p => p.i, StringComparer.Ordinal);
             ran = ofKey.Select(r => r.SessionId).Distinct(StringComparer.Ordinal).Count();
+            var withArtifacts = ofKey.Where(r => r.ArtifactCount > 0).Select(r => r.SessionId).ToHashSet(StringComparer.Ordinal);
+            artifactSessions = page.Where(s => withArtifacts.Contains(s.SessionId)).ToList();
             failing = ofKey
                 .Where(r => QcStatuses.IsFailing(r.Status))
                 .OrderBy(r => order[r.SessionId])

@@ -164,11 +164,11 @@ public static class CacheSql
 
     /// <summary>
     /// The results of the sessions, with the columns <c>session_id</c>, <c>key</c>, <c>stream_path</c>,
-    /// <c>instance</c>, <c>status</c> and <c>message</c>; only those of the result <paramref name="key"/>
+    /// <c>instance</c>, <c>status</c>, <c>message</c>, <c>group</c> and <c>artifact_count</c>; only those of the result <paramref name="key"/>
     /// when it is given.
     /// </summary>
     public static string ResultsFor(IReadOnlyList<string> sessionIds, string? key = null) =>
-        "SELECT session_id, \"key\", stream_path, instance, status, message FROM results"
+        "SELECT session_id, \"key\", stream_path, instance, status, message, \"group\", artifact_count FROM results"
         + $" WHERE {(key is null ? "" : $"\"key\" = {Literal(key)} AND ")}{InSessions(sessionIds)} ORDER BY session_id, \"key\", instance";
 
     /// <summary>

@@ -188,7 +188,8 @@ public sealed class CacheClient
                 continue;
             }
 
-            results.Add(new ResultCellInput(sessionId, rowKey, Text(r, "stream_path"), Text(r, "instance") ?? "", status, Text(r, "message")));
+            results.Add(new ResultCellInput(sessionId, rowKey, Text(r, "stream_path"), Text(r, "instance") ?? "",
+                status, Text(r, "message"), Text(r, "group"), (int)(Number(r, "artifact_count") ?? 0)));
         }
         return results;
     }
