@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "runner/**"
+      - "src/Qc.App/wwwroot/pipelines.json"
       - ".github/workflows/runner-image.yml"
   push:
     tags: ["v*"]
@@ -45,7 +46,7 @@ jobs:
             context: runner/orchestration
             dockerfile: runner/orchestration/Dockerfile
           - name: prefect-mcp
-            context: runner/orchestration/mcp
+            context: .
             dockerfile: runner/orchestration/mcp/Dockerfile
     steps:
       - uses: actions/checkout@v4
@@ -91,6 +92,18 @@ jobs:
             trap 'docker logs "$container"; docker rm -f "$container"' EXIT
             address=$(docker port "$container" 8000/tcp)
             curl --fail --silent --retry 12 --retry-all-errors --retry-delay 1 "http://$address/health"
+            docker exec -i "$container" python - <<'PYTHON'
+          import asyncio
+          from fastmcp import Client
+
+          async def check_tools():
+              async with Client("http://127.0.0.1:8000/mcp") as client:
+                  names = {tool.name for tool in await client.list_tools()}
+                  assert {"get_deployments", "find_sessions", "get_session", "failing_check",
+                          "daily_report", "backlog_status"} <= names
+
+          asyncio.run(check_tools())
+          PYTHON
           else
             docker run --rm "$IMAGE" prefect version
             docker run --rm "$IMAGE" python -c "from flow import run_platform, run_teams_report"

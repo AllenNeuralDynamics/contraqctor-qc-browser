@@ -33,6 +33,13 @@ def entry(pipeline, at=DAY, failed=()):
         missing=0,
         backlog=2,
         new_versions={},
+        discovered=12,
+        qc_done=10,
+        unsupported=0,
+        unsupported_versions={},
+        failed_by_rig={},
+        missing_sessions=[],
+        open_runner_errors=0,
     )
     return digest.PipelineDigest(report, f"https://viewer.example/{pipeline}", ["1.0"])
 
@@ -123,3 +130,5 @@ def test_collect_reads_cache_and_pipeline_runner_errors(tmp_path, monkeypatch):
     assert report.flagged_ids == report.newly_flagged_ids == ["flagged"]
     assert report.missing == 3
     assert report.backlog == 2
+    assert (report.discovered, report.qc_done, report.open_runner_errors) == (4, 1, 2)
+    assert {item["session_id"] for item in report.missing_sessions} == {"flagged", "waiting", "pending"}

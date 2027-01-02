@@ -4,7 +4,7 @@ import json
 import os
 import subprocess
 from dataclasses import dataclass
-from datetime import UTC
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
@@ -13,6 +13,8 @@ from zoneinfo import ZoneInfo
 
 from prefect import flow, get_run_logger
 from prefect.artifacts import create_markdown_artifact
+from prefect.client.orchestration import get_client
+from prefect.client.schemas.actions import ArtifactCreate
 from prefect.runtime import flow_run
 
 TaskLogicName = Literal["AindVrForaging", "AindDynamicForaging", "AindPhysioFip"]
@@ -164,8 +166,8 @@ def publish_qc_status(reports: list[Path], at: str, *, dry_run: bool) -> None:
         "| Pipeline | QC'd | Failed QC | Runner errors | Flagged | Missing after 24h | Backlog |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
-    for path in reports:
-        entry = json.loads(path.read_bytes())
+    entries = [json.loads(path.read_bytes()) for path in reports]
+    for entry in entries:
         report = entry["report"]
         platform = report["platform"]
         pipeline = f"[{platform}](<{entry['viewer']}>)" if entry["viewer"] else platform
@@ -183,6 +185,22 @@ def publish_qc_status(reports: list[Path], at: str, *, dry_run: bool) -> None:
         key="qc-status-preview" if dry_run else "qc-status",
         description=title,
     )
+
+    day = datetime.fromisoformat(at).date()
+    with get_client(sync_client=True) as client:
+        client.create_artifact(
+            ArtifactCreate(
+                key="qc-preview-data" if dry_run else f"qc-report-data-{day}",
+                type="result",
+                description="Structured QC snapshot for MCP",
+                flow_run_id=flow_run.id,
+                data={
+                    "at": at,
+                    "preview": dry_run,
+                    "pipelines": [dict(entry["report"], viewer_url=entry["viewer"]) for entry in entries],
+                },
+            )
+        )
 
 
 @flow(name="qc-teams-report", retries=1, retry_delay_seconds=3600)
