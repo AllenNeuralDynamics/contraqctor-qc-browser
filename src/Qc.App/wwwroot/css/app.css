@@ -67,6 +67,8 @@ header.top nav a { color: #cfd5da; padding: 2px 0; border-bottom: 2px solid tran
 header.top nav a:hover { color: #fff; text-decoration: none; }
 header.top nav a.active { color: #fff; border-bottom-color: var(--lime); }
 header.top :focus-visible { outline-color: #8fb0f0; }
+.pipeline-picker { display: flex; align-items: center; gap: 8px; }
+.pipeline-picker select { font: inherit; color: var(--ink); background: #fff; border: 1px solid var(--rule); border-radius: var(--radius); padding: 4px 6px; }
 .find { display: inline-flex; align-items: center; justify-content: space-between; gap: 24px; min-width: 220px; padding: 4px 10px; background: #1f2a37; border: 1px solid #2c3949; border-radius: var(--radius); color: #8e9aa7; font-size: var(--t-small); }
 .find:hover { border-color: #46566a; color: #b8c2cc; }
 .find kbd { font: 12px var(--sans); color: #6c7886; }

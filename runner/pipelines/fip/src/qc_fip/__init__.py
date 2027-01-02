@@ -28,6 +28,7 @@ def platform() -> Platform:
         version_code_name=code,
         version_inference="qc_fip:infer_version",
         contract="aind_physiology_fip.data_contract:FipDataset",
+        package="aind-physiology-fip",
         mounts={"s3://aind-open-data/": "/mnt/aind-open-data"},
         output="/tmp/fip-qc",
     )

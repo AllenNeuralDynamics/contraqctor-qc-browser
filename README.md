@@ -37,6 +37,28 @@ The [Dynamic Foraging](runner/pipelines/dynamic-foraging/README.md) and [FIP](ru
 workers publish the same cache and artifact format for the static viewer. The
 [Prefect project](runner/orchestration/README.md) can run all three pipeline images.
 
+### Browse multiple QC pipelines
+
+Publish `pipelines.json` alongside the viewer's `appsettings.json` to populate the Pipeline selector.
+List each canonical pipeline ID and the HTTP results root that contains its `cache/` directory.
+Relative roots resolve against the viewer's base URL. `DataRoot` in `appsettings.json` still sets the
+initial root, and links can override it with `?root=`.
+
+```json
+[
+  { "id": "AindVrForaging", "name": "VR Foraging", "root": "results/AindVrForaging/" },
+  { "id": "AindDynamicForaging", "name": "Dynamic Foraging", "root": "results/AindDynamicForaging/" },
+  { "id": "AindPhysioFip", "name": "FIP", "root": "results/AindPhysioFip/" }
+]
+```
+
+Under **Settings → Data source**, the viewer reads the package version and Git commit of the last
+pipeline build that appended to the cache from `cache/pipeline.json`. Git installs report their exact
+commit when it is present in the installation metadata. A cache can contain older runs or imported
+results from other builds. Existing caches also work without this file.
+For a deployment that supplies its own platform registry, set `package` to the installed QC distribution
+to include its version.
+
 ## Develop
 
 Viewer (.NET 10 and Node 22):

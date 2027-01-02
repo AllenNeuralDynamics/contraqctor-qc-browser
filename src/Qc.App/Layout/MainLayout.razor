@@ -1,9 +1,12 @@
 @inherits LayoutComponentBase
 @implements IDisposable
 @using System.Globalization
+@using Qc.Core.View
 @inject Qc.Data.DataRootOptions Data
 @inject Qc.Data.Cache.CacheClient Cache
 @inject Qc.App.Services.AgentService Agent
+@inject Qc.App.Services.PipelineSources Pipelines
+@inject NavigationManager Navigation
 
 <header class="top">
     <a class="wordmark" href="@State.Link("")" title="contraqctor viewer">contraqctor viewer<span class="slash">/</span></a>
@@ -11,6 +14,22 @@
         <NavLink href="@State.Link("")" Match="NavLinkMatch.All">Matrix</NavLink>
         <NavLink href="@State.ViewLink("insights")" Match="NavLinkMatch.Prefix" class="nav-insights">Insights</NavLink>
     </nav>
+    @if (sources.Count > 0 && (sources.Count > 1 || activeSource is null))
+    {
+        <div class="pipeline-picker">
+            <label for="pipeline-picker">Pipeline</label>
+            <select id="pipeline-picker" @onchange="SwitchPipeline">
+                @if (activeSource is null)
+                {
+                    <option value="" selected>Custom data root</option>
+                }
+                @foreach (var source in sources)
+                {
+                    <option value="@source.Root.AbsoluteUri" selected="@(source == activeSource)">@source.Name</option>
+                }
+            </select>
+        </div>
+    }
     <span class="spacer"></span>
     <button type="button" id="find-session" class="find" aria-keyshortcuts="Control+K" @onclick="FindSession">Find a session <kbd>Ctrl K</kbd></button>
     <button type="button" class="quiet-btn agent-btn" aria-pressed="@(Agent.PanelOpen ? "true" : "false")" title="Ask about the QC results" @onclick="() => Agent.TogglePanel()">Chat</button>
@@ -35,6 +54,18 @@
             <section id="data-source" class="data-source" role="dialog" aria-label="Data source" @onkeydown="OnMenuKey">
                 <h2>Data source</h2>
                 <dl>
+                    @if ((build?.Name ?? activeSource?.Name) is { } pipeline)
+                    {
+                        <dt>Pipeline</dt><dd>@pipeline</dd>
+                    }
+                    @if (build?.Package is { } package)
+                    {
+                        <dt>Last writer</dt><dd>@package @build.Version</dd>
+                    }
+                    @if (build?.Commit is { } commit)
+                    {
+                        <dt>Git commit</dt><dd>@commit</dd>
+                    }
                     <dt>Data root</dt><dd class="data-root">@Data.Root</dd>
                     <dt>Cache manifest</dt><dd class="manifest-uri">@Cache.ManifestUri</dd>
                     <dt>Updated</dt><dd class="updated">@Updated()</dd>
@@ -68,8 +99,25 @@
     private bool dataOpen;
     private bool reloading;
     private string? reloadError;
+    private IReadOnlyList<Qc.App.Services.PipelineSource> sources = [];
+    private Qc.App.Services.PipelineSource? activeSource;
+    private Qc.App.Services.PipelineBuild? build;
 
-    protected override void OnInitialized() => Agent.Changed += OnChanged;
+    protected override async Task OnInitializedAsync()
+    {
+        Agent.Changed += OnChanged;
+        sources = await Pipelines.ListAsync();
+        activeSource = sources.FirstOrDefault(source => source.Root == Data.Root);
+    }
+
+    private void SwitchPipeline(ChangeEventArgs args)
+    {
+        var source = sources.FirstOrDefault(source => source.Root.AbsoluteUri == args.Value as string);
+        if (source is null || source == activeSource) return;
+
+        var query = MatrixQuery.AllTime.ToQueryString([new(Qc.Data.DataRootOptions.QueryParameter, source.Root.AbsoluteUri)]);
+        Navigation.NavigateTo(Navigation.BaseUri + query, forceLoad: true);
+    }
 
     private void OnChanged() => InvokeAsync(StateHasChanged);
 
@@ -98,11 +146,12 @@
         Agent.OpenSettings();
     }
 
-    private void OpenDataSource()
+    private async Task OpenDataSource()
     {
         settingsOpen = false;
         reloadError = null;
         dataOpen = true;
+        build = await Pipelines.BuildAsync(Data.Root);
     }
 
     private string Updated() =>
@@ -128,6 +177,7 @@
             reloading = false;
         }
         State.RequestReload();
+        build = await Pipelines.BuildAsync(Data.Root);
     }
 
     public void Dispose() => Agent.Changed -= OnChanged;

@@ -18,6 +18,7 @@ def platform() -> Platform:
         version_code_name=code,
         version_inference="aind_behavior_dynamic_foraging.data_contract:versions.infer_version",
         contract="aind_behavior_dynamic_foraging.data_contract:DynamicForagingDataset",
+        package="aind-behavior-dynamic-foraging",
         mounts={"s3://aind-open-data/": "/mnt/aind-open-data"},
         output="/tmp/dynamic-foraging-qc",
     )

@@ -37,6 +37,7 @@ platforms:
     run_args: []
     # The data contract the pipeline reads with: module:Class with a `version` attribute.
     contract: aind_behavior_vr_foraging.data_contract.v1:VrForagingDataset
+    package: aind-behavior-vr-foraging
     # First matching rule wins; the release part of the version is matched (1.0.0-rc6 is 1.0.0).
     supported_versions:
       # Only sessions acquired with 1.0 or later are QC'd.

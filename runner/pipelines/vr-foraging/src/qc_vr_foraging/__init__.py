@@ -24,6 +24,7 @@ def platform() -> Platform:
         },
         version_code_name=code,
         contract="aind_behavior_vr_foraging.data_contract.v1:VrForagingDataset",
+        package="aind-behavior-vr-foraging",
         mounts={"s3://aind-open-data/": "/mnt/aind-open-data"},
         output="/tmp/vr-foraging-qc",
         rules=(
