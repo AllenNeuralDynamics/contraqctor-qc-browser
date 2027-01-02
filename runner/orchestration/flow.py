@@ -166,7 +166,7 @@ def run_teams_report(
     raw = raw_mount(raw_data_mount)
     at = flow_run.scheduled_start_time.astimezone(ZoneInfo(timezone)).isoformat()
     common = ["--state-dir", "/report-state", "--at", at]
-    module = ["-m", "qc_runner.service.digest"]
+    module = ["-m", "qc_runner.reporting.digest"]
     user = f"{os.getuid()}:{os.getgid()}"
     with TemporaryDirectory(prefix="qc-teams-report-", dir=state_dir) as work:
         state = bind(state_dir, "/report-state")

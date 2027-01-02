@@ -1,1 +1,0 @@
-pipelines/vr-foraging/Dockerfile

@@ -7,8 +7,6 @@ roots.
 
 The Prefect deployments and runner platform IDs use the upstream task-logic names `AindVrForaging`,
 `AindDynamicForaging`, and `AindPhysioFip`. YAML registry overrides must use these IDs for the corresponding workers.
-If the earlier Prefect deployments were already registered under short names, pause those deployments before
-enabling schedules on the new names.
 
 ## Register a deployment
 
@@ -42,11 +40,8 @@ To rerun specific sessions, run the corresponding deployment with `retry_session
 This run processes only those IDs, bypasses their backoff, and uses the number of requested sessions as its scope.
 The dry-run option previews the selection before a write.
 
-For production, use the same output prefix and discovery settings as the legacy service. Use the optional
-`platforms_file` parameter to mount an existing deployment's YAML registry when it overrides the worker defaults.
-Pause the legacy runner and let any active pass finish before enabling the writing Prefect schedule for that prefix.
-Drain its queued sessions or pass their IDs to the Prefect retry input. The 15-minute `AindVrForaging` schedule is
-disabled on registration. Set its publishing parameters and enable it during the cutover.
+Preview against the intended output prefix to confirm the deployment selects the expected sessions.
+Set publishing parameters before enabling the disabled 15-minute `AindVrForaging` schedule.
 
 ## Daily Teams digest
 
@@ -59,23 +54,19 @@ Set these variables on the report worker:
 
 - `QC_REPORT_STATE_DIR` is an existing absolute, writable directory on persistent storage. All workers that can
   run the report need to use the same state directory. For a containerized Prefect worker, mount it at the
-  same absolute path on the Docker host and in the worker. Keep it separate from the active legacy database.
+  same absolute path on the Docker host and in the worker.
 - `QC_RUNNER_TEAMS_WEBHOOK` is the existing Teams Workflows webhook URL.
 - `QC_RUNNER_VIEWER_URL` is the optional static viewer URL used for each pipeline's results link.
 
 The 08:00 America/Los_Angeles schedule is disabled on registration, and an on-demand run defaults to
 `dry_run: true`. A preview writes the card payload to the Prefect logs. If an ingest deployment uses a
 `platforms_file` override, set the same override on its item in the report's `pipelines` parameter.
-Use images built with the digest code.
 
-At cutover, turn off Teams notifications in the legacy service. To carry over its last-sent windows, seed the new
-state directory with a consistent backup of the legacy `state.sqlite`. Set `dry_run: false` on the digest deployment
-and enable its schedule. If changing the schedule's reporting timezone, update the flow's `timezone` parameter as well.
+Set `dry_run: false` on the digest deployment and enable its schedule when ready to send. If changing the
+schedule's reporting timezone, update the flow's `timezone` parameter as well.
 
 ## Publish a versioned release
 
-On a release workstation with Docker Buildx, GHCR write access, and GitHub release permissions, tag the merged
-commit `vX.Y.Z` and push that tag. Run `runner/scripts/publish-release.sh vX.Y.Z` from its clean checkout. The script
-checks the tag on GitHub, builds and publishes the three pipeline images and Prefect image for Linux amd64, then
-creates the GitHub Release. All four GHCR images carry the same `X.Y.Z` tag. The on-prem Compose rollout pins that
-single version in its `versions.env`.
+Push a `vX.Y.Z` tag from the merged commit. GitHub Actions builds and smoke-tests the three pipeline images and
+the Prefect image for Linux amd64. It pushes the images to GHCR with the same `X.Y.Z` tag, then creates the GitHub
+Release after all four pushes succeed. The on-prem Compose deployment pins that version in `versions.env`.

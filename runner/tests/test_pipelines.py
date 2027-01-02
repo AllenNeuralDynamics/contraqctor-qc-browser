@@ -97,9 +97,7 @@ def test_cli_run_without_pipeline_or_platform_on_a_registry_of_several_fails(fak
     fake_registry({"fake": fake_run_qc})
     config = tmp_path / "platforms.yaml"
     config.write_text(
-        "platforms:\n"
-        "  - {id: one, name: One, pipeline: fake, output: o}\n"
-        "  - {id: two, name: Two, pipeline: fake, output: o}\n",
+        "platforms:\n  - {id: one, pipeline: fake, output: o}\n  - {id: two, pipeline: fake, output: o}\n",
         encoding="utf-8",
     )
 

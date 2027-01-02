@@ -5,14 +5,13 @@ from aind_behavior_vr_foraging.data_qc.data_qc import make_qc_runner
 from contraqctor.qc.results import write_results
 from packaging.specifiers import SpecifierSet
 
-from qc_runner.platforms import Notifications, Platform, VersionRule
+from qc_runner.platforms import Platform, VersionRule
 
 
 def platform() -> Platform:
     code = "aind-behavior-vr-foraging"
     return Platform(
         id="AindVrForaging",
-        name="AindVrForaging",
         pipeline="vr_foraging",
         query="qc_runner.discover:query_metadata_db",
         query_filter={
@@ -28,10 +27,9 @@ def platform() -> Platform:
         mounts={"s3://aind-open-data/": "/mnt/aind-open-data"},
         output="/tmp/vr-foraging-qc",
         rules=(
-            VersionRule(SpecifierSet(">=1.0"), "Yes", True),
-            VersionRule(SpecifierSet("<1.0"), "No (before 1.0)", False),
+            VersionRule(SpecifierSet(">=1.0"), True),
+            VersionRule(SpecifierSet("<1.0"), False),
         ),
-        notifications=Notifications(name="#vr-foraging-qc"),
     )
 
 

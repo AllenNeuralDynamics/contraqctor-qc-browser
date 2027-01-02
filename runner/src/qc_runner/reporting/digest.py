@@ -10,20 +10,17 @@ from pathlib import Path
 
 from qc_runner.config import TEAMS_WEBHOOK, apply_env, load_config
 from qc_runner.platforms import load_platforms
-from qc_runner.service.notify import Message, TeamsNotifier, adaptive_card
-from qc_runner.service.report import (
-    NO_NEW_PROBLEMS,
-    VERSIONS_BASELINE,
+from qc_runner.reporting.notify import Message, TeamsNotifier, adaptive_card
+from qc_runner.reporting.report import (
     DailyReport,
     build_report,
     has_new_problems,
     known_versions,
     viewer_link,
 )
-from qc_runner.service.stats import load_snapshot
-from qc_runner.service.store import Store
+from qc_runner.reporting.stats import load_snapshot
+from qc_runner.reporting.store import Store
 
-DIGEST = "teams-digest"
 logger = logging.getLogger(__name__)
 
 
@@ -42,30 +39,20 @@ class PipelineDigest:
         return cls(DailyReport.from_json(data["report"]), data["viewer"], data["versions"])
 
 
-def previous_reports(store: Store, day: date) -> dict[str, DailyReport]:
-    previous = store.previous_report(DIGEST, day, sent=True)
-    if previous is None or previous.report is None:
-        return {}
-    return {platform: DailyReport.from_json(report) for platform, report in previous.report.items()}
-
-
-def previous_for(store: Store, platform: str, day: date, grouped: dict[str, DailyReport]) -> DailyReport | None:
-    if platform in grouped:
-        return grouped[platform]
-    # A copy of the legacy state database can seed the first combined report.
-    legacy = store.previous_report(platform, day, sent=True)
-    return DailyReport.from_json(legacy.report) if legacy is not None and legacy.report else None
-
-
 def collect(args: argparse.Namespace, store: Store) -> None:
     platform = load_platforms(args.platforms, platform_id=args.platform)[args.platform]
     platform = replace(apply_env(platform, load_config()), output=args.output)
     snapshot = load_snapshot(platform)
     if snapshot.error:
         raise RuntimeError(f"{platform.id}: {snapshot.error}")
-    day = args.at.date()
-    previous = previous_for(store, platform.id, day, previous_reports(store, day))
-    report = build_report(platform, snapshot, store, now=args.at, previous=previous)
+    previous = store.previous_reports(args.at.date())
+    report = build_report(
+        platform,
+        snapshot,
+        now=args.at,
+        previous=previous.get(platform.id),
+        notified_versions=store.notified_versions(platform.id),
+    )
     viewer = viewer_link(platform, report, platform.viewer_url)
     digest = PipelineDigest(report, viewer, sorted(known_versions(snapshot)))
     args.report_file.write_text(json.dumps(digest.serialize()), encoding="utf-8")
@@ -82,7 +69,7 @@ def digest_message(entries: list[PipelineDigest], day: date) -> Message:
         facts[pipeline] = (
             f"{report.qc_since_previous:,} QC’d · {len(report.failed_ids):,} with failed checks or errors · "
             f"{len(report.runner_error_ids):,} runner errors · {len(report.flagged_ids):,} flagged · "
-            f"{len(report.missing):,} missing after 24 h · {report.backlog:,} in backlog"
+            f"{report.missing:,} missing after 24 h · {report.backlog:,} in backlog"
         )
         if report.new_versions:
             versions = ", ".join(
@@ -126,29 +113,23 @@ def send(entries: list[PipelineDigest], store: Store, at: datetime, *, dry_run: 
 
     with (store.path.parent / "teams-digest.lock").open("a") as lock:
         flock(lock, LOCK_EX)
-        latest = store.report(DIGEST, day)
-        if latest is not None and (latest.sent_at is not None or latest.skipped is not None):
+        if store.evaluated(day):
             logger.info("The Teams digest for %s has already been evaluated.", day)
             return
 
-        grouped = previous_reports(store, day)
-        should_send = any(
-            has_new_problems(report, previous_for(store, pipeline, day, grouped))
-            for pipeline, report in reports.items()
-        )
+        previous = store.previous_reports(day)
+        should_send = any(has_new_problems(report, previous.get(pipeline)) for pipeline, report in reports.items())
         if should_send:
             TeamsNotifier(TEAMS_WEBHOOK).send(message)
-        payload = json.dumps({pipeline: report.as_json() for pipeline, report in reports.items()})
-        store.save_report(
-            DIGEST, day, payload, sent_at=at if should_send else None, skipped=None if should_send else NO_NEW_PROBLEMS
-        )
+        versions = {}
         for entry in entries:
-            report = entry.report
-            if store.setting(report.platform, VERSIONS_BASELINE) != "1":
-                store.add_notified_versions(report.platform, entry.versions)
-                store.set_setting(report.platform, VERSIONS_BASELINE, "1")
+            pipeline = entry.report.platform
+            known = store.notified_versions(pipeline)
+            if known is None:
+                versions[pipeline] = entry.versions
             elif should_send:
-                store.add_notified_versions(report.platform, report.new_versions)
+                versions[pipeline] = sorted(known | entry.report.new_versions.keys())
+        store.save(day, reports, sent=should_send, versions=versions)
         logger.info("%s Teams digest for %s.", "Sent" if should_send else "No new problems for", day)
 
 
@@ -175,7 +156,7 @@ def main() -> None:
     sender.add_argument("--dry-run", action="store_true")
     sender.add_argument("reports", type=Path, nargs="+")
     args = parser.parse_args()
-    store = Store(args.state_dir / "state.sqlite")
+    store = Store(args.state_dir / "teams-digest.sqlite")
     if args.command == "collect":
         collect(args, store)
     else:

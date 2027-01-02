@@ -8,7 +8,7 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from service_fakes import EXAMPLE_REGISTRY
+from conftest import EXAMPLE_REGISTRY
 
 from qc_runner import child
 from qc_runner.cli import main
@@ -20,7 +20,6 @@ from qc_runner.platforms import (
     filter_supported,
     load_object,
     load_platforms,
-    minor_of,
     platform_for,
     release_of,
 )
@@ -51,7 +50,6 @@ def test_the_example_registry_has_vr_foraging_with_the_brief_rules():
     platforms = load_platforms(EXAMPLE_REGISTRY)
     assert list(platforms) == ["AindVrForaging"]
     vrf = platforms["AindVrForaging"]
-    assert vrf.name == "AindVrForaging"
     assert vrf.pipeline == "vr_foraging"
     assert vrf.version_column is None
     assert vrf.query == "qc_runner.discover:query_metadata_db"
@@ -71,38 +69,34 @@ def test_the_example_registry_has_vr_foraging_with_the_brief_rules():
     assert vrf.version_inference is None
     assert callable(load_object("aind_behavior_vr_foraging.data_contract:versions.infer_version"))
     assert vrf.workers == 1
-    assert "--max-runtime" not in vrf.run_args
     assert vrf.mounts == {"s3://aind-open-data/": "/mnt/aind-open-data"}
     assert vrf.cache == "s3://aind-scratch-data/vr-foraging/contraqctor-qc/cache"
-    assert [(str(rule.versions), rule.label, rule.supported) for rule in vrf.rules] == [
-        (">=1.0", "Yes", True),
-        ("<1.0", "No (before 1.0)", False),
+    assert [(str(rule.versions), rule.supported) for rule in vrf.rules] == [
+        (">=1.0", True),
+        ("<1.0", False),
     ]
-    assert vrf.notifications.channel == "teams"
-    assert vrf.notifications.webhook_env == "QC_RUNNER_TEAMS_WEBHOOK"
 
 
 @pytest.mark.parametrize(
-    ("version", "label", "supported"),
+    ("version", "supported"),
     [
-        ("1.4.0", "Yes", True),
-        ("1.0.0-rc6", "Yes", True),
-        ("1.0.0", "Yes", True),
-        ("0.6.3", "No (before 1.0)", False),
-        ("0.6.0-rc1", "No (before 1.0)", False),
-        ("0.5.2", "No (before 1.0)", False),
-        ("0.2.0", "No (before 1.0)", False),
+        ("1.4.0", True),
+        ("1.0.0-rc6", True),
+        ("1.0.0", True),
+        ("0.6.3", False),
+        ("0.6.0-rc1", False),
+        ("0.5.2", False),
+        ("0.2.0", False),
         # No version and no version_inference: not run.
-        (None, "Unknown", False),
+        (None, False),
         # A version string that is not a PEP 440 version (a commit hash) is never supported; discovery turns such
         # strings into None, so the child infers the version from the session instead.
-        ("not a version", "Unknown", False),
-        ("c4a1" + "0" * 36, "Unknown", False),
+        ("not a version", False),
+        ("c4a1" + "0" * 36, False),
     ],
 )
-def test_version_rules_match_the_release_part(version, label, supported):
+def test_version_rules_match_the_release_part(version, supported):
     vrf = load_platforms(EXAMPLE_REGISTRY)["AindVrForaging"]
-    assert vrf.label(version) == label
     assert vrf.is_supported(version) is supported
 
 
@@ -119,17 +113,18 @@ def test_the_rules_leave_out_every_real_session_before_1_0():
     assert unsupported == 6055
     by_minor: dict[str, int] = {}
     for version, count in REAL_COUNTS.items():
-        by_minor[minor_of(version)] = by_minor.get(minor_of(version), 0) + count
+        major, minor, *_ = release_of(version).split(".")
+        prefix = f"{major}.{minor}"
+        by_minor[prefix] = by_minor.get(prefix, 0) + count
     assert by_minor == {
         "0.2": 16, "0.3": 660, "0.4": 1145, "0.5": 1732, "0.6": 2502,
         "1.0": 148, "1.1": 680, "1.2": 1017, "1.3": 913, "1.4": 2,
     }  # fmt: skip
 
 
-def test_release_and_minor():
+def test_release_of():
     assert release_of("0.6.0-rc13") == "0.6.0"
-    assert minor_of("1") == "1.0"
-    assert release_of("x") is None and minor_of(None) is None
+    assert release_of("x") is None
 
 
 def _config(tmp_path: Path, body: str) -> Path:
@@ -142,23 +137,23 @@ def _config(tmp_path: Path, body: str) -> Path:
     ("body", "message"),
     [
         ("platforms: []", "non-empty"),
-        ("platforms:\n  - id: a\n    name: A\n", "missing pipeline, output"),
+        ("platforms:\n  - id: a\n", "missing pipeline, output"),
         (
-            "platforms:\n  - {id: a, name: A, session_table: t, pipeline: p, output: o, mount: nope}\n",
+            "platforms:\n  - {id: a, session_table: t, pipeline: p, output: o, mount: nope}\n",
             "mount",
         ),
         (
-            "platforms:\n  - {id: a, name: A, pipeline: p, output: o, workers: 0}\n",
+            "platforms:\n  - {id: a, pipeline: p, output: o, workers: 0}\n",
             "workers",
         ),
         (
-            "platforms:\n  - id: a\n    name: A\n    session_table: t\n    pipeline: p\n    output: o\n"
-            "    supported_versions: [{versions: '>>1', label: x}]\n",
+            "platforms:\n  - id: a\n    session_table: t\n    pipeline: p\n    output: o\n"
+            "    supported_versions: [{versions: '>>1'}]\n",
             "supported_versions[0]",
         ),
         (
-            "platforms:\n  - {id: a, name: A, session_table: t, pipeline: p, output: o}\n"
-            "  - {id: a, name: B, session_table: t, pipeline: p, output: o}\n",
+            "platforms:\n  - {id: a, session_table: t, pipeline: p, output: o}\n"
+            "  - {id: a, session_table: t, pipeline: p, output: o}\n",
             "listed twice",
         ),
     ],
@@ -169,20 +164,19 @@ def test_invalid_configs_are_reported(tmp_path, body, message):
 
 
 def test_the_config_comes_from_the_environment(tmp_path, monkeypatch):
-    path = _config(tmp_path, "platforms:\n  - {id: x, name: X, session_table: t, pipeline: p, output: o}\n")
+    path = _config(tmp_path, "platforms:\n  - {id: x, session_table: t, pipeline: p, output: o}\n")
     monkeypatch.setenv(PLATFORMS_FILE_ENV, str(path))
     assert list(load_platforms()) == ["x"]
 
 
-def test_a_registry_entry_needs_no_session_table_and_defaults_its_webhook_variable(tmp_path):
-    path = _config(tmp_path, "platforms:\n  - {id: my-rig, name: X, pipeline: p, output: o}\n")
+def test_a_registry_entry_needs_no_session_table(tmp_path):
+    path = _config(tmp_path, "platforms:\n  - {id: my-rig, pipeline: p, output: o}\n")
     entry = load_platforms(path)["my-rig"]
     assert entry.session_table is None
-    assert entry.notifications.webhook_env == "QC_RUNNER_TEAMS_WEBHOOK"
 
 
-def test_a_registry_query_filter_is_a_mapping_or_json_and_old_keys_are_refused(tmp_path):
-    entry = "platforms:\n  - {id: a, name: A, pipeline: p, output: o, query_filter: %s}\n"
+def test_a_registry_query_filter_is_a_mapping_or_json_and_unknown_keys_are_refused(tmp_path):
+    entry = "platforms:\n  - {id: a, pipeline: p, output: o, query_filter: %s}\n"
     as_json = load_platforms(_config(tmp_path, entry % '\'{"x": {"$gte": "1"}}\''))["a"]
     assert as_json.query_filter == {"x": {"$gte": "1"}}
     as_mapping = load_platforms(_config(tmp_path, entry % "{x: 1}"))["a"]
@@ -190,10 +184,10 @@ def test_a_registry_query_filter_is_a_mapping_or_json_and_old_keys_are_refused(t
     for bad, message in (("'{oops'", "query_filter: not valid JSON"), ("'[1]'", "expected a JSON object")):
         with pytest.raises(ConfigError, match=message):
             load_platforms(_config(tmp_path, entry % bad))
-    for key in ("min_version: '1.0.0'", "acquisition_type: X"):
-        old = f"platforms:\n  - {{id: a, name: A, pipeline: p, output: o, {key}}}\n"
-        with pytest.raises(ConfigError, match="query_filter"):
-            load_platforms(_config(tmp_path, old))
+    for key in ("min_version: '1.0.0'", "run_args: []", "notifications: {}"):
+        invalid = f"platforms:\n  - {{id: a, pipeline: p, output: o, {key}}}\n"
+        with pytest.raises(ConfigError, match="unknown settings"):
+            load_platforms(_config(tmp_path, invalid))
 
 
 def test_platform_for_prefers_the_session_table():
@@ -246,11 +240,11 @@ def platform_config(tmp_path):
     return _config(
         tmp_path,
         "platforms:\n"
-        "  - id: test\n    name: Test\n    session_table: t\n    pipeline: writes\n    output: o\n"
+        "  - id: test\n    session_table: t\n    pipeline: writes\n    output: o\n"
         "    version_column: dataset_version\n"
         "    supported_versions:\n"
-        "      - {versions: '>=1.0', label: 'Yes', supported: true}\n"
-        "      - {versions: '<1.0', label: 'No', supported: false}\n",
+        "      - {versions: '>=1.0', supported: true}\n"
+        "      - {versions: '<1.0', supported: false}\n",
     )
 
 
@@ -366,13 +360,3 @@ def test_the_cli_with_a_pipeline_but_no_registry_fails_and_runs_nothing(capsys, 
     assert code != 0
     assert capsys.readouterr().err.strip() == NO_REGISTRY
     assert not (tmp_path / "out").exists()
-
-
-def test_the_service_without_a_registry_exits_cleanly(capsys, tmp_path, monkeypatch):
-    monkeypatch.delenv("QC_RUNNER_PLATFORMS_FILE")
-    from qc_runner.service.__main__ import main
-
-    assert main(["--data-dir", str(tmp_path), "--no-scheduler"]) == 1
-
-    err = capsys.readouterr().err
-    assert "QC_RUNNER_PLATFORMS_FILE" in err and "Traceback" not in err

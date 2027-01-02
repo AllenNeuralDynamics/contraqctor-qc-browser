@@ -1,89 +1,114 @@
-name: runner-image
+name: QC images
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "runner/**"
-      - ".github/workflows/runner-image.yml"
   pull_request:
     paths:
       - "runner/**"
       - ".github/workflows/runner-image.yml"
-  workflow_dispatch:
+  push:
+    tags: ["v*"]
 
 permissions:
   contents: read
 
 concurrency:
-  group: runner-image-${{ github.ref }}
+  group: qc-images-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  IMAGE: ghcr.io/allenneuraldynamics/contraqctor-qc-runner
+  REGISTRY: ghcr.io/allenneuraldynamics/contraqctor-qc
 
 jobs:
-  # Pull requests build and smoke-check the image without any write permission.
-  check:
-    name: build and smoke-check the runner image
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - name: Build
-        uses: docker/build-push-action@v6
-        with:
-          context: runner
-          load: true
-          tags: qc-runner:smoke
-          build-args: GIT_SHA=${{ github.sha }}
-          cache-from: type=gha
-      - name: Smoke check
-        run: |
-          docker run --rm qc-runner:smoke pipelines | grep -x vr_foraging
-          docker run --rm qc-runner:smoke run --help | grep -q -- --max-runtime
-          docker run --rm qc-runner:smoke run --help | grep -q -- --include-unsupported
-          docker run --rm qc-runner:smoke serve --help | grep -q -- --dry-run
-
-  # Pushes to main and manual runs publish :<sha>; only main also publishes :latest.
-  publish:
-    name: build and publish the runner image
-    if: github.event_name != 'pull_request'
+  images:
+    name: Build and smoke-test ${{ matrix.name }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: vr-foraging
+            context: runner
+            dockerfile: runner/pipelines/vr-foraging/Dockerfile
+            platform: AindVrForaging
+          - name: dynamic-foraging
+            context: runner
+            dockerfile: runner/pipelines/dynamic-foraging/Dockerfile
+            platform: AindDynamicForaging
+          - name: fip
+            context: runner
+            dockerfile: runner/pipelines/fip/Dockerfile
+            platform: AindPhysioFip
+          - name: prefect
+            context: runner/orchestration
+            dockerfile: runner/orchestration/Dockerfile
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
-      - name: Build
-        uses: docker/build-push-action@v6
-        with:
-          context: runner
-          load: true
-          tags: qc-runner:smoke
-          build-args: GIT_SHA=${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-      - name: Smoke check
+      - name: Choose image tag
+        id: image
+        env:
+          IMAGE_NAME: ${{ matrix.name }}
         run: |
-          docker run --rm qc-runner:smoke pipelines | grep -x vr_foraging
-          docker run --rm qc-runner:smoke run --help | grep -q -- --max-runtime
-          docker run --rm qc-runner:smoke run --help | grep -q -- --include-unsupported
-          docker run --rm qc-runner:smoke serve --help | grep -q -- --dry-run
+          version=smoke
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+              echo "Expected a release tag vX.Y.Z" >&2
+              exit 1
+            }
+            version="${GITHUB_REF_NAME#v}"
+          fi
+          echo "tag=$REGISTRY-$IMAGE_NAME:$version" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          load: true
+          tags: ${{ steps.image.outputs.tag }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,scope=${{ matrix.name }},mode=max
+      - name: Smoke check
+        env:
+          IMAGE: ${{ steps.image.outputs.tag }}
+          PIPELINE: ${{ matrix.platform }}
+        run: |
+          if [[ -n "$PIPELINE" ]]; then
+            docker run --rm "$IMAGE" python -c "from qc_runner.platforms import load_platforms; import sys; assert sys.argv[1] in load_platforms(platform_id=sys.argv[1])" "$PIPELINE"
+            docker run --rm "$IMAGE" qc-runner run --help >/dev/null
+            docker run --rm "$IMAGE" python -m qc_runner.reporting.digest --help >/dev/null
+          else
+            docker run --rm "$IMAGE" prefect version
+            docker run --rm "$IMAGE" python -c "from flow import run_platform, run_teams_report"
+          fi
       - uses: docker/login-action@v3
+        if: github.ref_type == 'tag'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Push
-        uses: docker/build-push-action@v6
-        with:
-          context: runner
-          push: true
-          build-args: GIT_SHA=${{ github.sha }}
-          tags: |
-            ${{ env.IMAGE }}:${{ github.sha }}
-            ${{ github.ref == 'refs/heads/main' && format('{0}:latest', env.IMAGE) || '' }}
-          cache-from: type=gha
+      - name: Publish image
+        if: github.ref_type == 'tag'
+        env:
+          IMAGE: ${{ steps.image.outputs.tag }}
+        run: docker push "$IMAGE"
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: images
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Publish GitHub Release
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+          fi

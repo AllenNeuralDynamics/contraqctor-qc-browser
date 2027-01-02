@@ -3,39 +3,13 @@
 Browse [contraqctor](https://github.com/AllenNeuralDynamics/contraqctor) QC results across sessions:
 <https://allenneuraldynamics.github.io/contraqctor-qc-browser/>
 
-## How it works
-
-- The **runner** (`runner/`) is a Docker service that looks for new raw sessions every 15 minutes, runs their QC, and
-  writes the results to an S3 bucket
-- The **viewer** (`src/`) is a static Blazor WebAssembly app that reads those results straight from S3.
-
 ## Deploy
 
-**Viewer:** every push to `main` publishes it to GitHub Pages.
+Prefect schedules QC jobs and runs each pipeline in a separate container. The pipelines publish Parquet results
+and artifacts to S3. The static Blazor WebAssembly viewer reads those results directly from S3 and deploys to
+GitHub Pages on pushes to `main`.
 
-**Runner:** every push to `main` that changes `runner/` publishes
-`ghcr.io/allenneuraldynamics/contraqctor-qc-runner:<commit sha>`. Check `./runner/.env.example` for configuration settings.
-A second `yaml` file is also necessary to configure the platform we are ingest data from. This file is passed as input to the `compose` command.
-
-The VR Foraging image builds from `runner/pipelines/vr-foraging/Dockerfile` with `runner/` as the build context.
-The existing `runner/Dockerfile` path is a symlink to the pipeline's Dockerfile.
-
-```
-cp runner/.env.example runner/.env      # then edit it: every setting is explained there
-cp runner/examples/platforms.vr-foraging.yaml runner/platforms.yaml
-docker compose -f runner/compose.service.yaml up -d
-```
-
-When upgrading an existing VR Foraging deployment, set its registry ID to `AindVrForaging` and update status-page
-links to use that ID. Service history and settings are keyed by ID in SQLite, so data under the previous ID stays
-under that ID. The S3 results root is configured separately.
-
-The runner needs AWS credentials that can list, read, write, and delete under the output prefix. It has no login, so
-keep it on the internal network. I strongly recommend adding prefix scoping to the credentials to prevent unwanted modifications.
-
-The [Dynamic Foraging](runner/pipelines/dynamic-foraging/README.md) and [FIP](runner/pipelines/fip/README.md)
-workers publish the same cache and artifact format for the static viewer. The
-[Prefect project](runner/orchestration/README.md) can run all three pipeline images.
+See the [Prefect project](runner/orchestration/README.md) for deployment, Teams reporting, and release instructions.
 
 ### Browse multiple QC pipelines
 
@@ -75,6 +49,6 @@ Runner:
 ```
 cd runner
 uv run pytest
-uv run qc-runner-service --platforms examples/platforms.vr-foraging.yaml --dry-run     # http://127.0.0.1:8080
+uv run qc-runner run --platform AindVrForaging --dry-run --limit 1
 ```
 

@@ -44,7 +44,7 @@ METADATA_DB_PROJECTION = {
 REQUIRED_COLUMNS = ("session_id", "raw_s3_location", "data_contract_version", "date")
 TABLE_VERSION_COLUMN = "version"
 """The version column of a session table given to a platform that has no ``version_column`` of its own (it finds its
-sessions in the metadata database): the service's retry tables carry each session's metadata version in it."""
+sessions in the metadata database) when a supplied table carries each session's acquisition version."""
 
 
 @dataclass(frozen=True)

@@ -11,7 +11,6 @@ def platform() -> Platform:
     code = "aind-behavior-dynamic-foraging"
     return Platform(
         id="AindDynamicForaging",
-        name="AindDynamicForaging",
         pipeline="dynamic_foraging",
         query="qc_runner.discover:query_metadata_db",
         query_filter={"data_description.data_level": "raw", "acquisition.data_streams.code.name": code},
