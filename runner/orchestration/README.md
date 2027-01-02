@@ -43,3 +43,29 @@ The dry-run option previews the selection before a write.
 For production, use the same output prefix and discovery settings as the legacy service. Use the optional
 `platforms_file` parameter to mount an existing deployment's YAML registry when it overrides the worker defaults.
 Pause the legacy runner and let any active pass finish before enabling the writing Prefect schedule for that prefix.
+Drain its queued sessions or pass their IDs to the Prefect retry input. The 15-minute `AindVrForaging` schedule is
+disabled on registration. Set its publishing parameters and enable it during the cutover.
+
+## Daily Teams digest
+
+The `qc-teams-report/daily` deployment collects discovery and cache counts in each pipeline's own image.
+It sends one Adaptive Card with separate counts and viewer links for each canonical pipeline. The same session
+can contribute to more than one pipeline. A card is sent when at least one pipeline has a newly failed or flagged
+session. The last sent report anchors the next reporting period, including days without a card.
+
+Set these variables on the report worker:
+
+- `QC_REPORT_STATE_DIR` is an existing absolute, writable directory on persistent storage. All workers that can
+  run the report need to use the same state directory. For a containerized Prefect worker, mount it at the
+  same absolute path on the Docker host and in the worker. Keep it separate from the active legacy database.
+- `QC_RUNNER_TEAMS_WEBHOOK` is the existing Teams Workflows webhook URL.
+- `QC_RUNNER_VIEWER_URL` is the optional static viewer URL used for each pipeline's results link.
+
+The 08:00 America/Los_Angeles schedule is disabled on registration, and an on-demand run defaults to
+`dry_run: true`. A preview writes the card payload to the Prefect logs. If an ingest deployment uses a
+`platforms_file` override, set the same override on its item in the report's `pipelines` parameter.
+Use images built with the digest code.
+
+At cutover, turn off Teams notifications in the legacy service. To carry over its last-sent windows, seed the new
+state directory with a consistent backup of the legacy `state.sqlite`. Set `dry_run: false` on the digest deployment
+and enable its schedule. If changing the schedule's reporting timezone, update the flow's `timezone` parameter as well.
