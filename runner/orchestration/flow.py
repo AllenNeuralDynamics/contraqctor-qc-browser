@@ -1,9 +1,10 @@
 """Run an independently packaged QC worker from a Prefect process work pool."""
 
+import json
 import os
 import subprocess
 from dataclasses import dataclass
-from datetime import UTC
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
@@ -11,10 +12,13 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from prefect import flow, get_run_logger
+from prefect.artifacts import create_markdown_artifact
+from prefect.client.orchestration import get_client
+from prefect.client.schemas.actions import ArtifactCreate
 from prefect.runtime import flow_run
 
 TaskLogicName = Literal["AindVrForaging", "AindDynamicForaging", "AindPhysioFip"]
-AWS_ENV = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_DEFAULT_REGION")
+AWS_PROFILE_ENV = ("AWS_PROFILE", "AWS_CONFIG_FILE", "AWS_DEFAULT_REGION")
 TEAMS_WEBHOOK = "QC_RUNNER_TEAMS_WEBHOOK"
 
 
@@ -40,7 +44,7 @@ def run_platform(
     retry_session_ids: list[str] | None = None,
 ) -> None:
     """Run a single pipeline pass in its pinned container."""
-    mounts = [raw_mount(raw_data_mount)]
+    mounts = [raw_mount(raw_data_mount), *aws_mounts()]
     root = urlsplit(output)
     if root.scheme != "s3" or not root.netloc or not root.path.strip("/"):
         raise ValueError("output must be a dedicated S3 prefix")
@@ -64,6 +68,11 @@ def run_platform(
     run_image(image, "qc-runner", runner_args, mounts=mounts)
 
 
+vr_foraging = run_platform.with_options(name="AindVrForaging")
+dynamic_foraging = run_platform.with_options(name="AindDynamicForaging")
+physio_fip = run_platform.with_options(name="AindPhysioFip")
+
+
 def bind(source: str | Path, destination: str, *, readonly: bool = False) -> str:
     path = Path(source)
     if not path.is_absolute() or not path.exists():
@@ -77,6 +86,17 @@ def raw_mount(source: str) -> str:
     return bind(source, "/mnt/aind-open-data", readonly=True)
 
 
+def aws_mounts() -> list[str]:
+    """Make the worker's profile and credential helper available to sibling containers."""
+    config = os.environ.get("AWS_CONFIG_FILE")
+    if not config:
+        return []
+    path = Path(config)
+    if not path.is_absolute() or not path.is_file():
+        raise ValueError("AWS_CONFIG_FILE must be an existing absolute path on the worker.")
+    return [bind(path.parent, str(path.parent), readonly=True)]
+
+
 def run_image(
     image: str,
     entrypoint: str,
@@ -84,9 +104,13 @@ def run_image(
     *,
     mounts: list[str],
     user: str = "10001",
-    environment: tuple[str, ...] = AWS_ENV,
+    environment: tuple[str, ...] = AWS_PROFILE_ENV,
 ) -> None:
     logger = get_run_logger()
+    resources = []
+    for name, option in (("QC_CONTAINER_MEMORY", "--memory"), ("QC_CONTAINER_CPUS", "--cpus")):
+        if value := os.environ.get(name):
+            resources.extend((option, value))
     with TemporaryDirectory(prefix="prefect-qc-") as temporary:
         container_id = Path(temporary) / "cid"
         command = [
@@ -98,6 +122,7 @@ def run_image(
             user,
             "--cidfile",
             str(container_id),
+            *resources,
             *(item for mount in mounts for item in ("--mount", mount)),
             *(item for variable in environment for item in ("--env", variable)),
             "--entrypoint",
@@ -132,6 +157,52 @@ class ReportPipeline:
     platforms_file: str | None = None
 
 
+def publish_qc_status(reports: list[Path], at: str, *, dry_run: bool) -> None:
+    title = "QC status preview" if dry_run else "QC status by pipeline"
+    rows = [
+        f"# {title}",
+        f"Snapshot for {at}. QC and error counts cover the reporting period.",
+        "",
+        "| Pipeline | QC'd | Failed QC | Runner errors | Flagged | Missing after 24h | Backlog |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    entries = [json.loads(path.read_bytes()) for path in reports]
+    for entry in entries:
+        report = entry["report"]
+        platform = report["platform"]
+        pipeline = f"[{platform}](<{entry['viewer']}>)" if entry["viewer"] else platform
+        rows.append(
+            f"| {pipeline} | {report['qc_since_previous']:,} | {len(report['failed_ids']):,} | "
+            f"{len(report['runner_error_ids']):,} | {len(report['flagged_ids']):,} | "
+            f"{report['missing']:,} | {report['backlog']:,} |"
+        )
+
+    if endpoint := os.environ.get("QC_PREFECT_MCP_ENDPOINT"):
+        rows.extend(["", "## Prefect MCP", f"Connect a Streamable HTTP client to `{endpoint}` over the SSH tunnel."])
+
+    create_markdown_artifact(
+        markdown="\n".join(rows),
+        key="qc-status-preview" if dry_run else "qc-status",
+        description=title,
+    )
+
+    day = datetime.fromisoformat(at).date()
+    with get_client(sync_client=True) as client:
+        client.create_artifact(
+            ArtifactCreate(
+                key="qc-preview-data" if dry_run else f"qc-report-data-{day}",
+                type="result",
+                description="Structured QC snapshot for MCP",
+                flow_run_id=flow_run.id,
+                data={
+                    "at": at,
+                    "preview": dry_run,
+                    "pipelines": [dict(entry["report"], viewer_url=entry["viewer"]) for entry in entries],
+                },
+            )
+        )
+
+
 @flow(name="qc-teams-report", retries=1, retry_delay_seconds=3600)
 def run_teams_report(
     pipelines: list[ReportPipeline],
@@ -150,7 +221,7 @@ def run_teams_report(
     raw = raw_mount(raw_data_mount)
     at = flow_run.scheduled_start_time.astimezone(ZoneInfo(timezone)).isoformat()
     common = ["--state-dir", "/report-state", "--at", at]
-    module = ["-m", "qc_runner.service.digest"]
+    module = ["-m", "qc_runner.reporting.digest"]
     user = f"{os.getuid()}:{os.getgid()}"
     with TemporaryDirectory(prefix="qc-teams-report-", dir=state_dir) as work:
         state = bind(state_dir, "/report-state")
@@ -169,7 +240,7 @@ def run_teams_report(
                 "--report-file",
                 report,
             ]
-            mounts = [state, scratch, raw]
+            mounts = [state, scratch, raw, *aws_mounts()]
             if pipeline.platforms_file:
                 registry = Path(pipeline.platforms_file).resolve()
                 if not registry.is_file():
@@ -182,9 +253,14 @@ def run_teams_report(
                 args,
                 mounts=mounts,
                 user=user,
-                environment=(*AWS_ENV, "HOME=/tmp", "QC_RUNNER_VIEWER_URL"),
+                environment=(*AWS_PROFILE_ENV, "HOME=/tmp", "QC_RUNNER_VIEWER_URL"),
             )
             reports.append(report)
+
+        try:
+            publish_qc_status([Path(work) / Path(report).name for report in reports], at, dry_run=dry_run)
+        except Exception:
+            get_run_logger().warning("Could not publish the QC status artifact.", exc_info=True)
 
         preview = ["--dry-run"] if dry_run else []
         run_image(

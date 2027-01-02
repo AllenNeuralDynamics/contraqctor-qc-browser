@@ -37,16 +37,11 @@ started once that many hours have passed; the sessions already running finish, a
 processed, compacts and exits. At the end,
 the sessions that timed out or hit runner errors are listed for ``--retry``.
 
-The platform of the pass is selected from the YAML registry (``--platforms`` or ``$QC_RUNNER_PLATFORMS_FILE``)
-by ``--platform`` or ``--pipeline``, or defaults to the registry's only platform. An explicit ``--platform``
-can also use the installed pipeline defaults when no YAML registry is provided. Deployment values are then applied
-(``QC_RUNNER_OUTPUT``, ``QC_RUNNER_WORKERS``, ``QC_RUNNER_QUERY`` and so on, see :mod:`qc_runner.config`), exactly as
-the service applies them. ``--pipeline`` defaults to the platform's pipeline, ``--output`` to its output
-(``QC_RUNNER_OUTPUT`` when set) and ``--mount`` to its mount, so a bare ``qc-runner run`` in the service's container
-runs and writes what the service's passes do. The sessions are found through the
-platform's ``query`` hook (the metadata database, filtered by the platform's ``query_filter``, which ``--query`` or
-``QC_RUNNER_QUERY`` replaces); with ``--session-table`` that table is read instead (the service's retry runs pass
-one; for a platform without a ``version_column``, its ``version`` column, when present, gives the versions). Its
+The pass uses defaults from ``--platform`` or an optional YAML registry (``--platforms`` or
+``$QC_RUNNER_PLATFORMS_FILE``). Environment overrides are defined in :mod:`qc_runner.config`.
+The pipeline, output, and raw mount come from the selected platform unless supplied explicitly.
+Discovery uses the platform's query, or the supplied table when ``--session-table`` is given.
+
 ``supported_versions`` rules leave out the sessions acquired with a version the pipeline cannot read;
 ``--include-unsupported`` keeps them. A session with no known version is run; when the platform has a
 ``version_inference``, the QC child first infers its version from the session, and if that is unsupported it runs
@@ -55,13 +50,9 @@ nothing (no results folder, no cache row): the pass logs ``unsupported: <session
 A pipeline with no platform runs every session.
 
 Each runner error (memory stops included) is recorded with its time and reason in
-``<output>/cache/runner-errors.json`` at the end of the pass, with its count of failed attempts. With ``--back-off``
-(the service's automatic passes and Run now), a session is retried 15, 30, then 60 minutes after its 1st, 2nd and
-3rd failure; after its 4th it is flagged and never retried automatically. Sessions in back-off or flagged are left out,
-so a pass moves on to older sessions (see :mod:`qc_runner.runner_errors`). The ids of ``--retry-file`` (the
-service's re-run queue) are held back like any other. A manual retry resets a session (flag cleared, attempts from 0):
-the ids of ``--retry``, and in a run without ``--back-off`` those of ``--retry-file`` too (the service's Retry
-buttons).
+``<output>/cache/runner-errors.json`` with its time and reason. With ``--back-off``, retries are
+delayed by 15, 30, and 60 minutes after the first three failures. After the fourth failure, the session is
+flagged and held back until explicitly requested with ``--retry``. An explicit retry resets the attempt counter.
 
 Exit codes: 0 when the pass ran (even if sessions failed QC or some sessions could not be processed, as long as at
 least one session was processed or none was pending) or another pass holds the lock; 1 for a runner failure (unknown
@@ -107,8 +98,6 @@ from qc_runner.storage import local_cache
 from qc_runner.unsupported import add_unsupported, read_unsupported, with_unsupported
 
 logger = logging.getLogger("qc_runner.cli")
-"""Named, not ``__name__``: the service runs this module as ``python -m qc_runner.cli`` (``__name__`` is then
-``__main__``), and its log parser (:class:`qc_runner.service.runs.LogParser`) reads the ``qc_runner.cli`` lines."""
 
 NO_PIPELINES = 2
 RUNNER_FAILED = 1
@@ -181,9 +170,6 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--limit", type=int, help="process at most this many sessions (newest first)")
     run.add_argument("--retry", nargs="+", action="extend", default=[], metavar="ID", help="session_id to re-run")
     run.add_argument("--retry-only", action="store_true", help="process only explicitly requested retry sessions")
-    run.add_argument(
-        "--retry-file", metavar="PATH", help="file of session_ids to re-run, one per line (added to --retry)"
-    )
     run.add_argument("--batch-size", type=_positive, default=10, help="sessions per cache append (default 10)")
     run.add_argument("--workers", type=_positive, help="sessions run at once (default: the platform's workers, else 1)")
     run.add_argument(
@@ -322,7 +308,7 @@ def _supported(args: argparse.Namespace, platform: Platform | None, rows: list[S
             "Leaving out %d pending sessions acquired with a version %s does not support (%s); "
             "--include-unsupported runs them.",
             len(left_out),
-            platform.name,
+            platform.id,
             ", ".join(versions),
         )
         retried = sorted(set(args.retry) & {row.session_id for row in left_out})
@@ -375,13 +361,12 @@ def _selection(
 def _not_held_back(
     args: argparse.Namespace, pending: list[tuple[SessionRow, Path]], cache: str
 ) -> list[tuple[SessionRow, Path]]:
-    """Leaves out, with ``--back-off``, the sessions in runner-error back-off or flagged (not those named by
-    ``--retry``; those of ``--retry-file`` are held back too)."""
+    """Leaves out, with ``--back-off``, sessions in back-off or flagged unless explicitly retried with ``--retry``."""
     if not args.back_off:
         return pending
     recorded = read_runner_errors(cache)
     held = held_back(recorded, datetime.datetime.now(datetime.UTC))
-    held -= set(_manual_retries(args))
+    held -= set(args.retry)
     kept = [(row, path) for row, path in pending if row.session_id not in held]
     if len(kept) < len(pending):
         flagged = sum(1 for row, _ in pending if row.session_id in held and recorded[row.session_id].flagged)
@@ -396,32 +381,8 @@ def _not_held_back(
     return kept
 
 
-def _manual_retries(args: argparse.Namespace) -> list[str]:
-    """The sessions retried by hand, whose runner-error record is reset: the ``--retry`` ids, and without
-    ``--back-off`` the ``--retry-file`` ones too."""
-    return list(args.retry) if not args.back_off else list(getattr(args, "named_retry", args.retry))
-
-
-def _read_retry_file(args: argparse.Namespace) -> int | None:
-    """Adds the ids of ``--retry-file`` to ``--retry``; returns an exit code if the file cannot be read."""
-    args.named_retry = list(args.retry)
-    if not args.retry_file:
-        return None
-    try:
-        text = Path(args.retry_file).read_text(encoding="utf-8")
-    except OSError as error:
-        print(f"Could not read the --retry-file {args.retry_file}: {error}", file=sys.stderr)
-        return RUNNER_FAILED
-    ids = [line.strip() for line in text.splitlines() if line.strip()]
-    logger.info("Read %d session ids to re-run from %s.", len(ids), args.retry_file)
-    args.retry = list(dict.fromkeys([*args.retry, *ids]))
-    return None
-
-
 def _default_pipeline(args: argparse.Namespace) -> int | None:
-    """Fills in a missing ``--pipeline`` with the pipeline of ``--platform``, else of the registry's only platform
-    (the one the service runs, so a bare ``qc-runner run`` in its container runs what the service runs); returns an
-    exit code if there is none to take."""
+    """Select the pipeline from the named platform or the registry’s sole platform."""
     if args.pipeline:
         return None
     try:
@@ -478,11 +439,8 @@ def _mounts_unavailable(args: argparse.Namespace) -> int | None:
 
 
 def _run(args: argparse.Namespace) -> int:
-    failed = _read_retry_file(args)
-    if failed is not None:
-        return failed
     if args.retry_only and not args.retry:
-        logger.error("--retry-only requires at least one session ID in --retry or --retry-file.")
+        logger.error("--retry-only requires at least one session ID in --retry.")
         return RUNNER_FAILED
     failed = _default_pipeline(args)
     if failed is not None:
@@ -494,8 +452,8 @@ def _run(args: argparse.Namespace) -> int:
     if isinstance(platform, int):
         return platform
     if platform is not None:
-        logger.info("Platform %s (%s).", platform.id, platform.name)
-        # The platform's values with the environment's applied (QC_RUNNER_OUTPUT...), as the service passes them.
+        logger.info("Platform %s.", platform.id)
+        # The platform's values with the environment's applied (QC_RUNNER_OUTPUT...).
         args.output = args.output or platform.output
         if not args.mount:
             args.mount = list(platform.mounts.items())
@@ -511,8 +469,7 @@ def _run(args: argparse.Namespace) -> int:
         if platform is None:
             table = read_session_table(args.session_table)
         elif args.session_table:
-            # A platform found in the metadata database has no version column: a table given to it (the service's
-            # retry tables) carries the metadata versions in TABLE_VERSION_COLUMN, read when the table has it.
+            # Read acquisition versions from the supplied table when it includes them.
             table = read_session_table(
                 dataclasses.replace(
                     platform,
@@ -852,8 +809,6 @@ def _pass(
                     )
                     break
                 order, (row, path) = queue.popleft()
-                # A worker is free (fewer than --workers are running), so the session starts now; the service's
-                # status page shows what each worker runs from these lines.
                 logger.info("started %s", row.session_id)
                 future = pool.submit(
                     process_session,
@@ -892,7 +847,7 @@ def _pass(
         if not completed:
             cancel.set()
         _shutdown(pool, submitted)
-    _record_runner_errors(cache, dict(state.errors_found), state.processed_ids, _manual_retries(args))
+    _record_runner_errors(cache, dict(state.errors_found), state.processed_ids, args.retry)
     return _report(state)
 
 

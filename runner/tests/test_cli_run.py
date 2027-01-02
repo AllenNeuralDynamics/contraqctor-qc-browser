@@ -859,14 +859,14 @@ def db(tmp_path, monkeypatch):
     config = tmp_path / "platforms.yaml"
     config.write_text(
         "platforms:\n"
-        "  - id: db\n    name: DB\n    pipeline: writes\n    output: o\n"
+        "  - id: db\n    pipeline: writes\n    output: o\n"
         "    query: qc_runner.discover:query_metadata_db\n"
         '    query_filter: \'{"acquisition.acquisition_type": "AindVrForaging"}\'\n'
         "    version_code_name: aind-behavior-vr-foraging\n"
         "    version_inference: fake_pipelines:infers_0_5_0\n"
         "    supported_versions:\n"
-        "      - {versions: '>=0.6', label: 'Yes', supported: true}\n"
-        "      - {versions: '<0.6', label: 'No', supported: false}\n",
+        "      - {versions: '>=0.6', supported: true}\n"
+        "      - {versions: '<0.6', supported: false}\n",
         encoding="utf-8",
     )
     output = tmp_path / "dbout"
@@ -978,7 +978,7 @@ def test_back_off_is_15_30_60_minutes_then_the_session_is_flagged(run, out, monk
     assert started == []
 
 
-def test_a_flagged_session_is_reset_by_a_manual_retry_only(run, out, monkeypatch, tmp_path):
+def test_a_flagged_session_is_reset_by_a_manual_retry_only(run, out, monkeypatch):
     from qc_runner.runner_errors import SIDECAR, read_runner_errors
 
     cache = out / "cache"
@@ -990,12 +990,10 @@ def test_a_flagged_session_is_reset_by_a_manual_retry_only(run, out, monkeypatch
     (cache / SIDECAR).write_text(json.dumps({"s2": flagged}))
     started.clear()
 
-    queue = tmp_path / "queue.ids"
-    queue.write_text("s2\n")
-    run("--back-off", "--retry-file", str(queue))  # queued (Run now, a scheduled pass): still held back
+    run("--back-off")
     assert started == [] and read_runner_errors(str(cache))["s2"].flagged is True
 
-    run("--retry-file", str(queue))  # the status page's Retry (no --back-off): run, its record reset, fails again
+    run("--retry", "s2")
     assert started == ["s2"]
     entry = read_runner_errors(str(cache))["s2"]
     assert (entry.attempts, entry.flagged) == (1, False)
@@ -1101,9 +1099,9 @@ def _versioned_table(path: Path, rows: list[tuple[str, str | None]], column: str
 
 def _registry(path: Path, body: str) -> Path:
     path.write_text(
-        "platforms:\n  - id: p\n    name: P\n    pipeline: writes\n" + body + "    supported_versions:\n"
-        "      - {versions: '>=1.0', label: 'Yes', supported: true}\n"
-        "      - {versions: '<1.0', label: 'No', supported: false}\n",
+        "platforms:\n  - id: p\n    pipeline: writes\n" + body + "    supported_versions:\n"
+        "      - {versions: '>=1.0', supported: true}\n"
+        "      - {versions: '<1.0', supported: false}\n",
         encoding="utf-8",
     )
     return path

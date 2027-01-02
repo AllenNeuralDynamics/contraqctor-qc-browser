@@ -7,6 +7,7 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from conftest import EXAMPLE_REGISTRY
 from contraqctor.qc.results import (
     ResultsFile,
     append_to_cache,
@@ -15,7 +16,6 @@ from contraqctor.qc.results import (
     read_manifest,
     write_results,
 )
-from service_fakes import EXAMPLE_REGISTRY
 
 from qc_runner.discover import (
     SessionRow,

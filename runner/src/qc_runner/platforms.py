@@ -2,10 +2,9 @@
 acquisition versions its pipeline reads.
 
 An installed pipeline can supply its own defaults for ``qc-runner run --platform``. A YAML registry named by
-``--platforms`` or ``QC_RUNNER_PLATFORMS_FILE`` overrides those defaults. The runner service uses a YAML registry
-with one platform. Deployment values can also come from the environment (:mod:`qc_runner.config`).
-``qc-runner run`` uses it to leave out the sessions acquired with an unsupported version; the service uses it for its
-status pages. Both go through :func:`filter_supported`, so they agree on what is pending.
+``--platforms`` or ``QC_RUNNER_PLATFORMS_FILE`` overrides those defaults.
+Environment overrides are defined in :mod:`qc_runner.config`.
+The runner and Teams report share :func:`filter_supported` to identify eligible sessions.
 """
 
 import importlib
@@ -14,7 +13,7 @@ import json
 import logging
 import os
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
@@ -30,14 +29,6 @@ PLATFORMS_FILE_ENV = "QC_RUNNER_PLATFORMS_FILE"
 PLATFORM_DEFAULTS_GROUP = "contraqctor.qc_platforms"
 DEFAULT_QUERY = "qc_runner.discover:read_session_table"
 DEFAULT_METADATA_DB = "metadata_index_v2"
-UNKNOWN = "Unknown"
-"""The label of a version that matches no rule (or cannot be parsed); such sessions are processed."""
-
-
-TEAMS_WEBHOOK_ENV = "QC_RUNNER_TEAMS_WEBHOOK"
-"""The default variable holding the Teams webhook URL (a secret, read only where it is used)."""
-REMOVED_KEYS = {"acquisition_type": "query_filter", "min_version": "query_filter"}
-"""Registry keys that are no longer read, and what replaced them."""
 
 
 class ConfigError(ValueError):
@@ -46,26 +37,15 @@ class ConfigError(ValueError):
 
 @dataclass(frozen=True)
 class VersionRule:
-    """One ``supported_versions`` rule: the versions it matches, the label shown for them, and whether they run."""
+    """One ``supported_versions`` rule: the versions it matches and whether they run."""
 
     versions: SpecifierSet
-    label: str
     supported: bool
-
-
-@dataclass(frozen=True)
-class Notifications:
-    """A platform's notification channel. The webhook URL itself is read from the ``webhook_env`` variable."""
-
-    channel: str = "teams"
-    name: str = ""
-    webhook_env: str | None = None
 
 
 @dataclass(frozen=True)
 class Platform:
     id: str
-    name: str
     pipeline: str
     output: str
     session_table: str | None = None
@@ -80,12 +60,10 @@ class Platform:
     workers: int = 1
     viewer_url: str | None = None
     mounts: dict[str, str] = field(default_factory=dict)
-    run_args: tuple[str, ...] = ()
     query: str = DEFAULT_QUERY
     contract: str | None = None
     version_column: str | None = None
     rules: tuple[VersionRule, ...] = ()
-    notifications: Notifications = Notifications()
     package: str | None = None
     """Installed distribution providing the platform's QC implementation."""
 
@@ -103,18 +81,12 @@ class Platform:
                 return rule
         return None
 
-    def label(self, version: str | None) -> str:
-        rule = self.rule_for(version)
-        return rule.label if rule is not None else UNKNOWN
-
     def is_supported(self, version: str | None) -> bool:
         """Whether the pipeline reads sessions of ``version``.
 
-        None (no version known) is supported only on a platform with a ``version_inference``: the QC child infers the
-        version first and runs nothing if that is unsupported. Without one, such sessions are not run (the service
-        counts them as "no version in metadata"). A string that is not a PEP 440 version (a commit hash) is never
-        supported; discovery turns such strings into None. Otherwise a version is supported unless the first
-        matching rule says not, or no rule matches."""
+        Unknown versions require a ``version_inference`` hook. Discovery treats a non-PEP 440 value such
+        as a commit hash as unknown. A known version is supported unless its first matching rule excludes it.
+        """
         if version is None:
             return bool(self.version_inference)
         if release_of(version) is None:
@@ -138,15 +110,6 @@ def release_of(version: str | None) -> str | None:
         return Version(str(version)).base_version
     except InvalidVersion:
         return None
-
-
-def minor_of(version: str | None) -> str | None:
-    """``major.minor`` of a version (``0.6.0-rc1`` gives ``0.6``), or None if it cannot be parsed."""
-    release = release_of(version)
-    if release is None:
-        return None
-    parts = Version(release).release
-    return f"{parts[0]}.{parts[1] if len(parts) > 1 else 0}"
 
 
 def load_object(path: str) -> Any:
@@ -174,13 +137,13 @@ def _mounts(value: Any, where: str) -> dict[str, str]:
 def _rules(value: Any, where: str) -> tuple[VersionRule, ...]:
     rules = []
     for index, item in enumerate(value or []):
-        if not isinstance(item, dict) or "versions" not in item or "label" not in item:
-            raise ConfigError(f"{where}.supported_versions[{index}]: expected versions, label and supported")
+        if not isinstance(item, dict) or "versions" not in item or item.keys() - {"versions", "supported"}:
+            raise ConfigError(f"{where}.supported_versions[{index}]: expected a rule with versions")
         try:
             versions = SpecifierSet(str(item["versions"]))
         except InvalidSpecifier as error:
             raise ConfigError(f"{where}.supported_versions[{index}]: {error}") from error
-        rules.append(VersionRule(versions, str(item["label"]), bool(item.get("supported", True))))
+        rules.append(VersionRule(versions, bool(item.get("supported", True))))
     return tuple(rules)
 
 
@@ -204,23 +167,19 @@ def _platform(entry: Any, index: int) -> Platform:
     where = f"platforms[{index}]"
     if not isinstance(entry, dict):
         raise ConfigError(f"{where}: expected a mapping")
-    removed = [key for key in REMOVED_KEYS if key in entry]
-    if removed:
-        raise ConfigError(
-            f"{where}: {', '.join(removed)} {'is' if len(removed) == 1 else 'are'} no longer read; "
-            "write the whole metadata filter as query_filter"
-        )
-    missing = [key for key in ("id", "name", "pipeline", "output") if not entry.get(key)]
+    keys = {item.name for item in fields(Platform)} - {"mounts", "rules"} | {"mount", "supported_versions"}
+    unknown = entry.keys() - keys
+    if unknown:
+        raise ConfigError(f"{where}: unknown settings: {', '.join(sorted(map(str, unknown)))}")
+    missing = [key for key in ("id", "pipeline", "output") if not entry.get(key)]
     if missing:
         raise ConfigError(f"{where}: missing {', '.join(missing)}")
-    notifications = entry.get("notifications") or {}
     workers = entry.get("workers", 1)
     if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
         raise ConfigError(f"{where}.workers: expected a positive whole number, got {workers!r}")
     platform_id = str(entry["id"])
     return Platform(
         id=platform_id,
-        name=str(entry["name"]),
         pipeline=str(entry["pipeline"]),
         output=str(entry["output"]),
         session_table=str(entry["session_table"]) if entry.get("session_table") else None,
@@ -231,17 +190,11 @@ def _platform(entry: Any, index: int) -> Platform:
         workers=workers,
         viewer_url=entry.get("viewer_url"),
         mounts=_mounts(entry.get("mount"), where),
-        run_args=tuple(str(arg) for arg in entry.get("run_args") or ()),
         query=str(entry.get("query") or DEFAULT_QUERY),
         contract=entry.get("contract"),
         package=entry.get("package"),
         version_column=entry.get("version_column"),
         rules=_rules(entry.get("supported_versions"), where),
-        notifications=Notifications(
-            channel=str(notifications.get("channel", "teams")),
-            name=str(notifications.get("name", "")),
-            webhook_env=notifications.get("webhook_env") or TEAMS_WEBHOOK_ENV,
-        ),
     )
 
 

@@ -21,7 +21,6 @@ def platform() -> Platform:
     code = "aind-physiology-fip"
     return Platform(
         id="AindPhysioFip",
-        name="AindPhysioFip",
         pipeline="fip",
         query="qc_runner.discover:query_metadata_db",
         query_filter={"data_description.data_level": "raw", "acquisition.data_streams.code.name": code},

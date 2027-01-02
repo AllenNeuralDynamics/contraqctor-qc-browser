@@ -3,7 +3,7 @@ inferred from the session itself (the metadata gave none).
 
 They are kept in ``<output>/cache/runner-unsupported.json``, a JSON object of session_id to version, so the next pass
 does not open them again: ``qc-runner run`` fills in their version from it and leaves them out like any session of an
-unsupported version, and the service counts them in the status page. A session is never written to the QC cache for
+unsupported version. A session is never written to the QC cache for
 this. The file is written only by ``qc-runner run``, under the run lock.
 """
 

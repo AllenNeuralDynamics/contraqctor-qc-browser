@@ -4,7 +4,7 @@ version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
     "aind-behavior-vr-foraging[data]>=1.5.0,<2",
-    "contraqctor-qc-runner[service]",
+    "contraqctor-qc-runner",
 ]
 
 [project.entry-points."contraqctor.qc_pipelines"]

@@ -320,23 +320,16 @@ dependencies = [
 requires-dist = [
     { name = "aind-data-access-api", specifier = ">=1.10.1" },
     { name = "contraqctor", extras = ["cache"], specifier = ">=0.7.2,<0.8" },
-    { name = "fastapi", marker = "extra == 'service'", specifier = ">=0.168.3" },
-    { name = "jinja2", marker = "extra == 'service'", specifier = ">=3.1.6" },
-    { name = "mcp", marker = "extra == 'service'", specifier = "==2.4.0" },
     { name = "packaging", specifier = ">=26.4" },
     { name = "psutil", specifier = ">=7.2.2" },
     { name = "pyarrow" },
-    { name = "python-multipart", marker = "extra == 'service'", specifier = ">=0.0.37" },
     { name = "pyyaml", specifier = ">=6.0.5" },
     { name = "s3fs" },
     { name = "universal-pathlib" },
-    { name = "uvicorn", marker = "extra == 'service'", specifier = ">=0.58.0" },
 ]
-provides-extras = ["service"]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "httpx2", specifier = ">=2.18.1" },
     { name = "pytest" },
     { name = "ruff" },
 ]

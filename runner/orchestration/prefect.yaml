@@ -4,9 +4,10 @@ pull:
 
 deployments:
   - name: AindVrForaging
-    entrypoint: flow.py:run_platform
+    entrypoint: flow.py:vr_foraging
+    description: Preview pending sessions or run AindVrForaging QC. Set retry_session_ids to rerun selected sessions.
     concurrency_limit: 1
-    tags: [qc, AindVrForaging]
+    tags: [qc, ingestion, AindVrForaging]
     work_pool: &work_pool
       name: "{{ $QC_PREFECT_PROCESS_POOL }}"
     schedules:
@@ -18,9 +19,10 @@ deployments:
       output: &vr_output "{{ $QC_VR_OUTPUT }}"
       raw_data_mount: &raw_mount "{{ $QC_RAW_DATA_MOUNT }}"
   - name: AindDynamicForaging
-    entrypoint: flow.py:run_platform
+    entrypoint: flow.py:dynamic_foraging
+    description: Preview pending sessions or run AindDynamicForaging QC. Set retry_session_ids to rerun selected sessions.
     concurrency_limit: 1
-    tags: [qc, AindDynamicForaging]
+    tags: [qc, ingestion, AindDynamicForaging]
     work_pool: *work_pool
     parameters:
       platform: AindDynamicForaging
@@ -28,9 +30,10 @@ deployments:
       output: &dynamic_output "{{ $QC_DYNAMIC_OUTPUT }}"
       raw_data_mount: *raw_mount
   - name: AindPhysioFip
-    entrypoint: flow.py:run_platform
+    entrypoint: flow.py:physio_fip
+    description: Preview pending sessions or run AindPhysioFip QC. Set retry_session_ids to rerun selected sessions.
     concurrency_limit: 1
-    tags: [qc, AindPhysioFip]
+    tags: [qc, ingestion, AindPhysioFip]
     work_pool: *work_pool
     parameters:
       platform: AindPhysioFip
@@ -39,8 +42,11 @@ deployments:
       raw_data_mount: *raw_mount
   - name: daily
     entrypoint: flow.py:run_teams_report
+    description: >-
+      Publish the pipeline status table in Artifacts and deliver the daily QC digest to Teams.
+      On-prem Prefect MCP is available through the SSH tunnel at http://127.0.0.1:4201/mcp.
     concurrency_limit: 1
-    tags: [qc, teams]
+    tags: [qc, reporting, teams]
     work_pool: *work_pool
     schedules:
       - cron: "0 8 * * *"

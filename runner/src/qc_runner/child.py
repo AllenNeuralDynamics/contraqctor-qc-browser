@@ -13,7 +13,7 @@ pipeline runs. If the registry, the platform or the inference function cannot be
 stderr and exits with code 4, which the parent treats as a runner error.
 
 On Linux the child first sets its own ``oom_score_adj`` to 1000, so that if the container's memory limit is hit anyway
-the kernel kills a session child, never the service or the runner that writes the cache. Only the named pipeline's
+the kernel kills a session child, never the runner that writes the cache. Only the named pipeline's
 entry point is loaded (not every installed one), to keep the child small.
 
 Any exception from the entry point is left to propagate: Python prints its traceback to stderr and exits with code 1,

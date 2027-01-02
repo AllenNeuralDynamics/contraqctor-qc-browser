@@ -5,7 +5,7 @@ session_id to ``{"attempts": n, "last": <ISO time>, "reason": <text>, "flagged":
 under the run lock at the end of a pass that ran to its end (each write replaces the whole object at once: an S3 put,
 or a rename on a local disk), and drops the sessions it has since processed.
 
-With ``--back-off`` (the service's automatic passes and Run now), a session that failed ``attempts`` times is retried
+With ``--back-off``, a session that failed ``attempts`` times is retried
 only once ``RETRY_BASE_MINUTES * 2 ** (attempts - 1)`` minutes have passed since its last failure: 15, 30, then 60
 minutes after the 1st, 2nd and 3rd failure. When the ``MAX_AUTO_RETRIES``-th automatic retry fails too (the
 ``MAX_AUTO_RETRIES + 1``-th failure in all), the session is flagged and never retried automatically again. Sessions in

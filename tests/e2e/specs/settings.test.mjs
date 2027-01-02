@@ -31,7 +31,7 @@ describe('settings menu', () => {
   });
 
   it('opens agent settings and the data source, which reloads the cache', async () => {
-    const { page, context, problems } = await openApp(browser, ROOT);
+    const { page, context, problems } = await openApp(browser, ROOT, { viewport: { width: 1200, height: 768 } });
     // the data root is not in the header until the data source is opened
     assert.equal(await page.locator('.data-root').count(), 0);
     await page.click('.settings-btn');
