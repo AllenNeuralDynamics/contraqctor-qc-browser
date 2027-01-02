@@ -9,11 +9,14 @@ deployments:
     tags: [qc, AindVrForaging]
     work_pool: &work_pool
       name: "{{ $QC_PREFECT_PROCESS_POOL }}"
+    schedules:
+      - interval: 900
+        active: false
     parameters:
       platform: AindVrForaging
-      image: "{{ $QC_VR_IMAGE }}"
-      output: "{{ $QC_VR_OUTPUT }}"
-      raw_data_mount: "{{ $QC_RAW_DATA_MOUNT }}"
+      image: &vr_image "{{ $QC_VR_IMAGE }}"
+      output: &vr_output "{{ $QC_VR_OUTPUT }}"
+      raw_data_mount: &raw_mount "{{ $QC_RAW_DATA_MOUNT }}"
   - name: AindDynamicForaging
     entrypoint: flow.py:run_platform
     concurrency_limit: 1
@@ -21,9 +24,9 @@ deployments:
     work_pool: *work_pool
     parameters:
       platform: AindDynamicForaging
-      image: "{{ $QC_DYNAMIC_IMAGE }}"
-      output: "{{ $QC_DYNAMIC_OUTPUT }}"
-      raw_data_mount: "{{ $QC_RAW_DATA_MOUNT }}"
+      image: &dynamic_image "{{ $QC_DYNAMIC_IMAGE }}"
+      output: &dynamic_output "{{ $QC_DYNAMIC_OUTPUT }}"
+      raw_data_mount: *raw_mount
   - name: AindPhysioFip
     entrypoint: flow.py:run_platform
     concurrency_limit: 1
@@ -31,6 +34,28 @@ deployments:
     work_pool: *work_pool
     parameters:
       platform: AindPhysioFip
-      image: "{{ $QC_FIP_IMAGE }}"
-      output: "{{ $QC_FIP_OUTPUT }}"
-      raw_data_mount: "{{ $QC_RAW_DATA_MOUNT }}"
+      image: &fip_image "{{ $QC_FIP_IMAGE }}"
+      output: &fip_output "{{ $QC_FIP_OUTPUT }}"
+      raw_data_mount: *raw_mount
+  - name: daily
+    entrypoint: flow.py:run_teams_report
+    concurrency_limit: 1
+    tags: [qc, teams]
+    work_pool: *work_pool
+    schedules:
+      - cron: "0 8 * * *"
+        timezone: America/Los_Angeles
+        active: false
+    parameters:
+      raw_data_mount: *raw_mount
+      dry_run: true
+      pipelines:
+        - platform: AindVrForaging
+          image: *vr_image
+          output: *vr_output
+        - platform: AindDynamicForaging
+          image: *dynamic_image
+          output: *dynamic_output
+        - platform: AindPhysioFip
+          image: *fip_image
+          output: *fip_output

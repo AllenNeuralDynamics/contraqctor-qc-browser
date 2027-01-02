@@ -158,6 +158,16 @@ def test_retry_reruns_a_session_and_compaction_keeps_one_run(run, out):
     assert latest["s2"] != first["s2"]
 
 
+def test_retry_only_leaves_other_pending_sessions_untouched(run, out):
+    assert run("--back-off", "--retry-only", "--retry=s1", "--retry=s2") == 0
+    assert processed_session_ids(out / "cache") == {"s1", "s2"}
+
+
+def test_retry_only_fails_if_the_requested_session_is_unavailable(run, out):
+    assert run("--retry-only", "--retry", "s1", "unknown") == 1
+    assert processed_session_ids(out / "cache") == set()
+
+
 def test_dry_run_lists_pending_and_writes_nothing(run, out, capsys):
     assert run("--dry-run") == 0
 
