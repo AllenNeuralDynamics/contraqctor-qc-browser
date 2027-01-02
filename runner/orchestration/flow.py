@@ -37,11 +37,16 @@ def run_mode(parameters: dict[str, Any]) -> str:
     return "retry" if parameters.get("retry_session_ids") else "ingest"
 
 
+def name_prefix(mode: str) -> str:
+    """Ordinary ingests need no label, and Prefect already shows the platform as the flow's name."""
+    return "" if mode == "ingest" else f"{mode} · "
+
+
 def pipeline_run_name() -> str:
     """The name until the sessions are known (see SessionLog)."""
     parameters = flow_run.parameters
     scheduled = flow_run.scheduled_start_time.astimezone(UTC)
-    return f"{parameters['platform']} · {run_mode(parameters)} · {scheduled:%Y-%m-%d %H:%M:%SZ}"
+    return f"{name_prefix(run_mode(parameters))}{scheduled:%Y-%m-%d %H:%M:%SZ}"
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -76,7 +81,7 @@ class SessionLog:
     (subject and rig), and in an artifact with their metadata. It only describes the run, so it never fails it."""
 
     def __init__(self, platform: str, mode: str, raw_data: Path, output: str):
-        self.title = f"{platform} · {mode}"
+        self.prefix = name_prefix(mode)
         self.key = f"qc-sessions-{platform.lower()}" + ("-preview" if mode == "preview" else "")
         self.raw_data = raw_data
         self.output = output
@@ -95,8 +100,8 @@ class SessionLog:
     def name(self) -> str:
         sessions = list(self.status)
         if not sessions:
-            return f"{self.title} · no sessions"
-        return f"{self.title} · {sessions[0]}" + (f" +{len(sessions) - 1}" if len(sessions) > 1 else "")
+            return f"{self.prefix}no sessions"
+        return f"{self.prefix}{sessions[0]}" + (f" +{len(sessions) - 1}" if len(sessions) > 1 else "")
 
     def rename(self, tags: set[str] | None = None) -> None:
         try:

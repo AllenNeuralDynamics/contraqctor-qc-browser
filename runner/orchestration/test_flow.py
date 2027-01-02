@@ -57,7 +57,7 @@ def test_a_run_shows_its_session_and_metadata(run, tmp_path):
     session(tmp_path, DONE, subject="876404", date="2026-12-18T20:26:49.938998Z", experimenter=people)
     lines = [f"{LOG}started {DONE}", f"{LOG}{DONE} warning passed=38 failed=0 warning=2"]
     flow_run, (table,) = run(lines, dry_run=False)
-    assert flow_run.name == f"AindPhysioFip · ingest · {DONE}"
+    assert flow_run.name == DONE
     assert {"subject:876404", "rig:FRG.2-D"} <= set(flow_run.tags)
     link = f"[{DONE}](https://viewer/?root=https%3A%2F%2Fbucket.s3.amazonaws.com%2Fqc%2Ffip%2F&session={DONE})"
     assert f"| {link} | warning | 876404 | FRG.2-D | 2026-12-18 20:26 | ada.l, grace/h |" in table
@@ -72,17 +72,21 @@ def test_a_failed_run_still_shows_its_sessions(run):
     ]
     flow_run, (table,) = run(lines, code=1, dry_run=False)
     assert flow_run.state.is_failed()
-    assert flow_run.name == f"AindPhysioFip · ingest · {DONE} +1"
+    assert flow_run.name == f"{DONE} +1"
     assert f"| {BAD} | runner-error |" in table
 
 
 def test_a_preview_lists_sessions_and_an_empty_pass_says_so(run):
     flow_run, (table,) = run(["26 sessions pending; listing 1.", f"{DONE}\t2026-12-18\t{DONE}\t/mnt/{DONE}"])
-    assert flow_run.name == f"AindPhysioFip · preview · {DONE}"
+    assert flow_run.name == f"preview · {DONE}"
     assert f"| {DONE} | pending |" in table
     flow_run, artifacts = run([f"{LOG}0 sessions pending (26 in the table, 26 already processed); processing 0."])
-    assert flow_run.name == "AindPhysioFip · preview · no sessions"
+    assert flow_run.name == "preview · no sessions"
     assert artifacts == []
+    flow_run, _ = run([], dry_run=False)
+    assert flow_run.name == "no sessions"
+    flow_run, _ = run([f"{LOG}started {DONE}"], dry_run=False, retry_session_ids=[DONE])
+    assert flow_run.name == f"retry · {DONE}"
 
 
 def test_metadata_prefers_the_output_models_and_falls_back(tmp_path):

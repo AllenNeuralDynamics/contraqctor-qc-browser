@@ -2,6 +2,8 @@ pull:
   - prefect.deployments.steps.set_working_directory:
       directory: "{{ $QC_ORCHESTRATION_DIR }}"
 
+# Registering (`prefect deploy --all`) overwrites the parameters and schedules set in the UI with these. The ingests
+# share one worker slot, so their schedules are staggered, and the limits keep a backlog from filling it.
 deployments:
   - name: AindVrForaging
     entrypoint: flow.py:vr_foraging
@@ -12,34 +14,52 @@ deployments:
       name: "{{ $QC_PREFECT_PROCESS_POOL }}"
     schedules:
       - interval: 900
-        active: false
+        anchor_date: "2027-01-01T00:00:00+00:00"
+        timezone: UTC
+        active: true
     parameters:
       platform: AindVrForaging
       image: &vr_image "{{ $QC_VR_IMAGE }}"
       output: &vr_output "{{ $QC_VR_OUTPUT }}"
       raw_data_mount: &raw_mount "{{ $QC_RAW_DATA_MOUNT }}"
+      dry_run: false
+      limit: null
   - name: AindDynamicForaging
     entrypoint: flow.py:dynamic_foraging
     description: Preview pending sessions or run AindDynamicForaging QC. Set retry_session_ids to rerun selected sessions.
     concurrency_limit: 1
     tags: [qc, ingestion, AindDynamicForaging]
     work_pool: *work_pool
+    schedules:
+      - interval: 900
+        anchor_date: "2027-01-01T00:05:00+00:00"
+        timezone: UTC
+        active: true
     parameters:
       platform: AindDynamicForaging
       image: &dynamic_image "{{ $QC_DYNAMIC_IMAGE }}"
       output: &dynamic_output "{{ $QC_DYNAMIC_OUTPUT }}"
       raw_data_mount: *raw_mount
+      dry_run: false
+      limit: 5
   - name: AindPhysioFip
     entrypoint: flow.py:physio_fip
     description: Preview pending sessions or run AindPhysioFip QC. Set retry_session_ids to rerun selected sessions.
     concurrency_limit: 1
     tags: [qc, ingestion, AindPhysioFip]
     work_pool: *work_pool
+    schedules:
+      - interval: 900
+        anchor_date: "2027-01-01T00:02:00+00:00"
+        timezone: UTC
+        active: true
     parameters:
       platform: AindPhysioFip
       image: &fip_image "{{ $QC_FIP_IMAGE }}"
       output: &fip_output "{{ $QC_FIP_OUTPUT }}"
       raw_data_mount: *raw_mount
+      dry_run: false
+      limit: 5
   - name: daily
     entrypoint: flow.py:run_teams_report
     description: >-
@@ -51,10 +71,10 @@ deployments:
     schedules:
       - cron: "0 8 * * *"
         timezone: America/Los_Angeles
-        active: false
+        active: true
     parameters:
       raw_data_mount: *raw_mount
-      dry_run: true
+      dry_run: false
       pipelines:
         - platform: AindVrForaging
           image: *vr_image
