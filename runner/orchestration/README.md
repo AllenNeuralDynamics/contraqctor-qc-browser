@@ -34,20 +34,27 @@ uv run --locked prefect deploy --all
 uv run --locked prefect worker start --pool "$QC_PREFECT_PROCESS_POOL"
 ```
 
-Each deployment defaults to an on-demand dry run for one session. Set `dry_run` to `false` in Prefect to publish,
-and adjust `limit` to control the batch size. Scheduled passes use the runner's existing session backoff.
+Registering makes the deployments live. Every 15 minutes `find-sessions` lists the newest sessions that need QC, up to
+`limit` per pipeline, and queues one run of the pipeline's deployment for each that has none waiting or running. Each
+session therefore has its own run, container, log and status. Sessions with runner errors use the runner's backoff.
+A run started from the UI publishes too unless you set `dry_run` to `true` for it; without `session_ids` it processes
+up to `limit` sessions in one run. Change parameters and schedules in `prefect.yaml`, because registering again
+overwrites edits made in the UI.
 To rerun specific sessions, run the corresponding deployment with `retry_session_ids` set to the exact IDs.
 This run processes only those IDs, bypasses their backoff, and uses the number of requested sessions as its scope.
 The dry-run option previews the selection before a write.
 
-Preview against the intended output prefix to confirm the deployment selects the expected sessions.
-Set publishing parameters before enabling the disabled 15-minute `AindVrForaging` schedule.
+On a new output prefix, set `dry_run: true` in `prefect.yaml` first and check that the deployment selects the
+expected sessions.
 
 ## QC in the Prefect UI
 
 - **Flows** lists the three canonical pipelines and `qc-teams-report`. Use each pipeline's deployment to preview, run, or retry sessions.
-- **Runs** are named after the session they process, such as `AindPhysioFip · ingest · 876404_2026-12-18_20-26-49`
-  (`+2` when there are two more, `no sessions` when nothing was pending), and tagged with its subject and rig. Each
+- **Runs** are named after the session they process, such as `876404_2026-12-18_20-26-49`
+  (`+2` when there are two more; previews and retries start with `preview ·` or `retry ·`), and tagged with its
+  subject, rig and outcome, such as `qc:failed`. They go from **Queued** to **Running** to the QC outcome (**QC passed**,
+  **QC warning**, **QC failed**...); **Failed** means that the job itself crashed. **Retry** on a run processes its
+  session again. Filter by the tag `ingestion` to hide the `find-sessions` runs. Each
   run's **Artifacts** tab has a table of its sessions: QC outcome, viewer link, subject, rig, date and experimenters,
   from the session and rig files that the data contracts read.
 - **Deployments** can be filtered by `ingestion` or `reporting`.
@@ -70,12 +77,11 @@ Set these variables on the report worker:
 - `QC_RUNNER_TEAMS_WEBHOOK` is the existing Teams Workflows webhook URL.
 - `QC_RUNNER_VIEWER_URL` is the optional static viewer URL used for each pipeline's results link.
 
-The 08:00 America/Los_Angeles schedule is disabled on registration, and an on-demand run defaults to
-`dry_run: true`. A preview writes the card payload to the Prefect logs. If an ingest deployment uses a
+The digest posts to Teams at 08:00 America/Los_Angeles, and so does a run started from the UI unless you set
+`dry_run` to `true` for it. A preview writes the card payload to the Prefect logs. If an ingest deployment uses a
 `platforms_file` override, set the same override on its item in the report's `pipelines` parameter.
 
-Set `dry_run: false` on the digest deployment and enable its schedule when ready to send. If changing the
-schedule's reporting timezone, update the flow's `timezone` parameter as well.
+If changing the schedule's reporting timezone, update the flow's `timezone` parameter as well.
 
 ## Prefect MCP
 

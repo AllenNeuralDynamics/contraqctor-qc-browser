@@ -360,10 +360,10 @@ def register_qc_tools(mcp: FastMCP) -> None:
                 if reports
                 else []
             )
-        schedules = {
-            deployment.name: not deployment.paused and any(schedule.active for schedule in deployment.schedules)
-            for deployment in deployments
-        }
+            finders = client.read_deployments(deployment_filter=DeploymentFilter(name={"any_": ["find-sessions"]}))
+        # find-sessions queues the runs of every pipeline.
+        finding = any(not finder.paused and any(schedule.active for schedule in finder.schedules) for finder in finders)
+        schedules = {deployment.name: finding and not deployment.paused for deployment in deployments}
         fields = ("platform", "discovered", "qc_done", "unsupported", "unsupported_versions", "backlog", "missing")
         return {
             "at": snapshot["at"],
