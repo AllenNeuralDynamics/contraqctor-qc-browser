@@ -120,12 +120,12 @@ def test_snapshots_are_kept_then_refreshed_in_the_background(tmp_path):
     release.set()
     first = snapshots.load(vrf.id)
     assert first is not None and len(loaded) == 1
-    assert snapshots.get(vrf.id) is first and calls == ["vr-foraging"]
+    assert snapshots.get(vrf.id) is first and calls == ["AindVrForaging"]
     snapshots.expire(vrf.id)
     assert snapshots.get(vrf.id) is first  # the old one, while the refresh runs
     while snapshots.loading(vrf.id):
         time.sleep(0.01)
-    assert calls == ["vr-foraging", "vr-foraging"]
+    assert calls == ["AindVrForaging", "AindVrForaging"]
 
 
 def test_the_snapshot_takes_versions_from_the_rows_and_the_unsupported_sidecar(tmp_path, monkeypatch):
@@ -142,7 +142,7 @@ def test_the_snapshot_takes_versions_from_the_rows_and_the_unsupported_sidecar(t
     assert snap.error is None
     assert snap.unsupported == {"b": "0.5.2"}
     assert snap.session_versions() == {"a": "1.3.2", "b": "0.5.2", "c": None}
-    # c has no version and vr-foraging infers none: it is not pending.
+    # c has no version and AindVrForaging infers none: it is not pending.
     assert [item.session_id for item in backlog(vrf, snap)] == []
     inferring = dataclasses.replace(vrf, version_inference="fake_pipelines:infers_1_3_6")
     assert [item.session_id for item in backlog(inferring, snap)] == ["c"]

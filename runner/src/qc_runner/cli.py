@@ -37,9 +37,9 @@ started once that many hours have passed; the sessions already running finish, a
 processed, compacts and exits. At the end,
 the sessions that timed out or hit runner errors are listed for ``--retry``.
 
-The platform of the pass is the entry of the platform registry (``--platforms``, else ``$QC_RUNNER_PLATFORMS_FILE``,
-no registry is packaged) named by ``--platform``, or the one whose pipeline is ``--pipeline``, or, with
-neither, the registry's only platform (as the service runs it), with the deployment values of the environment applied
+The platform of the pass is selected from the YAML registry (``--platforms`` or ``$QC_RUNNER_PLATFORMS_FILE``)
+by ``--platform`` or ``--pipeline``, or defaults to the registry's only platform. An explicit ``--platform``
+can also use the installed pipeline defaults when no YAML registry is provided. Deployment values are then applied
 (``QC_RUNNER_OUTPUT``, ``QC_RUNNER_WORKERS``, ``QC_RUNNER_QUERY`` and so on, see :mod:`qc_runner.config`), exactly as
 the service applies them. ``--pipeline`` defaults to the platform's pipeline, ``--output`` to its output
 (``QC_RUNNER_OUTPUT`` when set) and ``--mount`` to its mount, so a bare ``qc-runner run`` in the service's container
@@ -208,7 +208,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--dry-run", action="store_true", help="print the pending sessions and exit")
     run.add_argument("--platforms", metavar="YAML", help="platform registry (default: $QC_RUNNER_PLATFORMS_FILE)")
-    run.add_argument("--platform", help="id of the platform in the config (default: the one with this --pipeline)")
+    run.add_argument("--platform", help="platform id in the registry or installed worker defaults")
     run.add_argument(
         "--query",
         type=_query,
@@ -283,7 +283,7 @@ def _append(cache: str, batch: Sequence[Processed]) -> None:
 def _platform(args: argparse.Namespace) -> Platform | None | int:
     """The platform of the pass (None when the pipeline has none), or an exit code after reporting a config error."""
     try:
-        platforms = load_platforms(args.platforms)
+        platforms = load_platforms(args.platforms, platform_id=args.platform)
     except ConfigError as error:
         print(error, file=sys.stderr)
         return RUNNER_FAILED
@@ -414,7 +414,7 @@ def _default_pipeline(args: argparse.Namespace) -> int | None:
     if args.pipeline:
         return None
     try:
-        platforms = load_platforms(args.platforms)
+        platforms = load_platforms(args.platforms, platform_id=args.platform)
     except ConfigError as error:
         print(error, file=sys.stderr)
         return RUNNER_FAILED

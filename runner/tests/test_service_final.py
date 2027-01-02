@@ -32,12 +32,12 @@ UTC = datetime.UTC
 
 def test_retry_all_flagged_runs_the_flagged_sessions_end_to_end(tmp_path, monkeypatch):
     """The real ``qc-runner run`` in a subprocess, on a platform found in the metadata database (no version column, no
-    version inference, as vr-foraging): Retry all flagged processes the flagged sessions and clears their flags."""
+    version inference, as AindVrForaging): Retry all flagged processes the flagged sessions and clears their flags."""
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, [TESTS, os.environ.get("PYTHONPATH")])))
     monkeypatch.setenv(child.EXTRA_PIPELINES_ENV, "writes=fake_pipelines:writes_results")
     config = tmp_path / "platforms.yaml"
     config.write_text(
-        "platforms:\n  - id: vr-foraging\n    name: VR Foraging\n    pipeline: writes\n    output: x\n"
+        "platforms:\n  - id: AindVrForaging\n    name: VR Foraging\n    pipeline: writes\n    output: x\n"
         "    query: qc_runner.discover:query_metadata_db\n    supported_versions:\n"
         "      - {versions: '>=1.0', label: 'Yes', supported: true}\n"
         "      - {versions: '<1.0', label: 'No', supported: false}\n",
@@ -63,9 +63,9 @@ def test_retry_all_flagged_runs_the_flagged_sessions_end_to_end(tmp_path, monkey
     )
     service = app.state.service
     client = TestClient(app, follow_redirects=False)
-    response = client.post("/p/vr-foraging/flagged/retry", data={"csrf": service.csrf_token}, headers=ORIGIN)
-    assert response.headers["location"] == "/p/vr-foraging?note=flagged-retry-started"
-    run = service.store.last_run("vr-foraging")
+    response = client.post("/p/AindVrForaging/flagged/retry", data={"csrf": service.csrf_token}, headers=ORIGIN)
+    assert response.headers["location"] == "/p/AindVrForaging?note=flagged-retry-started"
+    run = service.store.last_run("AindVrForaging")
     service.manager.wait(run.id, 120)
     run = service.store.run(run.id)
     assert run.trigger == RETRY and run.status == FINISHED, run.log_tail
@@ -162,15 +162,15 @@ def test_a_run_s_thread_is_dropped_when_it_ends(tmp_path):
 
 def test_a_failed_run_leaves_the_sessions_it_logged_in_the_queue(tmp_path):
     harness = Harness(tmp_path, popen=FakePopen(RUN_OUTPUT, code=1))
-    harness.store.queue("vr-foraging", ["s1", "s2"])
+    harness.store.queue("AindVrForaging", ["s1", "s2"])
     run = harness.start(MANUAL)
     assert run.status == FAILED
-    assert set(harness.store.queued("vr-foraging")) == {"s1", "s2"}  # logged, but maybe never appended
+    assert set(harness.store.queued("AindVrForaging")) == {"s1", "s2"}  # logged, but maybe never appended
 
     harness = Harness(tmp_path / "ok", popen=FakePopen(RUN_OUTPUT, code=0))
-    harness.store.queue("vr-foraging", ["s1", "s2"])
+    harness.store.queue("AindVrForaging", ["s1", "s2"])
     assert harness.start(MANUAL).status == FINISHED
-    assert harness.store.queued("vr-foraging") == {}
+    assert harness.store.queued("AindVrForaging") == {}
 
 
 # m3: a session in the cache is not flagged any more (page, MCP, report).
@@ -213,7 +213,7 @@ def test_a_session_flagged_before_the_period_does_not_send_a_report(tmp_path):
     rig = Rig(tmp_path, notifier, make=lambda now: dataclasses.replace(_clean(now), runner_errors=dict(errors)))
     rig.tick(at(20, 8))
     assert notifier.sent == []
-    stored = rig.store.report("vr-foraging", datetime.date(2026, 12, 20))
+    stored = rig.store.report("AindVrForaging", datetime.date(2026, 12, 20))
     assert stored.skipped == NO_NEW_PROBLEMS and stored.report["flagged_ids"] == ["s-old"]
 
     errors["s-new"] = _flagged(at(21, 3))  # flagged in the period of the next report

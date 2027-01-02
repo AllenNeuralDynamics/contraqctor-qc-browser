@@ -10,6 +10,9 @@ dependencies = [
 [project.entry-points."contraqctor.qc_pipelines"]
 dynamic_foraging = "qc_dynamic_foraging:run_qc"
 
+[project.entry-points."contraqctor.qc_platforms"]
+AindDynamicForaging = "qc_dynamic_foraging:platform"
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

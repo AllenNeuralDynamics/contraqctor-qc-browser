@@ -1100,7 +1100,7 @@ def _registry(path: Path, body: str) -> Path:
 
 
 def test_a_retry_table_for_a_platform_without_a_version_column_runs_its_sessions(tmp_path, raw, out):
-    # Found in the metadata database: no version_column, no version_inference (as vr-foraging).
+    # Found in the metadata database: no version_column, no version_inference (as AindVrForaging).
     config = _registry(tmp_path / "registry.yaml", "    output: o\n    query: qc_runner.discover:query_metadata_db\n")
     table = _versioned_table(tmp_path / "retry.parquet", [("s1", "1.3.0"), ("s2", "1.0.0"), ("s3", "0.5.0")])
     base = ["run", "--platforms", str(config), "--platform", "p", "--output", str(out)]

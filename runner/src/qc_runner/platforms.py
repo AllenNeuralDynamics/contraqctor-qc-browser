@@ -1,16 +1,15 @@
 """The platform registry: how each platform's sessions are found, which pipeline and contract read them, and which
 acquisition versions its pipeline reads.
 
-The registry is a YAML file (named by ``--platforms`` or ``QC_RUNNER_PLATFORMS_FILE``; none is packaged, see
-``runner/examples/platforms.vr-foraging.yaml``) with a ``platforms`` list. It holds what is tied to code; the
-deployment values (output,
-workers, the metadata query, how often passes start) come from the environment (:mod:`qc_runner.config`). The service
-runs the registry's single platform; ``qc-runner run`` can pick one of several.
+An installed pipeline can supply its own defaults for ``qc-runner run --platform``. A YAML registry named by
+``--platforms`` or ``QC_RUNNER_PLATFORMS_FILE`` overrides those defaults. The runner service uses a YAML registry
+with one platform. Deployment values can also come from the environment (:mod:`qc_runner.config`).
 ``qc-runner run`` uses it to leave out the sessions acquired with an unsupported version; the service uses it for its
 status pages. Both go through :func:`filter_supported`, so they agree on what is pending.
 """
 
 import importlib
+import importlib.metadata
 import json
 import logging
 import os
@@ -28,6 +27,7 @@ from qc_runner.discover import SessionRow
 logger = logging.getLogger(__name__)
 
 PLATFORMS_FILE_ENV = "QC_RUNNER_PLATFORMS_FILE"
+PLATFORM_DEFAULTS_GROUP = "contraqctor.qc_platforms"
 DEFAULT_QUERY = "qc_runner.discover:read_session_table"
 DEFAULT_METADATA_DB = "metadata_index_v2"
 UNKNOWN = "Unknown"
@@ -257,12 +257,29 @@ def config_path(path: str | os.PathLike | None = None) -> Path:
     return Path(chosen)
 
 
-def load_platforms(path: str | os.PathLike | None = None) -> dict[str, Platform]:
-    """Reads the platforms config, keyed by platform id in file order.
+def load_platforms(path: str | os.PathLike | None = None, *, platform_id: str | None = None) -> dict[str, Platform]:
+    """Read a YAML registry or the installed defaults for an explicitly selected platform.
 
     Raises:
         ConfigError: If the file cannot be read or an entry is invalid.
     """
+    if platform_id and not (path or os.environ.get(PLATFORMS_FILE_ENV)):
+        entries = importlib.metadata.entry_points(group=PLATFORM_DEFAULTS_GROUP, name=platform_id)
+        if not entries:
+            raise ConfigError(
+                f"No installed defaults for platform {platform_id!r}: install its pipeline or pass --platforms"
+            )
+        if len(entries) > 1:
+            raise ConfigError(f"Multiple packages provide defaults for platform {platform_id!r}")
+        entry = next(iter(entries))
+        try:
+            platform = entry.load()()
+            if not isinstance(platform, Platform) or platform.id != platform_id:
+                raise ValueError("expected a Platform with the same id as the entry point")
+        except Exception as error:
+            raise ConfigError(f"Could not load defaults for platform {platform_id!r}: {error}") from error
+        return {platform.id: platform}
+
     source = config_path(path)
     try:
         data = yaml.safe_load(source.read_text(encoding="utf-8")) or {}

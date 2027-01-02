@@ -26,6 +26,10 @@ cp runner/examples/platforms.vr-foraging.yaml runner/platforms.yaml
 docker compose -f runner/compose.service.yaml up -d
 ```
 
+When upgrading an existing VR Foraging deployment, set its registry ID to `AindVrForaging` and update status-page
+links to use that ID. Service history and settings are keyed by ID in SQLite, so data under the previous ID stays
+under that ID. The S3 results root is configured separately.
+
 The runner needs AWS credentials that can list, read, write, and delete under the output prefix. It has no login, so
 keep it on the internal network. I strongly recommend adding prefix scoping to the credentials to prevent unwanted modifications.
 

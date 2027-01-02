@@ -2,7 +2,13 @@
 
 One Prefect flow launches the VR Foraging, Dynamic Foraging, and FIP images as separate batch deployments. Prefect
 tracks scheduling, run state, and logs. Each image contains its own pipeline environment and publishes the same QC
-format. The static browser reads the published result roots.
+format. Pipeline defaults come from the code installed in each image. The static browser reads the published result
+roots.
+
+The Prefect deployments and runner platform IDs use the upstream task-logic names `AindVrForaging`,
+`AindDynamicForaging`, and `AindPhysioFip`. YAML registry overrides must use these IDs for the corresponding workers.
+If the earlier Prefect deployments were already registered under short names, pause those deployments before
+enabling schedules on the new names.
 
 ## Register a deployment
 
@@ -30,5 +36,5 @@ uv run --locked prefect worker start --pool "$QC_PREFECT_PROCESS_POOL"
 
 Each deployment defaults to an on-demand dry run for one session. Set `dry_run` to `false` in Prefect to publish,
 and adjust `limit` to control the batch size. To move VR Foraging's schedule to Prefect, pause its legacy runner
-before enabling the Prefect schedule for the same output prefix. Use the `platforms_file` parameter to point the
-flow at your deployed platform registry when it differs from the example.
+before enabling the Prefect schedule for the same output prefix. Use the optional `platforms_file` parameter to
+mount an existing deployment's YAML registry when it overrides the worker defaults.

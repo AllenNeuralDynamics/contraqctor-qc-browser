@@ -136,7 +136,7 @@ def _content_snapshot(now: datetime.datetime):
 
 def _previous(now: datetime.datetime, backlog: int) -> DailyReport:
     return DailyReport(
-        platform="vr-foraging",
+        platform="AindVrForaging",
         day=(now - datetime.timedelta(days=1)).date(),
         generated=now - datetime.timedelta(days=1),
         qc_since_previous=0,
@@ -193,7 +193,7 @@ def test_report_content(tmp_path):
     assert report.discovery_as_of == now - datetime.timedelta(minutes=10)
     assert DailyReport.from_json(json.loads(json.dumps(report.as_json()))) == report
 
-    message = report_message(report, "https://host/qc-runner/p/vr-foraging", "https://viewer.example/qc/?x=1")
+    message = report_message(report, "https://host/qc-runner/p/AindVrForaging", "https://viewer.example/qc/?x=1")
     assert message.title == "VR Foraging: daily QC report, Sun 20 Dec 2026"
     assert message.tone == "attention"
     assert message.facts["QC'd"] == "4" and message.facts["Failed on rig-a"] == "2"
@@ -274,7 +274,7 @@ def test_report_sent_once_after_restart(tmp_path):
     again = Rig(tmp_path, notifier)
     again.tick(at(20, 23, 59))
     assert len(notifier.sent) == 1
-    stored = again.store.report("vr-foraging", datetime.date(2026, 12, 20))
+    stored = again.store.report("AindVrForaging", datetime.date(2026, 12, 20))
     assert stored.sent_at == at(20, 8) and stored.attempts == 1 and stored.report["day"] == "2026-12-20"
     assert first.popen.calls == []
 
@@ -293,20 +293,20 @@ def test_missed_report_sent_on_start_same_day(tmp_path):
     later = Rig(tmp_path, notifier)
     later.tick(at(23, 7))
     assert len(notifier.sent) == 2
-    assert later.store.report("vr-foraging", datetime.date(2026, 12, 22)) is None
+    assert later.store.report("AindVrForaging", datetime.date(2026, 12, 22)) is None
     later.tick(at(23, 8))
     assert len(notifier.sent) == 3
     # backlog_change compares with the last stored report, the 21st's.
-    stored = later.store.report("vr-foraging", datetime.date(2026, 12, 23)).report
+    stored = later.store.report("AindVrForaging", datetime.date(2026, 12, 23)).report
     assert stored["backlog_change"] == 0 and stored["since"] == at(21, 8).isoformat()
 
 
 def test_report_not_sent_without_new_problems(tmp_path):
     notifier = FakeNotifier()
     rig = Rig(tmp_path, notifier, make=_clean)
-    rig.store.set_paused("vr-foraging", True)  # a pause, the backlog and missing sessions never cause a send
+    rig.store.set_paused("AindVrForaging", True)  # a pause, the backlog and missing sessions never cause a send
     assert rig.tick(at(20, 8)) == [] and notifier.sent == []
-    stored = rig.store.report("vr-foraging", datetime.date(2026, 12, 20))
+    stored = rig.store.report("AindVrForaging", datetime.date(2026, 12, 20))
     assert stored.skipped == NO_NEW_PROBLEMS and stored.sent_at is None and stored.attempts == 0
     assert stored.report["failed_ids"] == [] and stored.report["runner_error_ids"] == []
     # Evaluated once: a restart the same day, even with a new failure by then, sends nothing today.
@@ -314,7 +314,7 @@ def test_report_not_sent_without_new_problems(tmp_path):
     restarted.tick(at(20, 9))
     restarted.tick(at(20, 23))
     assert notifier.sent == []
-    assert restarted.store.report("vr-foraging", datetime.date(2026, 12, 20)).skipped == NO_NEW_PROBLEMS
+    assert restarted.store.report("AindVrForaging", datetime.date(2026, 12, 20)).skipped == NO_NEW_PROBLEMS
 
 
 def test_report_sent_with_new_failure(tmp_path):
@@ -323,7 +323,7 @@ def test_report_sent_with_new_failure(tmp_path):
     assert rig.tick(at(20, 8)) == []  # the scheduler returns the runs it started; the report is sent all the same
     [message] = notifier.sent
     assert message.id_groups["Failed checks or errors"] == ["s-fail-20"]
-    stored = rig.store.report("vr-foraging", datetime.date(2026, 12, 20))
+    stored = rig.store.report("AindVrForaging", datetime.date(2026, 12, 20))
     assert stored.sent_at == at(20, 8) and stored.skipped is None
 
 
@@ -340,7 +340,7 @@ def test_report_sent_when_a_session_is_first_flagged(tmp_path):
     notifier = FakeNotifier()
     rig = Rig(tmp_path, notifier, make=_with_runner_errors(lambda now: {"s-b": _flagged(at(20, 3))}))
     rig.store.create_run(
-        "vr-foraging", MANUAL, status="finished", ended=at(20, 3), failing_ids=["s-b"],
+        "AindVrForaging", MANUAL, status="finished", ended=at(20, 3), failing_ids=["s-b"],
         failure_reasons={"s-b": "runner error: stopped at 1.25 GB"},
     )  # fmt: skip
     rig.tick(at(20, 8))
@@ -348,7 +348,7 @@ def test_report_sent_when_a_session_is_first_flagged(tmp_path):
     assert message.id_groups["Flagged (repeated runner errors)"] == ["s-b"]
     assert not message.id_groups.get("Failed checks or errors") and not message.id_groups.get("Runner errors")
     assert message.facts["Flagged"] == "1"
-    assert rig.store.report("vr-foraging", datetime.date(2026, 12, 20)).report["flagged_ids"] == ["s-b"]
+    assert rig.store.report("AindVrForaging", datetime.date(2026, 12, 20)).report["flagged_ids"] == ["s-b"]
 
 
 def test_a_session_in_back_off_is_not_reported(tmp_path):
@@ -356,12 +356,12 @@ def test_a_session_in_back_off_is_not_reported(tmp_path):
     in_back_off = RunnerError(attempts=2, last=at(20, 3), reason="could not process the session")
     rig = Rig(tmp_path, notifier, make=_with_runner_errors(lambda now: {"s-b": in_back_off}))
     rig.store.create_run(
-        "vr-foraging", MANUAL, status="finished", ended=at(20, 3), failing_ids=["s-b"],
+        "AindVrForaging", MANUAL, status="finished", ended=at(20, 3), failing_ids=["s-b"],
         failure_reasons={"s-b": "runner error: could not process the session"},
     )  # fmt: skip
     rig.tick(at(20, 8))
     assert notifier.sent == []
-    stored = rig.store.report("vr-foraging", datetime.date(2026, 12, 20))
+    stored = rig.store.report("AindVrForaging", datetime.date(2026, 12, 20))
     assert stored.skipped == NO_NEW_PROBLEMS
     assert stored.report["runner_error_ids"] == [] and stored.report["flagged_ids"] == []
 
@@ -383,10 +383,10 @@ def test_report_window_since_last_sent(tmp_path):
     assert len(notifier.sent) == 1
     rig.tick(at(20, 8))  # nothing new since the 19th's report: evaluated, not sent
     assert len(notifier.sent) == 1
-    assert rig.store.report("vr-foraging", datetime.date(2026, 12, 20)).skipped == NO_NEW_PROBLEMS
+    assert rig.store.report("AindVrForaging", datetime.date(2026, 12, 20)).skipped == NO_NEW_PROBLEMS
     rig.tick(at(21, 8))
     assert len(notifier.sent) == 2
-    stored = rig.store.report("vr-foraging", datetime.date(2026, 12, 21)).report
+    stored = rig.store.report("AindVrForaging", datetime.date(2026, 12, 21)).report
     # The period starts at the last report sent (the 19th's), not at the 20th's evaluation.
     assert stored["since"] == at(19, 8).isoformat()
     assert stored["failed_ids"] == ["s-21"]
@@ -425,25 +425,25 @@ def test_no_webhook_stores_the_figures_and_sends_nothing(tmp_path):
     rig = Rig(tmp_path, notifier)
     rig.tick(at(20, 8))
     rig.tick(at(20, 9))
-    stored = rig.store.report("vr-foraging", datetime.date(2026, 12, 20))
+    stored = rig.store.report("AindVrForaging", datetime.date(2026, 12, 20))
     assert notifier.sent == [] and stored.report is not None and stored.sent_at is None and stored.attempts == 0
 
 
 def test_no_other_notifications(tmp_path):
     app = App(tmp_path, scheduler=False)
-    app.service.store.set_notifications("vr-foraging", True, at=at(1, 0, tz=UTC))
+    app.service.store.set_notifications("AindVrForaging", True, at=at(1, 0, tz=UTC))
     _, run = app.run_and_wait()  # ends with a runner error
     assert run.runner_errors == 1
     # ... its 4th: the session is flagged.
     app.data["runner_errors"] = {"s2": _flagged(datetime.datetime.now(UTC) - datetime.timedelta(minutes=1))}
     app.service.manager.lock_check = lambda p: {"token": "someone-else"}
-    assert app.post("/p/vr-foraging/run").headers["location"] == "/p/vr-foraging?note=not-started"
+    assert app.post("/p/AindVrForaging/run").headers["location"] == "/p/AindVrForaging?note=not-started"
     app.data["rows"] = [*app.data["rows"], row("s-ancient", "0.1.0", at(1, 9))]
-    app.service.snapshots.load("vr-foraging", fresh=True)
+    app.service.snapshots.load("AindVrForaging", fresh=True)
     assert app.notifier.sent == []
     # Those facts are in the next daily report instead.
     report_at = datetime.datetime.now(UTC).replace(hour=8, minute=0, second=0, microsecond=0)
-    assert app.service.reporter.tick(report_at) == ["vr-foraging"]
+    assert app.service.reporter.tick(report_at) == ["AindVrForaging"]
     [message] = app.notifier.sent
     assert message.id_groups["Flagged (repeated runner errors)"] == ["s2"]
     assert any("0.1.0 (not read by this runner)" in line for line in message.lines)
@@ -452,43 +452,43 @@ def test_no_other_notifications(tmp_path):
 def test_send_test_does_not_mark_sent(tmp_path):
     notifier = FakeNotifier()
     rig = Rig(tmp_path, notifier)
-    assert rig.reporter.send_test("vr-foraging", at(20, 8, 30)).sent is True
+    assert rig.reporter.send_test("AindVrForaging", at(20, 8, 30)).sent is True
     [test] = notifier.sent
     assert test.title.startswith("Test: VR Foraging: daily QC report") and "A test of the daily report" in test.lines[0]
-    assert rig.store.report("vr-foraging", datetime.date(2026, 12, 20)) is None
+    assert rig.store.report("AindVrForaging", datetime.date(2026, 12, 20)) is None
     rig.tick(at(20, 8, 31))
     assert len(notifier.sent) == 2 and not notifier.sent[1].title.startswith("Test")
-    assert rig.store.report("vr-foraging", datetime.date(2026, 12, 20)).sent_at == at(20, 8, 31)
+    assert rig.store.report("AindVrForaging", datetime.date(2026, 12, 20)).sent_at == at(20, 8, 31)
 
 
 def test_pause_blocks_runs_not_report(tmp_path):
     app = App(tmp_path, scheduler=False)
     service = app.service
-    service.store.set_notifications("vr-foraging", True, at=at(1, 0, tz=UTC))
+    service.store.set_notifications("AindVrForaging", True, at=at(1, 0, tz=UTC))
     # A session failed QC just before the report: it is sent.
     app.data["cache"] = [*app.data["cache"], cached("s-fresh-fail", created=at(20, 7, tz=UTC), failed=1)]
-    service.snapshots.load("vr-foraging", fresh=True)
+    service.snapshots.load("AindVrForaging", fresh=True)
     now = [at(20, 1, 59, tz=UTC)]
     service.scheduler.clock = lambda: now[0]
-    assert app.post("/p/vr-foraging/pause").status_code == 303
-    paused_since = service.store.paused("vr-foraging")
+    assert app.post("/p/AindVrForaging/pause").status_code == 303
+    paused_since = service.store.paused("AindVrForaging")
     assert paused_since is not None
     assert service.scheduler.tick(now[0]) == []
     now[0] = at(20, 2, 0, tz=UTC)
     assert service.scheduler.tick(now[0]) == []
-    assert app.popen.calls == [] and service.store.runs("vr-foraging") == []
-    response = app.post("/p/vr-foraging/run")
+    assert app.popen.calls == [] and service.store.runs("AindVrForaging") == []
+    response = app.post("/p/AindVrForaging/run")
     assert response.status_code == 409 and response.json() == {"detail": "Paused"}
     assert app.popen.calls == []
     now[0] = at(20, 8, 0, tz=UTC)
     service.scheduler.tick(now[0])
     [message] = app.notifier.sent
     assert message.lines[0].startswith("Paused since")
-    stored = service.store.report("vr-foraging", datetime.date(2026, 12, 20))
+    stored = service.store.report("AindVrForaging", datetime.date(2026, 12, 20))
     assert stored.sent_at is not None and stored.report["paused_since"] == paused_since.isoformat()
     assert {item["reason"] for item in stored.report["missing"]} == {"paused"}
     # Resumed: the next pass starts again.
-    assert app.post("/p/vr-foraging/resume").status_code == 303
+    assert app.post("/p/AindVrForaging/resume").status_code == 303
     now[0] = at(21, 2, 0, tz=UTC)
     [run] = service.scheduler.tick(now[0])
     service.manager.wait(run.id, 10)
@@ -514,10 +514,10 @@ def test_webhook_never_in_report_or_logs(tmp_path, monkeypatch, caplog):
     rig = Rig(tmp_path, LeakyTeams(HOOK_ENV))
     with caplog.at_level(logging.DEBUG):
         assert rig.reporter.tick(at(20, 8)) == []
-    stored = rig.store.report("vr-foraging", datetime.date(2026, 12, 20))
+    stored = rig.store.report("AindVrForaging", datetime.date(2026, 12, 20))
     assert stored.sent_at is None and stored.attempts == 1
     assert stored.error == "POST <webhook URL> failed: connection reset"
-    assert rig.events.last("vr-foraging")["error"] == stored.error
+    assert rig.events.last("AindVrForaging")["error"] == stored.error
     for text in (caplog.text, _state_text(tmp_path), json.dumps(stored.report)):
         assert "SECRET-SIG-123" not in text and "hooks.example" not in text
     assert "<webhook URL>" in caplog.text
@@ -531,7 +531,7 @@ def test_any_channel_error_is_kept_as_its_type_only(tmp_path, caplog):
     rig = Rig(tmp_path, Broken())
     with caplog.at_level(logging.DEBUG):
         rig.reporter.tick(at(20, 8))
-    assert rig.store.report("vr-foraging", datetime.date(2026, 12, 20)).error == "Could not send (RuntimeError)."
+    assert rig.store.report("AindVrForaging", datetime.date(2026, 12, 20)).error == "Could not send (RuntimeError)."
     assert "SECRET-SIG-123" not in caplog.text and "SECRET-SIG-123" not in _state_text(tmp_path)
 
 
@@ -551,7 +551,7 @@ def test_a_failed_send_is_retried_once_an_hour_later(tmp_path):
     rig.tick(at(20, 12))
     rig.tick(at(20, 23))
     assert len(attempts) == 2
-    stored = rig.store.report("vr-foraging", datetime.date(2026, 12, 20))
+    stored = rig.store.report("AindVrForaging", datetime.date(2026, 12, 20))
     assert stored.attempts == 2 and stored.sent_at is None and stored.error == "Teams answered HTTP 502 Bad Gateway"
     rig.tick(at(21, 8))  # a new day: one more try
     assert len(attempts) == 3
@@ -607,7 +607,7 @@ def test_a_broken_session_sends_once_not_every_day(tmp_path):
     assert len(notifier.sent) == 1
     rig.tick(at(21, 8))  # still flagged a day later: nothing new
     assert len(notifier.sent) == 1
-    assert rig.store.report("vr-foraging", datetime.date(2026, 12, 21)).skipped == NO_NEW_PROBLEMS
+    assert rig.store.report("AindVrForaging", datetime.date(2026, 12, 21)).skipped == NO_NEW_PROBLEMS
     # A session newly flagged on the 22nd sends, and the broken one is still in the card.
     rig.tick(at(22, 8))
     assert len(notifier.sent) == 2
@@ -619,10 +619,10 @@ def test_no_sent_report_within_the_kept_days_falls_back_to_the_last_day(tmp_path
     rig = Rig(tmp_path, notifier)
     old = _previous(at(20, 8), backlog=1)
     long_ago = datetime.date(2026, 9, 1)  # over REPORTS_KEPT (90 days) before the 20th: pruned at the next save
-    rig.store.save_report("vr-foraging", long_ago, json.dumps(old.as_json()), at(1, 8))
+    rig.store.save_report("AindVrForaging", long_ago, json.dumps(old.as_json()), at(1, 8))
     rig.tick(at(20, 8))
-    stored = rig.store.report("vr-foraging", datetime.date(2026, 12, 20)).report
-    assert rig.store.report("vr-foraging", long_ago) is None
+    stored = rig.store.report("AindVrForaging", datetime.date(2026, 12, 20)).report
+    assert rig.store.report("AindVrForaging", long_ago) is None
     assert stored["since"] == at(19, 8).isoformat() and stored["backlog_change"] is None
 
 
@@ -631,15 +631,15 @@ def test_notifications_are_off_by_default_and_the_day_is_still_evaluated(tmp_pat
     rig = Rig(tmp_path, notifier, notifications=False)
     rig.tick(at(20, 8))
     assert notifier.sent == []
-    stored = rig.store.report("vr-foraging", datetime.date(2026, 12, 20))
+    stored = rig.store.report("AindVrForaging", datetime.date(2026, 12, 20))
     assert stored.skipped == NOTIFICATIONS_OFF and stored.report["failed_ids"] == ["s-fail-20"]
     assert stored.sent_at is None and stored.attempts == 0
     # A restart evaluates nothing again.
     again = Rig(tmp_path, notifier, notifications=False)
     again.tick(at(20, 9))
-    assert notifier.sent == [] and again.store.report("vr-foraging", datetime.date(2026, 12, 20)) == stored
+    assert notifier.sent == [] and again.store.report("AindVrForaging", datetime.date(2026, 12, 20)) == stored
     # A test is still sent.
-    assert rig.reporter.send_test("vr-foraging", at(20, 9)).sent is True
+    assert rig.reporter.send_test("AindVrForaging", at(20, 9)).sent is True
 
 
 def test_turned_on_the_next_report_has_only_the_problems_since(tmp_path):
@@ -652,11 +652,11 @@ def test_turned_on_the_next_report_has_only_the_problems_since(tmp_path):
     rig = Rig(tmp_path, notifier, make=make, notifications=False)
     rig.tick(at(19, 8))  # off: evaluated, not sent
     assert notifier.sent == []
-    rig.store.set_notifications("vr-foraging", True, at=at(19, 23))
+    rig.store.set_notifications("AindVrForaging", True, at=at(19, 23))
     rig.tick(at(20, 8))
     [message] = notifier.sent
     assert message.id_groups["Failed checks or errors"] == ["s-after"]
-    stored = rig.store.report("vr-foraging", datetime.date(2026, 12, 20)).report
+    stored = rig.store.report("AindVrForaging", datetime.date(2026, 12, 20)).report
     assert stored["since"] == at(19, 23).isoformat()
 
 
@@ -665,8 +665,8 @@ def test_turned_off_nothing_is_sent_and_the_day_is_evaluated(tmp_path):
     rig = Rig(tmp_path, notifier)
     rig.tick(at(20, 8))
     assert len(notifier.sent) == 1
-    rig.store.set_notifications("vr-foraging", False)
+    rig.store.set_notifications("AindVrForaging", False)
     rig.tick(at(21, 8))
     assert len(notifier.sent) == 1
-    stored = rig.store.report("vr-foraging", datetime.date(2026, 12, 21))
+    stored = rig.store.report("AindVrForaging", datetime.date(2026, 12, 21))
     assert stored.skipped == NOTIFICATIONS_OFF and stored.report["failed_ids"] == ["s-fail-21"]

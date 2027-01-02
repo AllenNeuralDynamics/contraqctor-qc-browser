@@ -49,8 +49,8 @@ REAL_COUNTS = {
 
 def test_the_example_registry_has_vr_foraging_with_the_brief_rules():
     platforms = load_platforms(EXAMPLE_REGISTRY)
-    assert list(platforms) == ["vr-foraging"]
-    vrf = platforms["vr-foraging"]
+    assert list(platforms) == ["AindVrForaging"]
+    vrf = platforms["AindVrForaging"]
     assert vrf.name == "VR Foraging"
     assert vrf.pipeline == "vr_foraging"
     assert vrf.version_column is None
@@ -101,20 +101,20 @@ def test_the_example_registry_has_vr_foraging_with_the_brief_rules():
     ],
 )
 def test_version_rules_match_the_release_part(version, label, supported):
-    vrf = load_platforms(EXAMPLE_REGISTRY)["vr-foraging"]
+    vrf = load_platforms(EXAMPLE_REGISTRY)["AindVrForaging"]
     assert vrf.label(version) == label
     assert vrf.is_supported(version) is supported
 
 
 def test_unknown_versions_are_supported_only_with_version_inference():
-    vrf = load_platforms(EXAMPLE_REGISTRY)["vr-foraging"]
+    vrf = load_platforms(EXAMPLE_REGISTRY)["AindVrForaging"]
     inferring = dataclasses.replace(vrf, version_inference="fake_pipelines:infers_1_3_6")
     assert not vrf.is_supported(None) and inferring.is_supported(None)
     assert not inferring.is_supported("c4a1" + "0" * 36)
 
 
 def test_the_rules_leave_out_every_real_session_before_1_0():
-    vrf = load_platforms(EXAMPLE_REGISTRY)["vr-foraging"]
+    vrf = load_platforms(EXAMPLE_REGISTRY)["AindVrForaging"]
     unsupported = sum(count for version, count in REAL_COUNTS.items() if not vrf.is_supported(version))
     assert unsupported == 6055
     by_minor: dict[str, int] = {}
@@ -198,7 +198,7 @@ def test_a_registry_query_filter_is_a_mapping_or_json_and_old_keys_are_refused(t
 
 def test_platform_for_prefers_the_session_table():
     platforms = load_platforms(EXAMPLE_REGISTRY)
-    vrf = platforms["vr-foraging"]
+    vrf = platforms["AindVrForaging"]
     assert platform_for(platforms, "vr_foraging") is vrf
     assert platform_for(platforms, "vr_foraging", "elsewhere.parquet") is vrf
     assert platform_for(platforms, "other") is None
@@ -209,9 +209,9 @@ def _row(session_id: str, version: str | None) -> SessionRow:
 
 
 def test_filter_supported_splits_rows():
-    vrf = load_platforms(EXAMPLE_REGISTRY)["vr-foraging"]
+    vrf = load_platforms(EXAMPLE_REGISTRY)["AindVrForaging"]
     kept, left_out = filter_supported(vrf, [_row("a", "1.3.2"), _row("b", "0.5.2"), _row("c", None)])
-    # c has no version and vr-foraging infers none: left out too.
+    # c has no version and AindVrForaging infers none: left out too.
     assert [row.session_id for row in kept] == ["a"]
     assert [row.session_id for row in left_out] == ["b", "c"]
 
@@ -329,6 +329,23 @@ def test_config_path_prefers_the_argument_over_the_variable(monkeypatch, tmp_pat
 
     assert config_path(tmp_path / "arg.yaml") == tmp_path / "arg.yaml"
     assert config_path() == tmp_path / "env.yaml"
+
+
+def test_explicit_platform_uses_installed_defaults_and_accepts_yaml_override(monkeypatch):
+    monkeypatch.delenv("QC_RUNNER_PLATFORMS_FILE")
+
+    defaults = load_platforms(platform_id="AindVrForaging")["AindVrForaging"]
+    example = load_platforms(EXAMPLE_REGISTRY, platform_id="AindVrForaging")["AindVrForaging"]
+
+    assert defaults.query_filter == example.query_filter
+    assert defaults.rules == example.rules
+    assert defaults.output == "/tmp/vr-foraging-qc"
+
+    with pytest.raises(ConfigError, match="No installed defaults"):
+        load_platforms(platform_id="vr-foraging")
+
+    monkeypatch.setenv("QC_RUNNER_PLATFORMS_FILE", str(EXAMPLE_REGISTRY))
+    assert load_platforms(platform_id="AindVrForaging")["AindVrForaging"] == example
 
 
 def test_the_cli_without_a_registry_exits_cleanly(capsys, monkeypatch):

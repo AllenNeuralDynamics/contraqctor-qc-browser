@@ -8,12 +8,12 @@ from urllib.parse import urlsplit
 
 from prefect import flow, get_run_logger
 
-PlatformId = Literal["vr-foraging", "dynamic-foraging", "fip"]
+TaskLogicName = Literal["AindVrForaging", "AindDynamicForaging", "AindPhysioFip"]
 
 
 @flow(name="platform-qc")
 def run_platform(
-    platform: PlatformId,
+    platform: TaskLogicName,
     image: str,
     raw_data_mount: str,
     output: str,
@@ -30,14 +30,18 @@ def run_platform(
         raise ValueError("output must be a dedicated S3 prefix")
     if limit is not None and limit < 1:
         raise ValueError("limit must be positive")
-    default_registry = (
-        Path(__file__).resolve().parent.parent / "examples" / "platforms.vr-foraging.yaml"
-        if platform == "vr-foraging"
-        else Path(__file__).resolve().parent.parent / "pipelines" / platform / "platforms.yaml"
-    )
-    registry = Path(platforms_file).resolve() if platforms_file else default_registry
-    if not registry.is_file():
-        raise ValueError("platforms_file must be a readable registry on the worker")
+    mounts = ["--mount", f"type=bind,source={mount},target=/mnt/aind-open-data,readonly"]
+    runner_args = ["run", "--platform", platform, "--output", output]
+    if platforms_file:
+        registry = Path(platforms_file).resolve()
+        if not registry.is_file():
+            raise ValueError("platforms_file must be a readable registry on the worker")
+        mounts.extend(["--mount", f"type=bind,source={registry},target=/qc-platforms.yaml,readonly"])
+        runner_args.extend(["--platforms", "/qc-platforms.yaml"])
+    if dry_run:
+        runner_args.append("--dry-run")
+    if limit is not None:
+        runner_args.extend(["--limit", str(limit)])
 
     logger = get_run_logger()
     with TemporaryDirectory(prefix="prefect-qc-") as temporary:
@@ -51,10 +55,7 @@ def run_platform(
             "10001",
             "--cidfile",
             str(container_id),
-            "--mount",
-            f"type=bind,source={mount},target=/mnt/aind-open-data,readonly",
-            "--mount",
-            f"type=bind,source={registry},target=/qc-platforms.yaml,readonly",
+            *mounts,
             "--env",
             "AWS_ACCESS_KEY_ID",
             "--env",
@@ -67,18 +68,8 @@ def run_platform(
             "qc-runner",
             "--",
             image,
-            "run",
-            "--platforms",
-            "/qc-platforms.yaml",
-            "--platform",
-            platform,
-            "--output",
-            output,
+            *runner_args,
         ]
-        if dry_run:
-            command.append("--dry-run")
-        if limit is not None:
-            command.extend(["--limit", str(limit)])
 
         with subprocess.Popen(
             command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace"

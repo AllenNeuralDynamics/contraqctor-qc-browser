@@ -17,7 +17,7 @@ docker run --rm -v /absolute/path/to/aind-open-data:/mnt/aind-open-data:ro qc-fi
 ```
 
 The default command previews up to one session. For a publishing pass, append
-`qc-runner run --platform fip --limit 1 --output <dedicated-results-root>`. Use a writable mounted directory or
+`qc-runner run --platform AindPhysioFip --limit 1 --output <dedicated-results-root>`. Use a writable mounted directory or
 an S3 results root with credentials. Open the published root in the static viewer with `?root=<results-URL>`.
 The FIP and VR Foraging outputs use separate roots even when they refer to the same raw session.
 

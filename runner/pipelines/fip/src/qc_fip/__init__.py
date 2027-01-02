@@ -12,8 +12,25 @@ from aind_physiology_fip.data_qc import DataQcCli
 from contraqctor.qc.results import RESULTS_FILE, RESULTS_FOLDER, read_results
 
 from qc_runner.pipelines import IMPORTED_RESULTS, InputNotReady
+from qc_runner.platforms import Platform
 
 logger = logging.getLogger(__name__)
+
+
+def platform() -> Platform:
+    code = "aind-physiology-fip"
+    return Platform(
+        id="AindPhysioFip",
+        name="FIP",
+        pipeline="fip",
+        query="qc_runner.discover:query_metadata_db",
+        query_filter={"data_description.data_level": "raw", "acquisition.data_streams.code.name": code},
+        version_code_name=code,
+        version_inference="qc_fip:infer_version",
+        contract="aind_physiology_fip.data_contract:FipDataset",
+        mounts={"s3://aind-open-data/": "/mnt/aind-open-data"},
+        output="/tmp/fip-qc",
+    )
 
 
 def _event_time(path: Path) -> str:
