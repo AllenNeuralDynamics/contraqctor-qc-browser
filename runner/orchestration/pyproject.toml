@@ -6,4 +6,9 @@ dependencies = [
     # Prefect's local server still uses the deprecated min_items argument.
     "fastapi==0.139.0",
     "prefect==3.8.8",
+    # Its scheduler fails on SQLAlchemy 2.1, so deployments with a schedule would never run.
+    "sqlalchemy<2.1",
 ]
+
+[dependency-groups]
+dev = ["pytest"]

@@ -2,13 +2,15 @@
 
 import json
 import os
+import re
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Literal
-from urllib.parse import urlsplit
+from typing import Any, Literal
+from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
 
 from prefect import flow, get_run_logger
@@ -20,16 +22,128 @@ from prefect.runtime import flow_run
 TaskLogicName = Literal["AindVrForaging", "AindDynamicForaging", "AindPhysioFip"]
 AWS_PROFILE_ENV = ("AWS_PROFILE", "AWS_CONFIG_FILE", "AWS_DEFAULT_REGION")
 TEAMS_WEBHOOK = "QC_RUNNER_TEAMS_WEBHOOK"
+# What qc-runner prints about a session: `started ID`, `ID passed ...`, `unsupported: ID ...`, and in a dry run a
+# tab-separated listing.
+STARTED = re.compile(r"qc_runner\.cli: started (?P<id>\S+)$")
+FINISHED = re.compile(r"qc_runner\.cli: (?P<id>\S+) (?P<status>passed|failed|warning|error|runner-error)\b")
+UNSUPPORTED = re.compile(r"qc_runner\.cli: (?P<status>unsupported): (?P<id>\S+) ")
+LISTED = re.compile(r"^(?P<id>\S+)\t[^\t]*\t[^\t]*\t[^\t]+$")
+TAGGED_SESSIONS = 5
+
+
+def run_mode(parameters: dict[str, Any]) -> str:
+    if parameters.get("dry_run", True):
+        return "preview"
+    return "retry" if parameters.get("retry_session_ids") else "ingest"
 
 
 def pipeline_run_name() -> str:
+    """The name until the sessions are known (see SessionLog)."""
     parameters = flow_run.parameters
-    if parameters.get("dry_run", True):
-        mode = "preview"
-    else:
-        mode = "retry" if parameters.get("retry_session_ids") else "ingest"
     scheduled = flow_run.scheduled_start_time.astimezone(UTC)
-    return f"{parameters['platform']} · {mode} · {scheduled:%Y-%m-%d %H:%M:%SZ}"
+    return f"{parameters['platform']} · {run_mode(parameters)} · {scheduled:%Y-%m-%d %H:%M:%SZ}"
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def session_metadata(folder: Path) -> dict[str, str]:
+    """Labels from a session's aind-data-schema files: acquisition.json (2.x) or session.json (1.x)."""
+    data = _read_json(folder / "acquisition.json") or _read_json(folder / "session.json")
+    people = data.get("experimenters") or data.get("experimenter_full_name") or []
+    people = [person.get("name") if isinstance(person, dict) else person for person in people]
+    start = data.get("acquisition_start_time") or data.get("session_start_time")
+    end = data.get("acquisition_end_time") or data.get("session_end_time")
+    found = {
+        "Subject": data.get("subject_id"),
+        "Rig": data.get("instrument_id") or data.get("rig_id"),
+        "Type": data.get("acquisition_type") or data.get("session_type"),
+        "Start": start,
+        "Experimenters": ", ".join(str(person) for person in people if person),
+        "Project": _read_json(folder / "data_description.json").get("project_name"),
+    }
+    try:
+        began = datetime.fromisoformat(start)
+        found["Start"] = f"{began:%Y-%m-%d %H:%M}"
+        found["Minutes"] = str(round((datetime.fromisoformat(end) - began).total_seconds() / 60))
+    except (TypeError, ValueError):
+        pass
+    return {key: str(value) for key, value in found.items() if value}
+
+
+class SessionLog:
+    """Follows a pass through the runner's output, and shows its sessions on the flow run: in its name, in its tags
+    (subject and rig), and in an artifact with their metadata. It only describes the run, so it never fails it."""
+
+    def __init__(self, platform: str, mode: str, raw_data: Path, output: str):
+        self.title = f"{platform} · {mode}"
+        self.key = f"qc-sessions-{platform.lower()}" + ("-preview" if mode == "preview" else "")
+        self.raw_data = raw_data
+        self.output = output
+        self.status: dict[str, str] = {}
+
+    def __call__(self, line: str) -> None:
+        if match := STARTED.search(line):
+            self.status[match["id"]] = "running"
+            self.rename()
+        elif match := FINISHED.search(line) or UNSUPPORTED.search(line):
+            if match["id"] in self.status:
+                self.status[match["id"]] = match["status"]
+        elif match := LISTED.match(line):
+            self.status[match["id"]] = "pending"
+
+    def name(self) -> str:
+        sessions = list(self.status)
+        if not sessions:
+            return f"{self.title} · no sessions"
+        return f"{self.title} · {sessions[0]}" + (f" +{len(sessions) - 1}" if len(sessions) > 1 else "")
+
+    def rename(self, tags: set[str] | None = None) -> None:
+        try:
+            with get_client(sync_client=True) as client:
+                if tags:
+                    client.update_flow_run(flow_run.id, name=self.name(), tags=sorted({*flow_run.tags, *tags}))
+                else:
+                    client.update_flow_run(flow_run.id, name=self.name())
+        except Exception:
+            get_run_logger().warning("Could not name the run after its sessions.", exc_info=True)
+
+    def table(self, metadata: dict[str, dict[str, str]]) -> str:
+        columns = ["Subject", "Rig", "Type", "Start", "Minutes", "Experimenters", "Project"]
+        columns = [column for column in columns if any(column in found for found in metadata.values())]
+        rows = [["Session", "QC", *columns], ["---"] * (len(columns) + 2)]
+        for session, status in self.status.items():
+            cells = [metadata[session].get(column, "").replace("|", "/") for column in columns]
+            rows.append([self.link(session), status, *cells])
+        return "\n".join("| " + " | ".join(row) + " |" for row in rows)
+
+    def link(self, session: str) -> str:
+        viewer, root = os.environ.get("QC_RUNNER_VIEWER_URL"), urlsplit(self.output)
+        if not viewer or self.status[session] not in ("passed", "failed", "warning", "error"):
+            return session
+        data = f"https://{root.netloc}.s3.amazonaws.com/{root.path.strip('/')}/"
+        return f"[{session}]({viewer}?root={quote(data, safe='')}&session={quote(session, safe='')})"
+
+    def publish(self) -> None:
+        try:
+            if not self.status:
+                return self.rename()
+            metadata = {session: session_metadata(self.raw_data / session) for session in self.status}
+            tags = {
+                f"{key.lower()}:{found[key]}"
+                for found in metadata.values()
+                for key in ("Subject", "Rig")
+                if key in found and len(metadata) <= TAGGED_SESSIONS
+            }
+            self.rename(tags)
+            create_markdown_artifact(markdown=self.table(metadata), key=self.key, description=self.name())
+        except Exception:
+            get_run_logger().warning("Could not publish the run's sessions.", exc_info=True)
 
 
 @flow(name="platform-qc", flow_run_name=pipeline_run_name)
@@ -65,7 +179,11 @@ def run_platform(
     elif limit is not None:
         runner_args.extend(["--limit", str(limit)])
 
-    run_image(image, "qc-runner", runner_args, mounts=mounts)
+    sessions = SessionLog(platform, run_mode(flow_run.parameters), Path(raw_data_mount), output)
+    try:
+        run_image(image, "qc-runner", runner_args, mounts=mounts, on_line=sessions)
+    finally:
+        sessions.publish()
 
 
 vr_foraging = run_platform.with_options(name="AindVrForaging")
@@ -105,6 +223,7 @@ def run_image(
     mounts: list[str],
     user: str = "10001",
     environment: tuple[str, ...] = AWS_PROFILE_ENV,
+    on_line: Callable[[str], None] | None = None,
 ) -> None:
     logger = get_run_logger()
     resources = []
@@ -139,6 +258,8 @@ def run_image(
                 assert process.stdout is not None
                 for line in process.stdout:
                     logger.info("%s", line.rstrip())
+                    if on_line is not None:
+                        on_line(line.rstrip())
                 if process.wait():
                     raise subprocess.CalledProcessError(process.returncode, command)
             finally:
