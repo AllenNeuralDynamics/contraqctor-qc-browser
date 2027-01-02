@@ -46,29 +46,21 @@ def run(tmp_path, monkeypatch):
     return call
 
 
-def session(folder, name, file, data, project="Photometry | pilot"):
-    (folder / name).mkdir()
-    (folder / name / file).write_text(json.dumps(data))
-    (folder / name / "data_description.json").write_text(json.dumps({"project_name": project}))
+def session(folder, name, logs="behavior/Logs", kind="output", **model):
+    (folder / name / logs).mkdir(parents=True, exist_ok=True)
+    (folder / name / logs / f"session_{kind}.json").write_text(json.dumps(model))
+    (folder / name / logs / f"rig_{kind}.json").write_text(json.dumps({"rig_name": "FRG.2-D"}))
 
 
 def test_a_run_shows_its_session_and_metadata(run, tmp_path):
-    acquisition = {
-        "subject_id": "876404",
-        "instrument_id": "FRG.2-D",
-        "acquisition_type": "AindDynamicForaging",
-        "acquisition_start_time": "2026-12-18T20:26:49.938998Z",
-        "acquisition_end_time": "2026-12-18T21:58:22Z",
-        "experimenters": ["ada.l"],
-    }
-    session(tmp_path, DONE, "acquisition.json", acquisition)
+    people = ["ada.l", "grace|h"]
+    session(tmp_path, DONE, subject="876404", date="2026-12-18T20:26:49.938998Z", experimenter=people)
     lines = [f"{LOG}started {DONE}", f"{LOG}{DONE} warning passed=38 failed=0 warning=2"]
     flow_run, (table,) = run(lines, dry_run=False)
     assert flow_run.name == f"AindPhysioFip · ingest · {DONE}"
     assert {"subject:876404", "rig:FRG.2-D"} <= set(flow_run.tags)
     link = f"[{DONE}](https://viewer/?root=https%3A%2F%2Fbucket.s3.amazonaws.com%2Fqc%2Ffip%2F&session={DONE})"
-    expected = f"| {link} | warning | 876404 | FRG.2-D | AindDynamicForaging | 2026-12-18 20:26 | 92 | ada.l | "
-    assert expected + "Photometry / pilot |" in table
+    assert f"| {link} | warning | 876404 | FRG.2-D | 2026-12-18 20:26 | ada.l, grace/h |" in table
 
 
 def test_a_failed_run_still_shows_its_sessions(run):
@@ -93,14 +85,14 @@ def test_a_preview_lists_sessions_and_an_empty_pass_says_so(run):
     assert artifacts == []
 
 
-def test_metadata_of_older_and_unreadable_sessions(tmp_path):
-    old = {"subject_id": "1", "rig_id": "4A", "session_type": "VR", "experimenter_full_name": ["Ada L"]}
-    session(tmp_path, "old", "session.json", old)
-    assert flow.session_metadata(tmp_path / "old") == {
-        "Subject": "1",
-        "Rig": "4A",
-        "Type": "VR",
-        "Experimenters": "Ada L",
-        "Project": "Photometry | pilot",
-    }
-    assert flow.session_metadata(tmp_path / "missing") == {}
+def test_metadata_prefers_the_output_models_and_falls_back(tmp_path):
+    session(tmp_path, "both", kind="input", subject="input")
+    session(tmp_path, "both", kind="output", subject="output")
+    session(tmp_path, "input", kind="input", subject="1", experimenter=None)
+    session(tmp_path, "fip", logs="fib/fip_2026-12-18T123222/Logs", subject="2")
+    (tmp_path / "broken/behavior/Logs").mkdir(parents=True)
+    (tmp_path / "broken/behavior/Logs/session_input.json").write_text("{")
+    assert flow.session_metadata(tmp_path / "both")["Subject"] == "output"
+    assert flow.session_metadata(tmp_path / "input") == {"Subject": "1", "Rig": "FRG.2-D"}
+    assert flow.session_metadata(tmp_path / "fip")["Subject"] == "2"
+    assert flow.session_metadata(tmp_path / "broken") == flow.session_metadata(tmp_path / "missing") == {}

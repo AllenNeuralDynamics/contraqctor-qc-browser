@@ -48,8 +48,8 @@ Set publishing parameters before enabling the disabled 15-minute `AindVrForaging
 - **Flows** lists the three canonical pipelines and `qc-teams-report`. Use each pipeline's deployment to preview, run, or retry sessions.
 - **Runs** are named after the session they process, such as `AindPhysioFip · ingest · 876404_2026-12-18_20-26-49`
   (`+2` when there are two more, `no sessions` when nothing was pending), and tagged with its subject and rig. Each
-  run's **Artifacts** tab has a table of its sessions: QC outcome, viewer link, and metadata from `acquisition.json`
-  (or `session.json`) and `data_description.json`.
+  run's **Artifacts** tab has a table of its sessions: QC outcome, viewer link, subject, rig, date and experimenters,
+  from the session and rig files that the data contracts read.
 - **Deployments** can be filtered by `ingestion` or `reporting`.
 - **Artifacts** shows the most recent `qc-status` table with viewer links and counts for each pipeline. The Teams
   report flow refreshes it whenever it collects a digest, including days with no new problems. Run that deployment

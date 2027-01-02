@@ -53,27 +53,22 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 
 def session_metadata(folder: Path) -> dict[str, str]:
-    """Labels from a session's aind-data-schema files: acquisition.json (2.x) or session.json (1.x)."""
-    data = _read_json(folder / "acquisition.json") or _read_json(folder / "session.json")
-    people = data.get("experimenters") or data.get("experimenter_full_name") or []
-    people = [person.get("name") if isinstance(person, dict) else person for person in people]
-    start = data.get("acquisition_start_time") or data.get("session_start_time")
-    end = data.get("acquisition_end_time") or data.get("session_end_time")
-    found = {
-        "Subject": data.get("subject_id"),
-        "Rig": data.get("instrument_id") or data.get("rig_id"),
-        "Type": data.get("acquisition_type") or data.get("session_type"),
-        "Start": start,
-        "Experimenters": ", ".join(str(person) for person in people if person),
-        "Project": _read_json(folder / "data_description.json").get("project_name"),
-    }
-    try:
-        began = datetime.fromisoformat(start)
-        found["Start"] = f"{began:%Y-%m-%d %H:%M}"
-        found["Minutes"] = str(round((datetime.fromisoformat(end) - began).total_seconds() / 60))
-    except (TypeError, ValueError):
-        pass
-    return {key: str(value) for key, value in found.items() if value}
+    """Subject, rig, date and experimenters from the session and rig models that the data contracts load: the
+    ``*_output.json`` files of the acquisition's Logs folder, else ``*_input.json``."""
+    for logs in (folder / "behavior" / "Logs", *sorted(folder.glob("fib/fip_*/Logs"))):
+        session, rig = (
+            _read_json(logs / f"{model}_output.json") or _read_json(logs / f"{model}_input.json")
+            for model in ("session", "rig")
+        )
+        if session:
+            found = {
+                "Subject": session.get("subject"),
+                "Rig": rig.get("rig_name"),
+                "Date": str(session.get("date") or "")[:16].replace("T", " "),
+                "Experimenters": ", ".join(str(person) for person in session.get("experimenter") or []),
+            }
+            return {key: str(value) for key, value in found.items() if value}
+    return {}
 
 
 class SessionLog:
@@ -114,7 +109,7 @@ class SessionLog:
             get_run_logger().warning("Could not name the run after its sessions.", exc_info=True)
 
     def table(self, metadata: dict[str, dict[str, str]]) -> str:
-        columns = ["Subject", "Rig", "Type", "Start", "Minutes", "Experimenters", "Project"]
+        columns = ["Subject", "Rig", "Date", "Experimenters"]
         columns = [column for column in columns if any(column in found for found in metadata.values())]
         rows = [["Session", "QC", *columns], ["---"] * (len(columns) + 2)]
         for session, status in self.status.items():
