@@ -1,6 +1,6 @@
 # Prefect orchestration
 
-One Prefect flow launches the VR Foraging, Dynamic Foraging, and FIP images as separate batch deployments. Prefect
+Each pipeline has its own named Prefect flow and batch deployment, backed by a shared implementation. Prefect
 tracks scheduling, run state, and logs. Each image contains its own pipeline environment and publishes the same QC
 format. Pipeline defaults come from the code installed in each image. The static browser reads the published result
 roots.
@@ -42,6 +42,14 @@ The dry-run option previews the selection before a write.
 
 Preview against the intended output prefix to confirm the deployment selects the expected sessions.
 Set publishing parameters before enabling the disabled 15-minute `AindVrForaging` schedule.
+
+## QC in the Prefect UI
+
+- **Flows** lists the three canonical pipelines and `qc-teams-report`. Use each pipeline's deployment to preview, run, or retry sessions.
+- **Deployments** can be filtered by `ingestion` or `reporting`.
+- **Artifacts** shows the most recent `qc-status` table with viewer links and counts for each pipeline. The Teams
+  report flow refreshes it whenever it collects a digest, including days with no new problems. Run that deployment
+  in preview mode to populate `qc-status-preview`.
 
 ## Daily Teams digest
 
