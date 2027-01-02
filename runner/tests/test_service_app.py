@@ -89,7 +89,7 @@ def test_the_overview_renders(app):
     assert page.status_code == 200
     html = page.text
     # The header: the wordmark, the platform, the four pages (Overview active) and the viewer.
-    assert 'qc<span class="slash">/</span>runner<small>VR Foraging</small>' in html
+    assert 'qc<span class="slash">/</span>runner<small>AindVrForaging</small>' in html
     for href, label in (("", "Overview"), ("/backlog", "Queue"), ("/runs", "Runs"), ("/settings", "Settings")):
         assert f'<a href="/p/AindVrForaging{href}"' in html and f">{label}</a>" in html
     assert '<a href="/p/AindVrForaging" class="active" aria-current="page">Overview</a>' in html
@@ -245,7 +245,7 @@ def test_the_old_notification_routes_are_gone_and_a_test_report_is_sent_while_of
     assert app.service.store.notifications_since("AindVrForaging") is None  # off by default
     assert app.post("/p/AindVrForaging/report/test").headers["location"] == "/p/AindVrForaging?note=test-sent"
     [message] = app.notifier.sent
-    assert message.title.startswith("Test: VR Foraging: daily QC report")
+    assert message.title.startswith("Test: AindVrForaging: daily QC report")
     assert "Test message sent." in app.client.get("/p/AindVrForaging?note=test-sent").text
     settings = app.client.get("/p/AindVrForaging/settings").text
     assert '<span class="">connected</span>' in settings
@@ -469,7 +469,7 @@ def test_unknown_platform_is_404(app):
 def test_api_shapes(app):
     _, run = app.run_and_wait()
     assert app.client.get("/api/platforms").json() == {
-        "platforms": [{"id": "AindVrForaging", "name": "VR Foraging", "url": "/p/AindVrForaging"}]
+        "platforms": [{"id": "AindVrForaging", "name": "AindVrForaging", "url": "/p/AindVrForaging"}]
     }
 
     status = app.client.get("/api/p/AindVrForaging/status").json()
@@ -477,7 +477,7 @@ def test_api_shapes(app):
         "platform", "state", "state_tone", "pace", "verdict", "coverage", "missing_after_24h", "running", "last_run",
         "next_run", "last_checked", "backlog", "retry_ids", "stats", "pins", "paused_since",
     }  # fmt: skip
-    assert status["platform"] == {"id": "AindVrForaging", "name": "VR Foraging"}
+    assert status["platform"] == {"id": "AindVrForaging", "name": "AindVrForaging"}
     assert status["state"] == "Catching up" and status["missing_after_24h"] == 3
     assert status["coverage"] == {"sessions": 6, "readable": 5, "done": 2, "unreadable": 1}
     assert status["verdict"] == "3 sessions waiting. The last run finished with 1 runner error."

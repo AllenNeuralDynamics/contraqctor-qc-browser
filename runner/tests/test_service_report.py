@@ -194,7 +194,7 @@ def test_report_content(tmp_path):
     assert DailyReport.from_json(json.loads(json.dumps(report.as_json()))) == report
 
     message = report_message(report, "https://host/qc-runner/p/AindVrForaging", "https://viewer.example/qc/?x=1")
-    assert message.title == "VR Foraging: daily QC report, Sun 20 Dec 2026"
+    assert message.title == "AindVrForaging: daily QC report, Sun 20 Dec 2026"
     assert message.tone == "attention"
     assert message.facts["QC'd"] == "4" and message.facts["Failed on rig-a"] == "2"
     assert message.facts["Backlog"] == "5 (+2 since the last report)"
@@ -266,7 +266,7 @@ def test_report_sent_once_after_restart(tmp_path):
     assert first.tick(at(20, 7, 59)) == [] and notifier.sent == []
     first.tick(at(20, 8))
     [message] = notifier.sent
-    assert message.title.startswith("VR Foraging: daily QC report")
+    assert message.title.startswith("AindVrForaging: daily QC report")
     first.tick(at(20, 8, 1))
     restarted = Rig(tmp_path, notifier)
     restarted.tick(at(20, 9))
@@ -454,7 +454,8 @@ def test_send_test_does_not_mark_sent(tmp_path):
     rig = Rig(tmp_path, notifier)
     assert rig.reporter.send_test("AindVrForaging", at(20, 8, 30)).sent is True
     [test] = notifier.sent
-    assert test.title.startswith("Test: VR Foraging: daily QC report") and "A test of the daily report" in test.lines[0]
+    assert test.title.startswith("Test: AindVrForaging: daily QC report")
+    assert "A test of the daily report" in test.lines[0]
     assert rig.store.report("AindVrForaging", datetime.date(2026, 12, 20)) is None
     rig.tick(at(20, 8, 31))
     assert len(notifier.sent) == 2 and not notifier.sent[1].title.startswith("Test")

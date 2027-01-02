@@ -76,14 +76,14 @@ def test_a_test_card_is_posted_as_an_adaptive_card(webhook, tmp_path, caplog):
     card = _content(post)
     assert card["type"] == "AdaptiveCard" and card["version"] == "1.4"
     assert card["$schema"] == "http://adaptivecards.io/schemas/adaptive-card.json"
-    assert card["body"][0]["text"] == "Test message from the VR Foraging QC runner"
+    assert card["body"][0]["text"] == "Test message from the AindVrForaging QC runner"
     assert webhook.url not in caplog.text and "secret" not in caplog.text
 
 
 def test_a_card_with_id_lists_and_links(webhook):
     ids = [f"s{index}" for index in range(60)]
     message = Message(
-        "VR Foraging: daily QC report",
+        "AindVrForaging: daily QC report",
         ["A line."],
         facts={"QC'd": "400", "Runner errors": "60"},
         id_groups={"Runner errors": ids, "Empty": []},
@@ -92,7 +92,7 @@ def test_a_card_with_id_lists_and_links(webhook):
     )
     TeamsNotifier(ENV).send(message)
     card = _content(webhook.posts[0])
-    assert card["body"][0]["text"] == "VR Foraging: daily QC report" and card["body"][0]["color"] == "Attention"
+    assert card["body"][0]["text"] == "AindVrForaging: daily QC report" and card["body"][0]["color"] == "Attention"
     assert card["body"][1]["text"] == "A line."
     facts = {fact["title"]: fact["value"] for fact in card["body"][2]["facts"]}
     assert facts == {"QC'd": "400", "Runner errors": "60"}
