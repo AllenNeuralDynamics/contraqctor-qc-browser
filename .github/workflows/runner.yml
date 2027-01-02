@@ -32,3 +32,6 @@ jobs:
       - run: uv run ruff check
       - run: uv run ruff format --check
       - run: uv run pytest
+      - name: Test the Prefect flows
+        working-directory: runner/orchestration
+        run: uv run --locked pytest
