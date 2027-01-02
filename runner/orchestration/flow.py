@@ -159,8 +159,15 @@ def run_teams_report(
         for pipeline in pipelines:
             report = f"/report-work/{pipeline.platform}.json"
             args = [
-                *module, "collect", *common, "--platform", pipeline.platform, "--output", pipeline.output,
-                "--report-file", report,
+                *module,
+                "collect",
+                *common,
+                "--platform",
+                pipeline.platform,
+                "--output",
+                pipeline.output,
+                "--report-file",
+                report,
             ]
             mounts = [state, scratch, raw]
             if pipeline.platforms_file:
@@ -170,14 +177,21 @@ def run_teams_report(
                 mounts.append(bind(registry, "/qc-platforms.yaml", readonly=True))
                 args.extend(["--platforms", "/qc-platforms.yaml"])
             run_image(
-                pipeline.image, "python", args, mounts=mounts, user=user,
+                pipeline.image,
+                "python",
+                args,
+                mounts=mounts,
+                user=user,
                 environment=(*AWS_ENV, "HOME=/tmp", "QC_RUNNER_VIEWER_URL"),
             )
             reports.append(report)
 
         preview = ["--dry-run"] if dry_run else []
         run_image(
-            pipelines[0].image, "python", [*module, "send", *common, *preview, *reports],
-            mounts=[state, bind(work, "/report-work", readonly=True)], user=user,
+            pipelines[0].image,
+            "python",
+            [*module, "send", *common, *preview, *reports],
+            mounts=[state, bind(work, "/report-work", readonly=True)],
+            user=user,
             environment=("HOME=/tmp",) if dry_run else ("HOME=/tmp", TEAMS_WEBHOOK),
         )
