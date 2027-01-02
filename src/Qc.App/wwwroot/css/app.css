@@ -69,6 +69,13 @@ header.top nav a.active { color: #fff; border-bottom-color: var(--lime); }
 header.top :focus-visible { outline-color: #8fb0f0; }
 .pipeline-picker { display: flex; align-items: center; gap: 8px; }
 .pipeline-picker select { font: inherit; color: var(--ink); background: #fff; border: 1px solid var(--rule); border-radius: var(--radius); padding: 4px 6px; }
+.coverage-page { max-width: 1000px; }
+.coverage-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin: 16px 0; color: var(--muted); font-size: var(--t-small); }
+.coverage-toolbar input { width: min(320px, 100%); }
+.coverage-scroll { overflow-x: auto; }
+.coverage-table { width: 100%; background: #fff; }
+.coverage-table .session-id { font: var(--t-mono)/1.45 var(--mono); white-space: nowrap; }
+.coverage-scroll table.coverage-table :is(th, td) { padding: 10px 14px; white-space: nowrap; }
 .find { display: inline-flex; align-items: center; justify-content: space-between; gap: 24px; min-width: 220px; padding: 4px 10px; background: #1f2a37; border: 1px solid #2c3949; border-radius: var(--radius); color: #8e9aa7; font-size: var(--t-small); }
 .find:hover { border-color: #46566a; color: #b8c2cc; }
 .find kbd { font: 12px var(--sans); color: #6c7886; }

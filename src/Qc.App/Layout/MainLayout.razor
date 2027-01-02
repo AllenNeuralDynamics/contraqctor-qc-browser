@@ -13,6 +13,10 @@
     <nav>
         <NavLink href="@State.Link("")" Match="NavLinkMatch.All">Matrix</NavLink>
         <NavLink href="@State.ViewLink("insights")" Match="NavLinkMatch.Prefix" class="nav-insights">Insights</NavLink>
+        @if (sources.Count > 1)
+        {
+            <NavLink href="@State.Link("coverage")" Match="NavLinkMatch.Prefix">Coverage</NavLink>
+        }
     </nav>
     @if (sources.Count > 0 && (sources.Count > 1 || activeSource is null))
     {

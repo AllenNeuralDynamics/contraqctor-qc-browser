@@ -86,10 +86,7 @@ public static class CacheSql
 
         var sql = new StringBuilder();
         sql.Append("CREATE OR REPLACE VIEW sessions AS ");
-        sql.Append(Empty("sessions")
-            ? EmptyTable("sessions")
-            : $"SELECT * FROM (SELECT * FROM read_parquet([{Parts("sessions")}], union_by_name = true)"
-              + $" UNION ALL BY NAME ({EmptyTable("sessions")})) QUALIFY row_number() OVER (PARTITION BY session_id ORDER BY created DESC, run_id DESC) = 1");
+        sql.Append(LatestSessions(Parts("sessions")));
         sql.Append(";\n");
         foreach (var table in new[] { "results", "metrics" })
         {
@@ -109,6 +106,18 @@ public static class CacheSql
     /// <exception cref="InvalidDataException">A part path is not a relative path inside the cache.</exception>
     public static IReadOnlyList<Uri> PartAddresses(Manifest manifest, Uri cacheRoot) =>
         manifest.Tables.Values.SelectMany(parts => parts).Select(p => RelativePath.Resolve(cacheRoot, p)).Distinct().ToList();
+
+    /// <summary>Latest sessions from one cache, without creating or replacing the matrix views.</summary>
+    public static string CoverageSessions(IReadOnlyList<Uri> parts, IReadOnlyDictionary<string, string> local)
+    {
+        var paths = string.Join(", ", parts.Select(part => Literal(local.GetValueOrDefault(part.AbsoluteUri) ?? part.AbsoluteUri)));
+        return $"SELECT {SessionColumns} FROM ({LatestSessions(paths)})";
+    }
+
+    private static string LatestSessions(string paths) => paths.Length == 0
+        ? EmptyTable("sessions")
+        : $"SELECT * FROM (SELECT * FROM read_parquet([{paths}], union_by_name = true)"
+          + $" UNION ALL BY NAME ({EmptyTable("sessions")})) QUALIFY row_number() OVER (PARTITION BY session_id ORDER BY created DESC, run_id DESC) = 1";
 
     /// <summary>
     /// A page of sessions matching <paramref name="filter"/>, newest first, with the columns
