@@ -73,8 +73,25 @@ The 08:00 America/Los_Angeles schedule is disabled on registration, and an on-de
 Set `dry_run: false` on the digest deployment and enable its schedule when ready to send. If changing the
 schedule's reporting timezone, update the flow's `timezone` parameter as well.
 
+## Prefect MCP
+
+The on-prem stack runs the [upstream Prefect MCP server](https://github.com/PrefectHQ/prefect-mcp-server)
+in a dedicated container. It inspects deployments, flow runs, and logs through the Prefect API.
+The status artifact lists the MCP endpoint when `QC_PREFECT_MCP_ENDPOINT` is configured. On-prem it is
+`http://127.0.0.1:4201/mcp` over the operator's SSH tunnel. Configure that URL as a Streamable HTTP
+server in the MCP client.
+
+The same endpoint offers five QC result tools. Use canonical pipeline IDs such as `AindVrForaging`.
+
+- `find_sessions`, `get_session`, and `failing_check` query the latest session and check results in the viewer's
+  published Parquet caches. A session without QC may also have a runner error or a missing-session entry in
+  the latest report.
+- `daily_report` and `backlog_status` read snapshots collected by the Teams digest flow. Run the digest preview
+  to seed them. The latest real report takes precedence over previews. Use `report_date` for a particular
+  published day. The report includes up to 500 missing-session records per pipeline.
+
 ## Publish a versioned release
 
 Push a `vX.Y.Z` tag from the merged commit. GitHub Actions builds and smoke-tests the three pipeline images and
-the Prefect image for Linux amd64. It pushes the images to GHCR with the same `X.Y.Z` tag, then creates the GitHub
-Release after all four pushes succeed. The on-prem Compose deployment pins that version in `versions.env`.
+the Prefect and Prefect MCP images for Linux amd64. It pushes the images to GHCR with the same `X.Y.Z` tag, then
+creates the GitHub Release after all five pushes succeed. The on-prem Compose deployment pins that version in `versions.env`.
